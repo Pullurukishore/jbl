@@ -111,6 +111,7 @@ export default function PickWorkstationPage() {
   const [availableStock, setAvailableStock] = useState<number | null>(null);
   const [isCheckingStock, setIsCheckingStock] = useState(false);
   const [quantity, setQuantity] = useState<number>(1);
+  const [quantityInput, setQuantityInput] = useState<string>('1');
 
   // Mode 1 Bin-Wise Allocation & Scanning State
   const [pickPlan, setPickPlan] = useState<PickPlanResponse | null>(null);
@@ -189,6 +190,7 @@ export default function PickWorkstationPage() {
     setAvailableStock(null);
     setIsCheckingStock(false);
     setQuantity(1);
+    setQuantityInput('1');
 
     setPickPlan(null);
     setIsLoadingPlan(false);
@@ -258,6 +260,12 @@ export default function PickWorkstationPage() {
       const modelNum = res?.resolvedModelNumber || clean;
       setDetectedModel(modelNum);
       setAvailableStock(totalItems);
+
+      if (totalItems > 0 && qty > totalItems) {
+        const clampedQty = Math.min(totalItems, 500);
+        setQuantity(clampedQty);
+        setQuantityInput(String(clampedQty));
+      }
 
       if (totalItems > 0 && Array.isArray(res.data) && res.data.length > 0) {
         // Take the top `qty` FIFO candidates
@@ -371,9 +379,13 @@ export default function PickWorkstationPage() {
     }, 350);
   };
 
-  const handleQuantityChange = (newQty: number) => {
-    const validQty = Math.max(1, newQty);
+  const maxAllowedQty = availableStock !== null && availableStock > 0 ? Math.min(500, availableStock) : 500;
+
+  const handleQuantityChange = useCallback((newQty: number) => {
+    const maxCap = availableStock !== null && availableStock > 0 ? Math.min(500, availableStock) : 500;
+    const validQty = Math.max(1, Math.min(maxCap, newQty));
     setQuantity(validQty);
+    setQuantityInput(String(validQty));
     pickedBinsRef.current = {};
     setPickedBins({});
     setCompletedBinFiles([]);
@@ -384,6 +396,65 @@ export default function PickWorkstationPage() {
       autoCheckTimeoutRef.current = setTimeout(() => {
         fetchPickPlanInBackground(barcodeInput, validQty);
       }, 250);
+    }
+  }, [availableStock, barcodeInput, fetchPickPlanInBackground]);
+
+  const stepQuantity = (delta: number) => {
+    const current = parseInt(quantityInput, 10) || quantity || 1;
+    const next = Math.max(1, Math.min(maxAllowedQty, current + delta));
+    handleQuantityChange(next);
+  };
+
+  const handleQuantityInputChange = (e: React.ChangeEvent<HTMLInputElement>) => {
+    const rawVal = e.target.value;
+    if (rawVal === '') {
+      setQuantityInput('');
+      return;
+    }
+    // Only accept whole numbers
+    if (!/^\d*$/.test(rawVal)) return;
+
+    let num = parseInt(rawVal, 10);
+    if (isNaN(num)) return;
+
+    // Strict ceiling: Max is 500 - no entry allowed above 500
+    if (num > 500) {
+      num = 500;
+    }
+    if (availableStock !== null && availableStock > 0 && num > availableStock) {
+      num = Math.min(500, availableStock);
+    }
+
+    setQuantityInput(String(num));
+    if (num >= 1) {
+      handleQuantityChange(num);
+    }
+  };
+
+  const handleQuantityInputBlur = () => {
+    const num = parseInt(quantityInput, 10);
+    if (isNaN(num) || num < 1) {
+      setQuantityInput('1');
+      handleQuantityChange(1);
+    } else {
+      const clamped = Math.max(1, Math.min(maxAllowedQty, num));
+      setQuantityInput(String(clamped));
+      if (clamped !== quantity) {
+        handleQuantityChange(clamped);
+      }
+    }
+  };
+
+  const handleQuantityInputKeyDown = (e: React.KeyboardEvent<HTMLInputElement>) => {
+    if (e.key === 'Enter') {
+      e.preventDefault();
+      handleQuantityInputBlur();
+    } else if (e.key === 'ArrowUp') {
+      e.preventDefault();
+      stepQuantity(1);
+    } else if (e.key === 'ArrowDown') {
+      e.preventDefault();
+      stepQuantity(-1);
     }
   };
 
@@ -967,6 +1038,12 @@ export default function PickWorkstationPage() {
           height: 42px;
           overflow: hidden;
           background: #ffffff;
+          transition: border-color 0.15s ease, box-shadow 0.15s ease;
+        }
+
+        .stepper-box:focus-within {
+          border-color: #2563eb;
+          box-shadow: 0 0 0 3px rgba(37, 99, 235, 0.14);
         }
 
         .stepper-btn {
@@ -979,11 +1056,23 @@ export default function PickWorkstationPage() {
           align-items: center;
           justify-content: center;
           cursor: pointer;
+          transition: all 0.12s ease;
+          user-select: none;
         }
 
         .stepper-btn:hover:not(:disabled) {
           background: #e2e8f0;
           color: #0f172a;
+        }
+
+        .stepper-btn:active:not(:disabled) {
+          background: #cbd5e1;
+          transform: scale(0.95);
+        }
+
+        .stepper-btn:disabled {
+          opacity: 0.35;
+          cursor: not-allowed;
         }
 
         .stepper-input {
@@ -995,6 +1084,13 @@ export default function PickWorkstationPage() {
           font-weight: 800;
           color: #0f172a;
           outline: none;
+          -moz-appearance: textfield;
+        }
+
+        .stepper-input::-webkit-outer-spin-button,
+        .stepper-input::-webkit-inner-spin-button {
+          -webkit-appearance: none;
+          margin: 0;
         }
 
         .preset-chip {
@@ -1480,56 +1576,99 @@ export default function PickWorkstationPage() {
               <div>
                 <div className="d-flex justify-content-between align-items-center mb-1">
                   <label className="field-label mb-0">Quantity to Pick</label>
-                  {availableStock !== null && availableStock > 0 && (
-                    <span className="text-muted" style={{ fontSize: '11.5px' }}>
-                      Max available: <strong>{availableStock} units</strong>
+                  <div className="d-flex align-items-center gap-2">
+                    {availableStock !== null && availableStock > 0 && (
+                      <span className="text-muted" style={{ fontSize: '11.5px' }}>
+                        Available: <strong>{availableStock} units</strong>
+                      </span>
+                    )}
+                    <span
+                      className="badge bg-light text-secondary border d-inline-flex align-items-center"
+                      style={{ fontSize: '11px', fontWeight: 600, padding: '3px 7px' }}
+                      title="Maximum allowable quantity per pick session is 500"
+                    >
+                      Max: 500
                     </span>
-                  )}
+                  </div>
                 </div>
 
-                <div className="d-flex align-items-center gap-2">
-                  <div className="stepper-box" style={{ width: '180px' }}>
+                <div className="d-flex align-items-center gap-2 flex-wrap">
+                  <div className="stepper-box" style={{ width: '160px' }}>
                     <button
                       type="button"
                       className="stepper-btn"
-                      onClick={() => handleQuantityChange(Math.max(1, quantity - 1))}
+                      onClick={() => stepQuantity(-1)}
                       disabled={isProcessing || quantity <= 1}
                       title="Decrease Quantity"
                     >
                       <Minus size={15} />
                     </button>
                     <input
-                      type="number"
-                      min="1"
-                      max={availableStock || 9999}
+                      type="text"
+                      inputMode="numeric"
+                      pattern="[0-9]*"
                       className="stepper-input"
-                      value={quantity}
-                      onChange={(e) =>
-                        handleQuantityChange(Math.max(1, Math.min(availableStock || 9999, Number(e.target.value) || 1)))
-                      }
+                      value={quantityInput}
+                      onChange={handleQuantityInputChange}
+                      onBlur={handleQuantityInputBlur}
+                      onKeyDown={handleQuantityInputKeyDown}
+                      onFocus={(e) => e.target.select()}
                       disabled={isProcessing}
+                      title="Enter quantity (1 to 500)"
+                      placeholder="1"
                     />
                     <button
                       type="button"
                       className="stepper-btn"
-                      onClick={() => handleQuantityChange(Math.min(availableStock || 9999, quantity + 1))}
-                      disabled={isProcessing || (availableStock ? quantity >= availableStock : false)}
-                      title="Increase Quantity"
+                      onClick={() => stepQuantity(1)}
+                      disabled={isProcessing || quantity >= maxAllowedQty}
+                      title={quantity >= maxAllowedQty ? `Maximum reached (${maxAllowedQty})` : 'Increase Quantity'}
                     >
                       <Plus size={15} />
                     </button>
                   </div>
 
+                  {/* Preset Quick-Add buttons */}
+                  <div className="d-inline-flex align-items-center gap-1">
+                    {[5, 10, 25, 50].map((step) => {
+                      const isDisabled = isProcessing || quantity + step > maxAllowedQty;
+                      return (
+                        <button
+                          key={step}
+                          type="button"
+                          className="btn btn-sm btn-light border"
+                          style={{
+                            height: '42px',
+                            padding: '0 10px',
+                            fontSize: '11.5px',
+                            fontWeight: 700,
+                            color: isDisabled ? '#94a3b8' : '#334155',
+                            borderRadius: '8px',
+                          }}
+                          onClick={() => stepQuantity(step)}
+                          disabled={isDisabled}
+                          title={`Add +${step} units`}
+                        >
+                          +{step}
+                        </button>
+                      );
+                    })}
+                  </div>
+
+                  {/* Pick All / Pick Max Button */}
                   {availableStock !== null && availableStock > 1 && (
                     <button
                       type="button"
                       className="btn btn-sm btn-outline-secondary d-inline-flex align-items-center gap-1"
                       style={{ height: '42px', fontSize: '12px', fontWeight: 600, borderRadius: '8px', padding: '0 14px' }}
-                      onClick={() => handleQuantityChange(availableStock)}
-                      disabled={isProcessing || quantity === availableStock}
-                      title="Pick All Available Units"
+                      onClick={() => {
+                        const target = Math.min(500, availableStock);
+                        handleQuantityChange(target);
+                      }}
+                      disabled={isProcessing || quantity >= Math.min(500, availableStock)}
+                      title={`Pick up to max ${Math.min(500, availableStock)} units`}
                     >
-                      <span>Pick All ({availableStock})</span>
+                      <span>{availableStock > 500 ? 'Pick Max (500)' : `Pick All (${availableStock})`}</span>
                     </button>
                   )}
                 </div>

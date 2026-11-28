@@ -55,6 +55,7 @@ module.exports = (sequelize, DataTypes) => {
             freezeTableName: true,
             indexes: [
                 { name: 'idx_put_serial_number', fields: ['serial_number'] },
+                { name: 'idx_put_scanned_at', fields: ['scanned_at'] },
                 { name: 'idx_put_pick_status_scanned_at', fields: ['pick_status', 'scanned_at'] },
                 { name: 'idx_put_model_number', fields: ['model_number'] },
                 { name: 'idx_put_handling_unit_id', fields: ['handling_unit_id'] },
