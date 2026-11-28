@@ -13,12 +13,13 @@ import { Loader } from '@/components/shared/Loader';
 import { EmptyState } from '@/components/shared/EmptyState';
 import { apiPost, apiDownloadFile, downloadBlob } from '@/lib/api';
 import { copyToClipboard } from '@/lib/clipboard';
-import { formatIndianDate } from '@/lib/date';
+import { formatIndianDate, formatIndianDateTime } from '@/lib/date';
 import { useAuth } from '@/context/AuthContext';
 import { DashboardCounts, Put, PaginatedResponse } from '@/types';
 import { PieChart, Pie, Cell, ResponsiveContainer, Tooltip } from 'recharts';
 import {
   Calendar,
+  Clock,
   Search,
   FileText,
   Download,
@@ -1003,17 +1004,20 @@ export default function DashboardPage() {
               }
             />
           ) : (
-            <table className="table table-hover table-bordered align-middle" style={{ minWidth: '860px' }}>
+            <table className="table table-hover table-bordered align-middle" style={{ minWidth: '1200px' }}>
               <thead>
                 <tr>
                   <th>Serial Number</th>
-                  <th>PV Status</th>
-                  <th>Process Status</th>
-                  <th>PO File</th>
                   <th>Model Number</th>
+                  <th className="text-center">PV</th>
+                  <th className="text-center">Process</th>
+                  <th className="text-center">Birth Date</th>
+                  <th className="text-center">IN Date & Time</th>
+                  <th className="text-center">OUT Date & Time</th>
+                  <th className="text-center">Pick Status</th>
                   <th>Scanned By</th>
+                  <th>PO File</th>
                   <th>PUT File</th>
-                  <th>Pick Status</th>
                   <th>Pick File</th>
                 </tr>
               </thead>
@@ -1051,6 +1055,37 @@ export default function DashboardPage() {
                         </button>
                       </div>
                     </td>
+                    <td>
+                      {row.model_number ? (
+                        <div className="d-flex align-items-center justify-content-between gap-1" style={{ maxWidth: '160px' }}>
+                          <span className="fw-semibold text-dark" style={{ fontSize: '13px' }}>
+                            {row.model_number}
+                          </span>
+                          <button
+                            type="button"
+                            className="btn btn-sm p-1 border-0 text-muted flex-shrink-0 ms-1"
+                            onClick={(e) => {
+                              e.stopPropagation();
+                              if (row.model_number) {
+                                copyToClipboard(row.model_number);
+                                setCopiedModel(row.model_number);
+                                setTimeout(() => setCopiedModel(null), 1500);
+                              }
+                            }}
+                            title={copiedModel === row.model_number ? 'Copied Model!' : 'Copy Model Number'}
+                            style={{ lineHeight: 1 }}
+                          >
+                            {copiedModel === row.model_number ? (
+                              <Check size={14} className="text-success" />
+                            ) : (
+                              <Copy size={13} className="text-secondary" />
+                            )}
+                          </button>
+                        </div>
+                      ) : (
+                        '-'
+                      )}
+                    </td>
                     <td className="text-center">
                       <span
                         className={`badge ${row.pv_status === 'PASS'
@@ -1064,6 +1099,69 @@ export default function DashboardPage() {
                       </span>
                     </td>
                     <td className="text-center">{renderProcessStatusBadge(row.process_status)}</td>
+                    <td className="text-center" style={{ whiteSpace: 'nowrap' }}>
+                      {row.birth_date && row.birth_date !== 'N/A' ? (
+                        <span className="text-dark fw-semibold" style={{ fontSize: '12.5px' }}>
+                          <Calendar size={12} className="me-1 text-secondary" style={{ verticalAlign: '-1px' }} />
+                          {formatIndianDate(row.birth_date)}
+                        </span>
+                      ) : (
+                        <span className="text-muted" style={{ fontSize: '12px' }}>-</span>
+                      )}
+                    </td>
+                    <td className="text-center" style={{ whiteSpace: 'nowrap' }}>
+                      {row.scanned_at ? (
+                        <span className="text-dark fw-semibold" style={{ fontSize: '12.5px' }} title={`Inbound: ${formatIndianDateTime(row.scanned_at)}`}>
+                          <Clock size={12} className="me-1 text-primary" style={{ verticalAlign: '-1px' }} />
+                          {formatIndianDateTime(row.scanned_at)}
+                        </span>
+                      ) : (
+                        <span className="text-muted" style={{ fontSize: '12px' }}>-</span>
+                      )}
+                    </td>
+                    <td className="text-center" style={{ whiteSpace: 'nowrap' }}>
+                      {row.pick_status === 'PICKED' ? (
+                        (row.pick?.scanned_at || row.pick?.updated_at) ? (
+                          <span className="text-dark fw-semibold" style={{ fontSize: '12.5px' }} title={`Outbound Pick: ${formatIndianDateTime(row.pick?.scanned_at || row.pick?.updated_at)}`}>
+                            <Clock size={12} className="me-1 text-warning" style={{ verticalAlign: '-1px' }} />
+                            {formatIndianDateTime(row.pick?.scanned_at || row.pick?.updated_at)}
+                          </span>
+                        ) : (
+                          <span className="badge bg-warning text-dark" style={{ fontSize: '11px', fontWeight: 600 }}>PICKED</span>
+                        )
+                      ) : (
+                        <span
+                          className="badge"
+                          style={{
+                            background: '#dcfce7',
+                            color: '#166534',
+                            border: '1px solid #bbf7d0',
+                            fontSize: '11px',
+                            fontWeight: 700,
+                            padding: '3px 7px'
+                          }}
+                        >
+                          In Kardex
+                        </span>
+                      )}
+                    </td>
+                    <td className="text-center">
+                      <span
+                        className={`badge ${row.pick_status === 'AVAILABLE'
+                          ? 'bg-success'
+                          : row.pick_status === 'PICKED'
+                            ? 'bg-warning text-dark'
+                            : 'bg-danger'
+                          }`}
+                      >
+                        {row.pick_status}
+                      </span>
+                    </td>
+                    <td style={{ whiteSpace: 'nowrap' }}>
+                      {row.user_first_name
+                        ? `${row.user_first_name} ${row.user_last_name || ''}`
+                        : (row.scanned_by || 'SYSTEM')}
+                    </td>
                     <td>
                       {row.put_po_file?.name ? (
                         <div className="d-flex align-items-center justify-content-between gap-1" style={{ maxWidth: '175px' }}>
@@ -1114,42 +1212,6 @@ export default function DashboardPage() {
                       )}
                     </td>
                     <td>
-                      {row.model_number ? (
-                        <div className="d-flex align-items-center justify-content-between gap-1" style={{ maxWidth: '160px' }}>
-                          <span className="fw-semibold text-dark" style={{ fontSize: '13px' }}>
-                            {row.model_number}
-                          </span>
-                          <button
-                            type="button"
-                            className="btn btn-sm p-1 border-0 text-muted flex-shrink-0 ms-1"
-                            onClick={(e) => {
-                              e.stopPropagation();
-                              if (row.model_number) {
-                                copyToClipboard(row.model_number);
-                                setCopiedModel(row.model_number);
-                                setTimeout(() => setCopiedModel(null), 1500);
-                              }
-                            }}
-                            title={copiedModel === row.model_number ? 'Copied Model!' : 'Copy Model Number'}
-                            style={{ lineHeight: 1 }}
-                          >
-                            {copiedModel === row.model_number ? (
-                              <Check size={14} className="text-success" />
-                            ) : (
-                              <Copy size={13} className="text-secondary" />
-                            )}
-                          </button>
-                        </div>
-                      ) : (
-                        '-'
-                      )}
-                    </td>
-                    <td>
-                      {row.user_first_name
-                        ? `${row.user_first_name} ${row.user_last_name || ''}`
-                        : row.scanned_by}
-                    </td>
-                    <td>
                       {row.put_text_file?.name ? (
                         <button
                           className="btn btn-link p-0 text-primary fw-bold d-inline-flex align-items-center text-decoration-none"
@@ -1163,18 +1225,6 @@ export default function DashboardPage() {
                       ) : (
                         '-'
                       )}
-                    </td>
-                    <td className="text-center">
-                      <span
-                        className={`badge ${row.pick_status === 'AVAILABLE'
-                          ? 'bg-success'
-                          : row.pick_status === 'PICKED'
-                            ? 'bg-warning'
-                            : 'bg-danger'
-                          }`}
-                      >
-                        {row.pick_status}
-                      </span>
                     </td>
                     <td>
                       {row.pick?.pick_text_file?.name ? (

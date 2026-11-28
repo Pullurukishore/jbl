@@ -348,8 +348,8 @@ exports.createPut = asyncHandler(async (req, res) => {
         }, res));
         activeProgressStep++;
 
-        if (existingPart?.id) {
-            await existingPart.update({ pv_status: pvStatusResponse === 'PASS' ? 'PASS' : 'FAIL' })
+        if (existingPart?.id && existingPart.pick_status !== 'PICKED') {
+            await existingPart.update({ pv_status: pvStatusResponse === 'PASS' ? 'PASS' : 'FAIL' });
         }
         if (pvStatusResponse !== 'PASS') {
             //pv_status status not passed.
@@ -385,7 +385,7 @@ exports.createPut = asyncHandler(async (req, res) => {
             return res.end();
         }
         const isOnHold = getWipSerialRespone.data?.CurrentlyOnHold;
-        if (existingPart) {
+        if (existingPart?.id && existingPart.pick_status !== 'PICKED') {
             await existingPart.update({ pick_status: isOnHold ? 'HOLD' : existingPart.pick_status });
         }
         if (isOnHold) {
@@ -435,7 +435,7 @@ exports.createPut = asyncHandler(async (req, res) => {
             return res.end();
         }
 
-        if (existingPart?.id) {
+        if (existingPart?.id && existingPart.pick_status !== 'PICKED') {
             await existingPart.update({ birth_date: createDateFromString(birthProcess?.StartDateTime) });
         }
 
@@ -775,8 +775,9 @@ exports.createPut = asyncHandler(async (req, res) => {
         const finalModel = birthProcess?.Number || 'N/A';
         const finalUserId = req?.user?.user_id || (req?.user?.id ? String(req.user.id) : 'SYSTEM');
 
-        let putEntry = existingPart;
-        if (putEntry?.id) {
+        let putEntry = null;
+        if (existingPart?.id && existingPart.pick_status !== 'PICKED') {
+            putEntry = existingPart;
             await putEntry.update({
                 serial_number: finalSerial,
                 process_status: testProcess,
@@ -799,7 +800,8 @@ exports.createPut = asyncHandler(async (req, res) => {
                 model_number: finalModel,
                 scanned_by: finalUserId,
                 text_file_id: null,
-                pick_status: 'AVAILABLE'
+                pick_status: 'AVAILABLE',
+                scanned_at: new Date()
             });
         }
         // Link to Handling Unit & Compartment BEFORE sending completion event to eliminate race condition

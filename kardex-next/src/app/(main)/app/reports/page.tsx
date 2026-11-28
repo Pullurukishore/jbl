@@ -2,7 +2,7 @@
 
 import React, { useState, useEffect, useCallback, useMemo } from 'react';
 import Link from 'next/link';
-import { apiGet, apiPost } from '@/lib/api';
+import { apiGet, apiPost, apiDownloadFile, downloadBlob } from '@/lib/api';
 import { copyToClipboard as copyUtil } from '@/lib/clipboard';
 import { formatIndianDate, formatIndianDateTime } from '@/lib/date';
 import {
@@ -42,6 +42,7 @@ import {
   Tag,
   ArrowDownRight,
   ArrowUpRight,
+  User,
 } from 'lucide-react';
 import XLSX from 'xlsx-js-style';
 
@@ -64,12 +65,16 @@ export default function ReportsPage() {
   const [debouncedSearch, setDebouncedSearch] = useState('');
   const [modelNumber, setModelNumber] = useState('');
   const [debouncedModel, setDebouncedModel] = useState('');
+  const [scannedBy, setScannedBy] = useState('');
+  const [debouncedScannedBy, setDebouncedScannedBy] = useState('');
+  const [operatorsList, setOperatorsList] = useState<string[]>(['Admin']);
   const [pickStatus, setPickStatus] = useState<string>('ACTIVE'); // 'ACTIVE', 'AVAILABLE', 'HOLD', 'PICKED', 'ALL'
   const [processStatus, setProcessStatus] = useState<string>('ALL'); // 'ALL', 'KANBAN_ONLY', 'KANBAN-IN', 'KANBAN-RTN', 'STANDARD_PUT'
   const [ageBucket, setAgeBucket] = useState<AgeBucket>('ALL');
   const [startDate, setStartDate] = useState('');
+  const [startTime, setStartTime] = useState('');
   const [endDate, setEndDate] = useState('');
-  const [datePreset, setDatePreset] = useState<'ALL' | 'TODAY' | '7D' | '30D'>('ALL');
+  const [endTime, setEndTime] = useState('');
 
   // Sorting
   const [sortField, setSortField] = useState<string>('scanned_at');
@@ -79,15 +84,16 @@ export default function ReportsPage() {
   const [copiedSerial, setCopiedSerial] = useState<string | null>(null);
   const [exporting, setExporting] = useState(false);
 
-  // Debounce search and model queries
+  // Debounce search, model, and operator queries
   useEffect(() => {
     const timer = setTimeout(() => {
       setDebouncedSearch(searchQuery);
       setDebouncedModel(modelNumber);
+      setDebouncedScannedBy(scannedBy);
       setPage(1);
     }, 300);
     return () => clearTimeout(timer);
-  }, [searchQuery, modelNumber]);
+  }, [searchQuery, modelNumber, scannedBy]);
 
   // Fetch KPI Stats
   const fetchStats = useCallback(async () => {
@@ -106,11 +112,41 @@ export default function ReportsPage() {
     }
   }, []);
 
+  // Fetch Registered & Active Operators List
+  const fetchOperators = useCallback(async () => {
+    try {
+      const res = await apiGet<{ operators: string[] }>('/report/aging/operators');
+      if (res?.operators && Array.isArray(res.operators) && res.operators.length > 0) {
+        setOperatorsList(res.operators);
+      }
+    } catch (err) {
+      console.error('Failed to fetch operators list:', err);
+    }
+  }, []);
+
+  // Computed ISO timestamps for API query (Date + Time)
+  const startDateTime = useMemo(() => {
+    if (!startDate) return '';
+    return `${startDate}T${startTime || '00:00:00'}`;
+  }, [startDate, startTime]);
+
+  const endDateTime = useMemo(() => {
+    if (!endDate) return '';
+    return `${endDate}T${endTime || '23:59:59'}`;
+  }, [endDate, endTime]);
+
   // Fetch Table Data
   const fetchAgingData = useCallback(
     async (currentPage = page, currentSize = pageSize) => {
       try {
         setTableLoading(true);
+
+        if (startDateTime && endDateTime && new Date(startDateTime) > new Date(endDateTime)) {
+          setData([]);
+          setTotalPages(1);
+          setTotalItems(0);
+          return;
+        }
 
         const res = await apiPost<SerialAgingResponse>('/report/aging/serial', {
           search: debouncedSearch,
@@ -119,8 +155,9 @@ export default function ReportsPage() {
           processStatus,
           pickStatus,
           modelNumber: debouncedModel,
-          startDate: startDate || null,
-          endDate: endDate || null,
+          scannedBy: debouncedScannedBy,
+          startDate: startDateTime || null,
+          endDate: endDateTime || null,
           page: currentPage,
           size: currentSize,
           sortField,
@@ -140,11 +177,12 @@ export default function ReportsPage() {
     [
       debouncedSearch,
       debouncedModel,
+      debouncedScannedBy,
       ageBucket,
       processStatus,
       pickStatus,
-      startDate,
-      endDate,
+      startDateTime,
+      endDateTime,
       sortField,
       sortDirection,
       page,
@@ -154,7 +192,8 @@ export default function ReportsPage() {
 
   useEffect(() => {
     fetchStats();
-  }, [fetchStats]);
+    fetchOperators();
+  }, [fetchStats, fetchOperators]);
 
   useEffect(() => {
     fetchAgingData(page, pageSize);
@@ -165,39 +204,48 @@ export default function ReportsPage() {
     setAgeBucket(bucket);
     if (bucket !== 'ALL') {
       setStartDate('');
+      setStartTime('');
       setEndDate('');
-      setDatePreset('ALL');
+      setEndTime('');
     }
     setPage(1);
   };
 
-  // Handle Date Presets
-  const applyDatePreset = (preset: 'ALL' | 'TODAY' | '7D' | '30D') => {
-    setDatePreset(preset);
-    const now = new Date();
-    const formatDate = (d: Date) => d.toISOString().split('T')[0];
-
-    if (preset === 'ALL') {
-      setStartDate('');
-      setEndDate('');
-    } else {
-      setAgeBucket('ALL'); // Prevent conflict with age bucket
-      if (preset === 'TODAY') {
-        const todayStr = formatDate(now);
-        setStartDate(todayStr);
-        setEndDate(todayStr);
-      } else if (preset === '7D') {
-        const d7 = new Date(now.getTime() - 7 * 24 * 60 * 60 * 1000);
-        setStartDate(formatDate(d7));
-        setEndDate(formatDate(now));
-      } else if (preset === '30D') {
-        const d30 = new Date(now.getTime() - 30 * 24 * 60 * 60 * 1000);
-        setStartDate(formatDate(d30));
-        setEndDate(formatDate(now));
+  // Calculated duration and validity of the selected date/time window
+  const dateRangeInfo = useMemo(() => {
+    if (!startDate && !endDate) return null;
+    if (startDate && endDate) {
+      const startMs = new Date(startDateTime).getTime();
+      const endMs = new Date(endDateTime).getTime();
+      if (isNaN(startMs) || isNaN(endMs)) return null;
+      if (startMs > endMs) {
+        return { isValid: false, text: 'Start date/time cannot be after End date/time' };
       }
+      const diffMs = endMs - startMs;
+      const diffMins = Math.floor(diffMs / (1000 * 60));
+      const hours = Math.floor(diffMins / 60);
+      const mins = diffMins % 60;
+      const days = Math.floor(hours / 24);
+      const remHours = hours % 24;
+
+      let duration = '';
+      if (days > 0) {
+        duration = `${days}d ${remHours}h`;
+      } else if (hours > 0) {
+        duration = `${hours}h ${mins}m`;
+      } else {
+        duration = `${Math.max(1, mins)}m`;
+      }
+      return { isValid: true, text: `${duration} window` };
     }
-    setPage(1);
-  };
+    if (startDate && !endDate) {
+      return { isValid: true, text: `From ${startDate} ${startTime || '00:00:00'} onwards` };
+    }
+    if (!startDate && endDate) {
+      return { isValid: true, text: `Up to ${endDate} ${endTime || '23:59:59'}` };
+    }
+    return null;
+  }, [startDate, startTime, startDateTime, endDate, endTime, endDateTime]);
 
   // Reset Filters
   const handleResetFilters = () => {
@@ -205,12 +253,15 @@ export default function ReportsPage() {
     setDebouncedSearch('');
     setModelNumber('');
     setDebouncedModel('');
+    setScannedBy('');
+    setDebouncedScannedBy('');
     setPickStatus('ACTIVE');
     setProcessStatus('ALL');
     setAgeBucket('ALL');
     setStartDate('');
+    setStartTime('');
     setEndDate('');
-    setDatePreset('ALL');
+    setEndTime('');
     setSortField('scanned_at');
     setSortDirection('ASC');
     setPage(1);
@@ -221,6 +272,7 @@ export default function ReportsPage() {
     let count = 0;
     if (debouncedSearch) count++;
     if (debouncedModel) count++;
+    if (debouncedScannedBy) count++;
     if (pickStatus !== 'ACTIVE') count++;
     if (processStatus !== 'ALL') count++;
     if (ageBucket !== 'ALL') count++;
@@ -230,6 +282,7 @@ export default function ReportsPage() {
   }, [
     debouncedSearch,
     debouncedModel,
+    debouncedScannedBy,
     pickStatus,
     processStatus,
     ageBucket,
@@ -249,7 +302,35 @@ export default function ReportsPage() {
   // Excel Export: Multi-Sheet Master Workbook with Executive Summary, Full Data, and Watchlists
   const handleExportExcel = async () => {
     try {
+      if (startDateTime && endDateTime && new Date(startDateTime) > new Date(endDateTime)) {
+        alert('Invalid date range: Start date/time cannot be after End date/time.');
+        return;
+      }
+
       setExporting(true);
+
+      // For massive datasets (> 10,000 records, e.g. 1 Lakh, 5 Lakhs):
+      // Automatically stream the complete dataset as an Excel-ready file without freezing the browser
+      if (totalItems > 10000) {
+        const { blob, fileName } = await apiDownloadFile('/report/aging/stream', {
+          search: debouncedSearch,
+          ageBucket,
+          slaStatus: 'ALL',
+          processStatus,
+          pickStatus,
+          modelNumber: debouncedModel,
+          scannedBy: debouncedScannedBy,
+          startDate: startDateTime || null,
+          endDate: endDateTime || null,
+          sortField,
+          sortDirection,
+        });
+        const now = new Date();
+        const pad = (n: number) => String(n).padStart(2, '0');
+        const defaultName = `Kardex_Aging_Full_Report_${now.getFullYear()}${pad(now.getMonth() + 1)}${pad(now.getDate())}.csv`;
+        downloadBlob(blob, fileName || defaultName);
+        return;
+      }
 
       const res = await apiPost<{ data: any[]; count: number }>('/report/aging/export', {
         search: debouncedSearch,
@@ -258,8 +339,9 @@ export default function ReportsPage() {
         processStatus,
         pickStatus,
         modelNumber: debouncedModel,
-        startDate: startDate || null,
-        endDate: endDate || null,
+        scannedBy: debouncedScannedBy,
+        startDate: startDateTime || null,
+        endDate: endDateTime || null,
         sortField,
         sortDirection,
       });
@@ -345,6 +427,7 @@ export default function ReportsPage() {
           'INBOUND TIME': scannedDate ? formatIndianDateTime(scannedDate) : 'N/A',
           'OUTBOUND PICK': outboundPickDisplay,
           'STATUS': r.pick_status || 'AVAILABLE',
+          'SCANNED BY': r.scanned_by || 'SYSTEM',
         };
       });
 
@@ -431,6 +514,7 @@ export default function ReportsPage() {
               'OUTBOUND PICK',
               'SMT BIRTH',
               'STATUS',
+              'SCANNED BY',
             ];
             if (centerColumns.includes(colName)) {
               alignH = 'center';
@@ -896,14 +980,14 @@ export default function ReportsPage() {
 
         .filters-primary-row {
           display: grid;
-          grid-template-columns: 2fr 1fr 1.2fr 1.2fr 1.2fr 1.5fr;
+          grid-template-columns: 1.8fr 1fr 1fr 1.1fr 1.1fr 1.1fr 1.4fr;
           gap: 0.6rem;
           align-items: center;
         }
 
-        @media (max-width: 1200px) {
+        @media (max-width: 1300px) {
           .filters-primary-row {
-            grid-template-columns: repeat(auto-fit, minmax(180px, 1fr));
+            grid-template-columns: repeat(auto-fit, minmax(170px, 1fr));
           }
         }
 
@@ -1017,83 +1101,159 @@ export default function ReportsPage() {
           gap: 4px;
         }
 
-        .date-presets-group {
+        .datetime-filter-container {
           display: flex;
           align-items: center;
-          gap: 2px;
-          background: #f1f5f9;
-          padding: 2px;
-          border-radius: 7px;
-          border: 1px solid #e2e8f0;
-          height: 32px;
-          box-sizing: border-box;
+          gap: 6px;
+          flex-wrap: wrap;
         }
 
-        .date-preset-btn {
+        .datetime-slot {
+          display: flex;
+          align-items: center;
+          background: #ffffff;
+          border: 1px solid #cbd5e1;
+          border-radius: 7px;
+          height: 32px;
+          box-sizing: border-box;
+          transition: all 0.15s ease;
+          overflow: hidden;
+        }
+
+        .datetime-slot:focus-within {
+          border-color: #2563eb;
+          box-shadow: 0 0 0 2px rgba(37, 99, 235, 0.12);
+        }
+
+        .datetime-slot-tag {
+          font-size: 0.68rem;
+          font-weight: 700;
+          letter-spacing: 0.04em;
+          color: #64748b;
+          background: #f8fafc;
+          padding: 0 8px;
+          height: 100%;
+          display: flex;
+          align-items: center;
+          border-right: 1px solid #e2e8f0;
+          user-select: none;
+        }
+
+        .dt-date-input {
           border: none;
+          outline: none;
+          font-family: inherit;
+          font-size: 0.75rem;
+          font-weight: 500;
+          color: #1e293b;
           background: transparent;
-          padding: 0 9px;
-          height: 26px;
+          padding: 0 6px;
+          cursor: pointer;
+          color-scheme: light;
+          font-variant-numeric: tabular-nums;
+          width: 118px;
+          min-width: 110px;
+        }
+
+        .dt-time-divider {
+          display: flex;
+          align-items: center;
+          padding: 0 4px;
+          border-left: 1px solid #e2e8f0;
+          background: #fafafa;
+          height: 100%;
+        }
+
+        .dt-time-input {
+          border: none;
+          outline: none;
+          font-family: inherit;
           font-size: 0.725rem;
           font-weight: 600;
-          color: #64748b;
-          border-radius: 5px;
+          color: #334155;
+          background: transparent;
+          padding: 0 4px;
           cursor: pointer;
+          color-scheme: light;
+          font-variant-numeric: tabular-nums;
+          width: 92px;
+          min-width: 88px;
+        }
+
+        .dt-now-btn {
+          background: #eff6ff;
+          border: none;
+          border-left: 1px solid #bfdbfe;
+          color: #1d4ed8;
+          font-size: 0.68rem;
+          font-weight: 700;
+          padding: 0 8px;
+          height: 100%;
+          cursor: pointer;
+          transition: all 0.15s ease;
+          display: flex;
+          align-items: center;
+          white-space: nowrap;
+        }
+
+        .dt-now-btn:hover {
+          background: #dbeafe;
+          color: #1e40af;
+        }
+
+        .datetime-range-arrow {
+          color: #94a3b8;
+          font-size: 0.8rem;
+          font-weight: 700;
+          user-select: none;
+        }
+
+        .dt-clear-btn {
+          background: #f8fafc;
+          border: 1px solid #e2e8f0;
+          color: #64748b;
+          font-size: 0.7rem;
+          font-weight: 600;
+          padding: 0 8px;
+          height: 32px;
+          border-radius: 7px;
+          cursor: pointer;
+          display: flex;
+          align-items: center;
+          gap: 4px;
           transition: all 0.15s ease;
           white-space: nowrap;
         }
 
-        .date-preset-btn:hover:not(.active) {
-          color: #1e293b;
-        }
-
-        .date-preset-btn.active {
-          background: #ffffff;
-          color: #2563eb;
-          font-weight: 700;
-          box-shadow: 0 1px 2px rgba(15, 23, 42, 0.08);
-        }
-
-        .date-inputs-wrapper {
-          display: flex;
-          align-items: center;
-          gap: 6px;
-          background: #ffffff;
-          border: 1px solid #cbd5e1;
-          border-radius: 7px;
-          padding: 0 8px;
-          height: 32px;
-          box-sizing: border-box;
-        }
-
-        .date-field {
-          border: none;
-          outline: none;
-          font-size: 0.75rem;
-          color: #334155;
-          background: transparent;
-          padding: 0;
-          cursor: pointer;
-        }
-
-        .date-separator {
-          color: #94a3b8;
-          font-size: 0.725rem;
-          font-weight: 600;
-        }
-
-        .date-clear-btn {
-          background: transparent;
-          border: none;
-          color: #94a3b8;
-          cursor: pointer;
-          padding: 2px;
-          display: flex;
-          align-items: center;
-        }
-
-        .date-clear-btn:hover {
+        .dt-clear-btn:hover {
+          background: #fef2f2;
+          border-color: #fecaca;
           color: #dc2626;
+        }
+
+        .date-range-badge {
+          display: inline-flex;
+          align-items: center;
+          gap: 4px;
+          font-size: 0.7rem;
+          font-weight: 600;
+          padding: 3px 8px;
+          border-radius: 6px;
+          height: 26px;
+          box-sizing: border-box;
+          white-space: nowrap;
+        }
+
+        .date-range-badge.valid {
+          background: #ecfdf5;
+          color: #047857;
+          border: 1px solid #a7f3d0;
+        }
+
+        .date-range-badge.invalid {
+          background: #fff1f2;
+          color: #be123c;
+          border: 1px solid #fecdd3;
         }
 
         .secondary-actions {
@@ -1324,6 +1484,26 @@ export default function ReportsPage() {
           white-space: nowrap;
         }
 
+        /* Operator Chip */
+        .operator-chip {
+          display: inline-flex;
+          align-items: center;
+          gap: 4px;
+          background: #f1f5f9;
+          color: #334155;
+          border: 1px solid #cbd5e1;
+          font-weight: 600;
+          border-radius: 4px;
+          padding: 1.5px 6px;
+          font-size: 0.72rem;
+          white-space: nowrap;
+        }
+
+        .operator-chip svg {
+          color: #64748b;
+          flex-shrink: 0;
+        }
+
         /* Location Chips */
         .location-container {
           display: inline-flex;
@@ -1516,16 +1696,14 @@ export default function ReportsPage() {
           text-decoration: none;
           display: inline-flex;
           align-items: center;
-          gap: 3px;
-          font-size: 0.7rem;
-          font-weight: 700;
-          padding: 2.5px 7px;
+          justify-content: center;
+          width: 24px;
+          height: 24px;
           border-radius: 5px;
           background: #ffffff;
           border: 1.5px solid #dbeafe;
           transition: all 0.18s ease;
           box-shadow: 0 1px 2px rgba(37, 99, 235, 0.05);
-          white-space: nowrap;
         }
 
         .audit-btn:hover {
@@ -1619,10 +1797,12 @@ export default function ReportsPage() {
             className="btn-brand-solid"
             onClick={handleExportExcel}
             disabled={exporting || tableLoading}
-            title="Download detailed Excel (.xlsx) report"
+            title={totalItems > 10000 ? `Stream complete report (${totalItems.toLocaleString()} records) for Excel` : 'Download detailed Excel (.xlsx) report'}
           >
             <Download size={13} />
-            {exporting ? 'Generating Excel...' : 'Export Excel (.xlsx)'}
+            {exporting
+              ? (totalItems > 10000 ? 'Streaming Full Report...' : 'Generating Excel...')
+              : (totalItems > 10000 ? `Export All (${totalItems.toLocaleString()} records)` : 'Export Excel (.xlsx)')}
           </button>
         </div>
       </div>
@@ -1791,6 +1971,29 @@ export default function ReportsPage() {
             )}
           </div>
 
+          {/* Scanned By Filter Dropdown */}
+          <select
+            className="filter-select"
+            value={scannedBy}
+            onChange={(e) => {
+              const val = e.target.value;
+              setScannedBy(val);
+              setDebouncedScannedBy(val);
+              setPage(1);
+            }}
+            title="Filter by operator who scanned the serial number"
+          >
+            <option value="">All Scanned By</option>
+            {operatorsList.map((op) => (
+              <option key={op} value={op}>
+                {op}
+              </option>
+            ))}
+            {scannedBy && !operatorsList.includes(scannedBy) && (
+              <option value={scannedBy}>{scannedBy}</option>
+            )}
+          </select>
+
           {/* Pick Status Filter */}
           <select
             className="filter-select"
@@ -1876,79 +2079,120 @@ export default function ReportsPage() {
               <span>Inbound Date:</span>
             </span>
 
-            {/* Quick Date Presets */}
-            <div className="date-presets-group">
-              <button
-                type="button"
-                className={`date-preset-btn ${datePreset === 'ALL' ? 'active' : ''}`}
-                onClick={() => applyDatePreset('ALL')}
-              >
-                All Time
-              </button>
-              <button
-                type="button"
-                className={`date-preset-btn ${datePreset === 'TODAY' ? 'active' : ''}`}
-                onClick={() => applyDatePreset('TODAY')}
-              >
-                Today
-              </button>
-              <button
-                type="button"
-                className={`date-preset-btn ${datePreset === '7D' ? 'active' : ''}`}
-                onClick={() => applyDatePreset('7D')}
-              >
-                7 Days
-              </button>
-              <button
-                type="button"
-                className={`date-preset-btn ${datePreset === '30D' ? 'active' : ''}`}
-                onClick={() => applyDatePreset('30D')}
-              >
-                30 Days
-              </button>
-            </div>
+            {/* Segmented Clean Date & Time Range Controls */}
+            <div className="datetime-filter-container">
+              {/* FROM BLOCK */}
+              <div className="datetime-slot">
+                <span className="datetime-slot-tag">FROM</span>
+                <input
+                  type="date"
+                  className="dt-date-input"
+                  value={startDate}
+                  onChange={(e) => {
+                    const val = e.target.value;
+                    setStartDate(val);
+                    if (val && !startTime) setStartTime('00:00:00');
+                    if (!val) setStartTime('');
+                    setAgeBucket('ALL');
+                    setPage(1);
+                  }}
+                  title="Inbound Start Date"
+                />
+                <div className="dt-time-divider">
+                  <input
+                    type="time"
+                    step="1"
+                    className="dt-time-input"
+                    value={startTime}
+                    onChange={(e) => {
+                      setStartTime(e.target.value);
+                      setAgeBucket('ALL');
+                      setPage(1);
+                    }}
+                    title="Inbound Start Time (HH:MM:SS)"
+                  />
+                </div>
+              </div>
 
-            {/* Clean Date Picker Range */}
-            <div className="date-inputs-wrapper">
-              <input
-                type="date"
-                className="date-field"
-                value={startDate}
-                onChange={(e) => {
-                  setStartDate(e.target.value);
-                  setDatePreset('ALL');
-                  setAgeBucket('ALL');
-                  setPage(1);
-                }}
-                title="Start Date"
-              />
-              <span className="date-separator">to</span>
-              <input
-                type="date"
-                className="date-field"
-                value={endDate}
-                onChange={(e) => {
-                  setEndDate(e.target.value);
-                  setDatePreset('ALL');
-                  setAgeBucket('ALL');
-                  setPage(1);
-                }}
-                title="End Date"
-              />
+              <span className="datetime-range-arrow">→</span>
+
+              {/* TO BLOCK */}
+              <div className="datetime-slot">
+                <span className="datetime-slot-tag">TO</span>
+                <input
+                  type="date"
+                  className="dt-date-input"
+                  value={endDate}
+                  onChange={(e) => {
+                    const val = e.target.value;
+                    setEndDate(val);
+                    if (val && !endTime) setEndTime('23:59:59');
+                    if (!val) setEndTime('');
+                    setAgeBucket('ALL');
+                    setPage(1);
+                  }}
+                  title="Inbound End Date"
+                />
+                <div className="dt-time-divider">
+                  <input
+                    type="time"
+                    step="1"
+                    className="dt-time-input"
+                    value={endTime}
+                    onChange={(e) => {
+                      setEndTime(e.target.value);
+                      setAgeBucket('ALL');
+                      setPage(1);
+                    }}
+                    title="Inbound End Time (HH:MM:SS)"
+                  />
+                </div>
+                <button
+                  type="button"
+                  className="dt-now-btn"
+                  onClick={() => {
+                    const now = new Date();
+                    const pad = (n: number) => String(n).padStart(2, '0');
+                    const todayStr = `${now.getFullYear()}-${pad(now.getMonth() + 1)}-${pad(now.getDate())}`;
+                    const nowTimeStr = `${pad(now.getHours())}:${pad(now.getMinutes())}:${pad(now.getSeconds())}`;
+                    setEndDate(todayStr);
+                    setEndTime(nowTimeStr);
+                    if (!startDate) {
+                      setStartDate(todayStr);
+                      setStartTime('00:00:00');
+                    }
+                    setAgeBucket('ALL');
+                    setPage(1);
+                  }}
+                  title="Set End Date & Time to Right Now"
+                >
+                  Now
+                </button>
+              </div>
+
               {(startDate || endDate) && (
                 <button
                   type="button"
-                  className="date-clear-btn"
+                  className="dt-clear-btn"
                   onClick={() => {
                     setStartDate('');
+                    setStartTime('');
                     setEndDate('');
-                    setDatePreset('ALL');
+                    setEndTime('');
                     setPage(1);
                   }}
-                  title="Clear dates"
+                  title="Clear Inbound Date Filter"
                 >
                   <X size={12} />
+                  <span>Clear</span>
                 </button>
+              )}
+
+              {dateRangeInfo && (
+                <span className={`date-range-badge ${dateRangeInfo.isValid ? 'valid' : 'invalid'}`}>
+                  {dateRangeInfo.isValid ? <Clock size={11} /> : <AlertTriangle size={11} />}
+                  <span>{dateRangeInfo.text}</span>
+                </span>
               )}
             </div>
           </div>
@@ -2064,6 +2308,21 @@ export default function ReportsPage() {
                     SMT Age {sortField === 'birth_date' && (sortDirection === 'ASC' ? '↑' : '↓')}
                   </th>
                   <th>Status</th>
+                  <th
+                    className="sortable-th"
+                    onClick={() => {
+                      if (sortField === 'scanned_by') {
+                        setSortDirection(sortDirection === 'ASC' ? 'DESC' : 'ASC');
+                      } else {
+                        setSortField('scanned_by');
+                        setSortDirection('ASC');
+                      }
+                      setPage(1);
+                    }}
+                    title="Operator who scanned this unit"
+                  >
+                    Scanned By {sortField === 'scanned_by' && (sortDirection === 'ASC' ? '↑' : '↓')}
+                  </th>
                   <th style={{ width: '45px', textAlign: 'center', padding: '8px 4px' }}>Audit</th>
                 </tr>
               </thead>
@@ -2275,15 +2534,22 @@ export default function ReportsPage() {
                         </span>
                       </td>
 
+                      {/* Scanned By Operator */}
+                      <td>
+                        <span className="operator-chip" title={`Scanned by ${row.scanned_by || 'SYSTEM'}`}>
+                          <User size={11} />
+                          <span>{row.scanned_by || 'SYSTEM'}</span>
+                        </span>
+                      </td>
+
                       {/* Audit Log Link */}
                       <td style={{ textAlign: 'center' }}>
                         <Link
                           href={`/app/logs/${encodeURIComponent(row.serial_number)}`}
                           className="audit-btn"
-                          title="View lifecycle audit log"
+                          title={`View audit log for ${row.serial_number}`}
                         >
-                          <span>Audit</span>
-                          <ExternalLink size={11} />
+                          <ExternalLink size={13} />
                         </Link>
                       </td>
                     </tr>

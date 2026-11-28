@@ -43,15 +43,18 @@ module.exports = (sequelize, DataTypes) => {
             type: DataTypes.INTEGER,
             allowNull: true
         },
+        scanned_at: {
+            type: DataTypes.DATE,
+            allowNull: false,
+            defaultValue: DataTypes.NOW
+        },
     },
         {
             engine: 'InnoDB',
             charset: 'utf8',
             underscored: false,
             paranoid: false,
-            timestamps: true,
-            createdAt: 'scanned_at',
-            updatedAt: false,
+            timestamps: false,
             freezeTableName: true,
             indexes: [
                 { name: 'idx_put_serial_number', fields: ['serial_number'] },
