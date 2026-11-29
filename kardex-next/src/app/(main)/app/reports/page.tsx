@@ -46,6 +46,124 @@ import {
 } from 'lucide-react';
 import XLSX from 'xlsx-js-style';
 
+function renderProcessBadge(status?: string | null) {
+  if (!status) return <span className="text-muted">-</span>;
+  const s = status.toUpperCase().replace('_', '-');
+
+  if (s.includes('RTN')) {
+    return (
+      <span
+        className="badge rounded-pill d-inline-flex align-items-center gap-1 shadow-sm"
+        style={{
+          backgroundColor: '#fef2f2',
+          color: '#b91c1c',
+          border: '1px solid #fecaca',
+          fontWeight: 700,
+          fontSize: '11px',
+          letterSpacing: '0.3px',
+          padding: '3px 8px',
+        }}
+        title="Kanban Return Flow"
+      >
+        <span
+          style={{
+            width: '6px',
+            height: '6px',
+            borderRadius: '50%',
+            backgroundColor: '#dc2626',
+            display: 'inline-block',
+          }}
+        />
+        {status}
+      </span>
+    );
+  }
+
+  if (s.includes('OUT')) {
+    return (
+      <span
+        className="badge rounded-pill d-inline-flex align-items-center gap-1 shadow-sm"
+        style={{
+          backgroundColor: '#fff7ed',
+          color: '#c2410c',
+          border: '1px solid #fed7aa',
+          fontWeight: 700,
+          fontSize: '11px',
+          letterSpacing: '0.3px',
+          padding: '3px 8px',
+        }}
+        title="Kanban Outbound Flow"
+      >
+        <span
+          style={{
+            width: '6px',
+            height: '6px',
+            borderRadius: '50%',
+            backgroundColor: '#ea580c',
+            display: 'inline-block',
+          }}
+        />
+        {status}
+      </span>
+    );
+  }
+
+  if (s.includes('KANBAN') || s.includes('IN')) {
+    return (
+      <span
+        className="badge rounded-pill d-inline-flex align-items-center gap-1 shadow-sm"
+        style={{
+          backgroundColor: '#eff6ff',
+          color: '#1d4ed8',
+          border: '1px solid #bfdbfe',
+          fontWeight: 700,
+          fontSize: '11px',
+          letterSpacing: '0.3px',
+          padding: '3px 8px',
+        }}
+        title="Kanban Inbound Flow"
+      >
+        <span
+          style={{
+            width: '6px',
+            height: '6px',
+            borderRadius: '50%',
+            backgroundColor: '#2563eb',
+            display: 'inline-block',
+          }}
+        />
+        {status}
+      </span>
+    );
+  }
+
+  return (
+    <span
+      className="badge rounded-pill d-inline-flex align-items-center gap-1 shadow-sm"
+      style={{
+        backgroundColor: '#f1f5f9',
+        color: '#475569',
+        border: '1px solid #cbd5e1',
+        fontWeight: 600,
+        fontSize: '11px',
+        padding: '3px 8px',
+      }}
+      title="Standard Put Flow"
+    >
+      <span
+        style={{
+          width: '6px',
+          height: '6px',
+          borderRadius: '50%',
+          backgroundColor: '#64748b',
+          display: 'inline-block',
+        }}
+      />
+      {status || 'PUT'}
+    </span>
+  );
+}
+
 export default function ReportsPage() {
   // Stats
   const [stats, setStats] = useState<AgingStats | null>(null);
@@ -82,6 +200,7 @@ export default function ReportsPage() {
 
   // UI helpers
   const [copiedSerial, setCopiedSerial] = useState<string | null>(null);
+  const [copiedModel, setCopiedModel] = useState<string | null>(null);
   const [exporting, setExporting] = useState(false);
 
   // Debounce search, model, and operator queries
@@ -437,8 +556,9 @@ export default function ReportsPage() {
       // Auto-fit column widths
       masterSheet['!cols'] = autoFitCols(tableRows);
 
-      // Freeze header row so it stays visible while scrolling
-      masterSheet['!views'] = [{ state: 'frozen', ySplit: 1 }];
+      // Freeze top header row so it stays sticked at the top while scrolling
+      masterSheet['!freeze'] = { ySplit: 1, topLeftCell: 'A2' };
+      masterSheet['!views'] = [{ state: 'frozen', ySplit: 1, topLeftCell: 'A2', activePane: 'bottomLeft' }];
 
       // Enable Excel AutoFilter dropdowns on the header row
       if (masterSheet['!ref']) {
@@ -1369,10 +1489,10 @@ export default function ReportsPage() {
         /* High-Density Modern Data Table */
         .table-card {
           background: #ffffff;
-          border: 1px solid #e2e8f0;
-          border-radius: 12px;
+          border: 1px solid #dee2e6;
+          border-radius: 10px;
           overflow: hidden;
-          box-shadow: 0 4px 18px -2px rgba(15, 23, 42, 0.05), 0 2px 6px -1px rgba(15, 23, 42, 0.02);
+          box-shadow: 0 1px 3px rgba(0, 0, 0, 0.05), 0 4px 12px rgba(0, 0, 0, 0.03);
           margin-bottom: 1.25rem;
           width: 100%;
         }
@@ -1382,33 +1502,29 @@ export default function ReportsPage() {
           overflow-x: auto;
         }
 
-        @media (min-width: 1100px) {
-          .table-responsive {
-            overflow-x: hidden;
-          }
-        }
-
         .aging-table {
           width: 100%;
-          border-collapse: collapse;
-          font-size: 0.735rem;
+          border-collapse: separate;
+          border-spacing: 0;
+          font-size: 13px;
           text-align: left;
+          min-width: 1450px;
         }
 
         .aging-table thead tr {
-          background: linear-gradient(180deg, #f8fafc 0%, #f1f5f9 100%);
-          border-bottom: 2px solid #cbd5e1;
+          background-color: #f8fafc;
+          border-bottom: 2px solid #dee2e6;
         }
 
         .aging-table th {
-          color: #334155;
+          color: #1e293b;
           font-weight: 700;
-          font-size: 0.675rem;
+          font-size: 11.5px;
           text-transform: uppercase;
-          letter-spacing: 0.02em;
-          padding: 6px 5px;
+          letter-spacing: 0.03em;
+          padding: 10px 10px;
           white-space: nowrap;
-          border-bottom: 2px solid #e2e8f0;
+          border-bottom: 2px solid #dee2e6;
         }
 
         .aging-table th.sortable-th {
@@ -1422,24 +1538,24 @@ export default function ReportsPage() {
         }
 
         .aging-table tbody tr {
-          transition: background-color 0.15s ease, border-left-color 0.15s ease;
-          border-left: 3px solid transparent;
+          transition: background-color 0.15s ease;
+          border-bottom: 1px solid #e9ecef;
         }
 
         .aging-table tbody tr:nth-child(even) {
-          background-color: #fbfcfe;
+          background-color: #fafbfc;
         }
 
         .aging-table tbody tr:hover {
-          background-color: #f0f7ff !important;
-          border-left-color: #2563eb;
+          background-color: #f8fafc !important;
         }
 
         .aging-table td {
-          padding: 5px 5px;
-          border-bottom: 1px solid #f1f5f9;
-          color: #1e293b;
+          padding: 9px 10px;
+          border-bottom: 1px solid #e9ecef;
+          color: #212529;
           vertical-align: middle;
+          font-size: 13px;
         }
 
         /* Serial Pill */
@@ -2239,7 +2355,6 @@ export default function ReportsPage() {
             <table className="aging-table">
               <thead>
                 <tr>
-                  <th style={{ width: '32px', textAlign: 'center', padding: '8px 4px' }}>#</th>
                   <th
                     className="sortable-th"
                     onClick={() => {
@@ -2269,8 +2384,44 @@ export default function ReportsPage() {
                     Model {sortField === 'model_number' && (sortDirection === 'ASC' ? '↑' : '↓')}
                   </th>
                   <th>Location</th>
-                  <th>Process</th>
-                  <th>PV</th>
+                  <th className="text-center">Process</th>
+                  <th className="text-center">PV</th>
+                  {/* Birth Date */}
+                  <th
+                    className="sortable-th text-center"
+                    onClick={() => {
+                      if (sortField === 'birth_date') {
+                        setSortDirection(sortDirection === 'ASC' ? 'DESC' : 'ASC');
+                      } else {
+                        setSortField('birth_date');
+                        setSortDirection('ASC');
+                      }
+                      setPage(1);
+                    }}
+                    title="SMT Board Birth Date"
+                  >
+                    Birth Date {sortField === 'birth_date' && (sortDirection === 'ASC' ? '↑' : '↓')}
+                  </th>
+                  {/* IN Date & Time */}
+                  <th
+                    className="sortable-th text-center"
+                    onClick={() => {
+                      if (sortField === 'scanned_at') {
+                        setSortDirection(sortDirection === 'ASC' ? 'DESC' : 'ASC');
+                      } else {
+                        setSortField('scanned_at');
+                        setSortDirection('ASC');
+                      }
+                      setPage(1);
+                    }}
+                    title="Inbound Scan Date & Time"
+                  >
+                    IN Date & Time {sortField === 'scanned_at' && (sortDirection === 'ASC' ? '↑' : '↓')}
+                  </th>
+                  {/* OUT Date & Time */}
+                  <th className="text-center" title="Outbound Pick Date & Time">
+                    OUT Date & Time
+                  </th>
                   {/* 1. Birth to Kanban IN */}
                   <th title="Pre-Storage Dwell: Birth to Kanban IN">Birth → IN</th>
 
@@ -2327,39 +2478,72 @@ export default function ReportsPage() {
                 </tr>
               </thead>
               <tbody>
-                {data.map((row, index) => {
-                  const rowIdx = (page - 1) * pageSize + index + 1;
+                {data.map((row) => {
                   const isCopied = copiedSerial === row.serial_number;
 
                   return (
                     <tr key={row.id}>
-                      <td style={{ color: '#94a3b8', fontWeight: 600, fontFamily: 'monospace' }}>
-                        #{String(rowIdx).padStart(2, '0')}
-                      </td>
-
                       {/* Serial Number with Copy */}
                       <td>
-                        <button
-                          className="serial-pill"
-                          onClick={() => copyToClipboard(row.serial_number)}
-                          title="Click to copy serial number"
-                        >
-                          <Barcode size={13} style={{ color: '#64748b' }} />
-                          <span>{row.serial_number}</span>
-                          {isCopied ? (
-                            <Check size={12} color="#16a34a" />
-                          ) : (
-                            <Copy size={11} color="#94a3b8" />
-                          )}
-                        </button>
+                        <div className="d-flex align-items-center justify-content-between gap-1">
+                          <Link
+                            href={`/app/logs/${encodeURIComponent(row.serial_number)}`}
+                            className="text-decoration-none fw-bold"
+                            style={{
+                              fontFamily: 'SFMono-Regular, Menlo, Monaco, Consolas, monospace',
+                              fontSize: '13px',
+                              color: '#2563eb',
+                            }}
+                            title={`View Audit Log for ${row.serial_number}`}
+                          >
+                            {row.serial_number}
+                          </Link>
+                          <button
+                            type="button"
+                            className="btn btn-sm p-1 border-0 text-muted ms-1"
+                            onClick={(e) => {
+                              e.stopPropagation();
+                              copyToClipboard(row.serial_number);
+                            }}
+                            title={isCopied ? 'Copied!' : 'Copy Serial Number'}
+                            style={{ lineHeight: 1 }}
+                          >
+                            {isCopied ? (
+                              <Check size={14} className="text-success" />
+                            ) : (
+                              <Copy size={13} className="text-secondary" />
+                            )}
+                          </button>
+                        </div>
                       </td>
 
                       {/* Model Number */}
                       <td>
-                        <span className="model-chip">
-                          <Tag size={11} style={{ marginRight: '4px' }} />
-                          {row.model_number}
-                        </span>
+                        <div className="d-flex align-items-center justify-content-between gap-1" style={{ maxWidth: '170px' }}>
+                          <span className="fw-semibold text-dark" style={{ fontSize: '13px' }}>
+                            {row.model_number || '-'}
+                          </span>
+                          {row.model_number && (
+                            <button
+                              type="button"
+                              className="btn btn-sm p-1 border-0 text-muted ms-1"
+                              onClick={(e) => {
+                                e.stopPropagation();
+                                copyToClipboard(row.model_number);
+                                setCopiedModel(row.model_number);
+                                setTimeout(() => setCopiedModel(null), 1800);
+                              }}
+                              title={copiedModel === row.model_number ? 'Copied Model!' : 'Copy Model Number'}
+                              style={{ lineHeight: 1 }}
+                            >
+                              {copiedModel === row.model_number ? (
+                                <Check size={14} className="text-success" />
+                              ) : (
+                                <Copy size={13} className="text-secondary" />
+                              )}
+                            </button>
+                          )}
+                        </div>
                       </td>
 
                       {/* Location (Handling Unit & Slot) */}
@@ -2382,47 +2566,81 @@ export default function ReportsPage() {
                       </td>
 
                       {/* Process Flow Badge */}
-                      <td>
-                        {(() => {
-                          const p = (row.process_status || '').toUpperCase();
-                          if (p.includes('RTN')) {
-                            return (
-                              <span className="badge badge-kanban-rtn" title="Kanban Return Flow">
-                                <RotateCcw size={11} /> KANBAN-RTN
-                              </span>
-                            );
-                          } else if (p.includes('OUT')) {
-                            return (
-                              <span className="badge badge-kanban-out" title="Kanban Outbound Flow">
-                                <ArrowUpRight size={11} /> KANBAN-OUT
-                              </span>
-                            );
-                          } else if (p.includes('KANBAN') || p.includes('IN')) {
-                            return (
-                              <span className="badge badge-kanban-in" title="Kanban Inbound Flow">
-                                <ArrowDownRight size={11} /> KANBAN-IN
-                              </span>
-                            );
-                          } else {
-                            return (
-                              <span className="badge badge-put" title="Standard Put Flow">
-                                <Package size={11} /> {row.process_status || 'PUT'}
-                              </span>
-                            );
-                          }
-                        })()}
+                      <td className="text-center">
+                        {renderProcessBadge(row.process_status)}
                       </td>
 
                       {/* PV Validation Status */}
-                      <td>
-                        <span className={`badge ${row.pv_status === 'FAIL' ? 'pv-fail' : 'pv-pass'}`}>
-                          {row.pv_status === 'FAIL' ? (
-                            <ShieldAlert size={12} />
-                          ) : (
-                            <ShieldCheck size={12} />
-                          )}
+                      <td className="text-center">
+                        <span
+                          className={`badge ${
+                            row.pv_status === 'PASS'
+                              ? 'bg-success'
+                              : row.pv_status === 'FAIL'
+                              ? 'bg-danger'
+                              : 'bg-secondary'
+                          }`}
+                          style={{
+                            fontSize: '11px',
+                            fontWeight: 700,
+                            letterSpacing: '0.3px',
+                            padding: '4px 8px',
+                          }}
+                        >
                           {row.pv_status || 'PASS'}
                         </span>
+                      </td>
+
+                      {/* Birth Date */}
+                      <td className="text-center" style={{ whiteSpace: 'nowrap' }}>
+                        {row.birth_date && row.birth_date !== 'N/A' ? (
+                          <span className="text-dark fw-semibold" style={{ fontSize: '12.5px' }}>
+                            <Calendar size={12} className="me-1 text-secondary" style={{ verticalAlign: '-1px' }} />
+                            {formatIndianDate(row.birth_date)}
+                          </span>
+                        ) : (
+                          <span className="text-muted" style={{ fontSize: '12px' }}>-</span>
+                        )}
+                      </td>
+
+                      {/* IN Date & Time */}
+                      <td className="text-center" style={{ whiteSpace: 'nowrap' }}>
+                        {row.scanned_at ? (
+                          <span className="text-dark fw-semibold" style={{ fontSize: '12.5px' }} title={`Inbound: ${formatIndianDateTime(row.scanned_at)}`}>
+                            <Clock size={12} className="me-1 text-primary" style={{ verticalAlign: '-1px' }} />
+                            {formatIndianDateTime(row.scanned_at)}
+                          </span>
+                        ) : (
+                          <span className="text-muted" style={{ fontSize: '12px' }}>-</span>
+                        )}
+                      </td>
+
+                      {/* OUT Date & Time */}
+                      <td className="text-center" style={{ whiteSpace: 'nowrap' }}>
+                        {row.pick_status === 'PICKED' || row.is_picked ? (
+                          row.pick_date ? (
+                            <span className="text-dark fw-semibold" style={{ fontSize: '12.5px' }} title={`Outbound Pick: ${formatIndianDateTime(row.pick_date)}`}>
+                              <Clock size={12} className="me-1 text-warning" style={{ verticalAlign: '-1px' }} />
+                              {formatIndianDateTime(row.pick_date)}
+                            </span>
+                          ) : (
+                            <span className="badge bg-warning text-dark" style={{ fontSize: '11px', fontWeight: 600 }}>PICKED</span>
+                          )
+                        ) : (
+                          <span
+                            className="badge"
+                            style={{
+                              background: '#dcfce7',
+                              color: '#166534',
+                              border: '1px solid #bbf7d0',
+                              fontSize: '11px',
+                              fontWeight: 700,
+                              padding: '3px 7px',
+                            }}
+                          >
+                            In Kardex
+                          </span>
+                        )}
                       </td>
 
                       {/* 1. Birth to Kanban IN (Days) */}
