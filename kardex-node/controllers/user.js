@@ -5,7 +5,7 @@ const { Op, where } = require('sequelize');
 const { safeOrder } = require('../utils/sqlSecurity');
 
 
-const VALID_ACCESS_TYPES = ['PUT_ONLY', 'PICK_ONLY', 'BOTH'];
+const VALID_ACCESS_TYPES = ['PUT_ONLY', 'PICK_ONLY', 'BOTH', 'VIEW_ONLY'];
 
 function normalizeAccessType(role, accessType) {
     if (role === 'ADMIN') return 'BOTH';
@@ -29,6 +29,7 @@ exports.createUser = asyncHandler(async (req, res) => {
     try {
         const role = req.body.role || 'USER';
         const access_type = normalizeAccessType(role, req.body.access_type);
+        const email = req.body.email && req.body.email.trim() ? req.body.email.trim() : null;
 
         if (req.body.password) {
             const pwdError = validatePasswordStrength(req.body.password);
@@ -42,6 +43,7 @@ exports.createUser = asyncHandler(async (req, res) => {
             : req.body.password;
         const user = await db.user.create({
             ...req.body,
+            email,
             password: hashedPassword,
             role,
             access_type,
@@ -53,7 +55,10 @@ exports.createUser = asyncHandler(async (req, res) => {
         delete result.password;
         res.status(201).json(result);
     } catch (err) {
-        res.status(400).json({ error: err.message });
+        const errorMsg = err.errors && err.errors.length > 0
+            ? err.errors.map(e => e.message).join(', ')
+            : err.message;
+        res.status(400).json({ error: errorMsg });
     }
 });
 
@@ -96,8 +101,13 @@ exports.updateUser = asyncHandler(async (req, res) => {
         const role = req.body.role || user.role;
         const access_type = normalizeAccessType(role, req.body.access_type || user.access_type);
         const is_active = req.body.is_active !== undefined ? Boolean(req.body.is_active) : user.is_active;
+        const email = req.body.email !== undefined
+            ? (req.body.email && req.body.email.trim() ? req.body.email.trim() : null)
+            : user.email;
+
         await user.update({
             ...req.body,
+            email,
             role,
             access_type,
             is_active,
@@ -106,7 +116,10 @@ exports.updateUser = asyncHandler(async (req, res) => {
         });
         res.status(200).json(user);
     } catch (err) {
-        res.status(400).json({ error: err.message });
+        const errorMsg = err.errors && err.errors.length > 0
+            ? err.errors.map(e => e.message).join(', ')
+            : err.message;
+        res.status(400).json({ error: errorMsg });
     }
 });
 

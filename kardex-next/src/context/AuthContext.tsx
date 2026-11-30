@@ -11,6 +11,7 @@ interface AuthContextType {
   isAdmin: boolean;
   canPut: boolean;
   canPick: boolean;
+  isViewOnly: boolean;
   isLoading: boolean;
   logout: () => void | Promise<void>;
   refreshAuth: () => void;
@@ -23,6 +24,7 @@ const AuthContext = createContext<AuthContextType>({
   isAdmin: false,
   canPut: false,
   canPick: false,
+  isViewOnly: false,
   isLoading: true,
   logout: () => {},
   refreshAuth: () => {},
@@ -49,6 +51,7 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
 
   const isAdmin = user?.role === 'ADMIN';
   const accessType = user?.access_type || 'BOTH';
+  const isViewOnly = !isAdmin && accessType === 'VIEW_ONLY';
   const canPut = isAdmin || accessType === 'PUT_ONLY' || accessType === 'BOTH';
   const canPick = isAdmin || accessType === 'PICK_ONLY' || accessType === 'BOTH';
 
@@ -61,6 +64,7 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
         isAdmin,
         canPut,
         canPick,
+        isViewOnly,
         isLoading,
         logout: authLogout,
         refreshAuth,

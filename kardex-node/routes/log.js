@@ -1,6 +1,8 @@
 const express = require("express");
 const router = express.Router();
-const { createLog, updateLog, deleteLog, getLog, getAll, getLastLogsByType, getLogsByForPart, getByPickId, getByPutId, getChartData } = require("../controllers/log");
+const { createLog, updateLog, deleteLog, getLog, getAll, getLastLogsByType, getLogsByForPart, getByPickId, getByPutId, getChartData, getInvalidScans } = require("../controllers/log");
+
+router.get('/invalid-scans', getInvalidScans);
 
 router.post('/create', createLog);
 router.put('/update/:id', updateLog);

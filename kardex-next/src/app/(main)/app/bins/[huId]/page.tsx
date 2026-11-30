@@ -29,6 +29,7 @@ import {
   PackagePlus,
   FileText,
   X,
+  Eye,
 } from 'lucide-react';
 
 interface HUDetailPageProps {
@@ -697,8 +698,7 @@ export default function HUDetailPage({ params }: HUDetailPageProps) {
 
           {canSendToKardex && (
             <button
-              className={`btn btn-sm fw-bold d-flex align-items-center gap-1 ${isAlreadySent ? 'btn-warning' : 'btn-success'
-                }`}
+              className={`btn btn-sm fw-bold d-flex align-items-center gap-1 ${isAlreadySent ? 'btn-warning' : 'btn-success'}`}
               onClick={handleInitiateSend}
               disabled={occupiedCount === 0}
               title={
@@ -732,6 +732,17 @@ export default function HUDetailPage({ params }: HUDetailPageProps) {
                     : `Send to Kardex (${occupiedCount})`}
               </span>
             </button>
+          )}
+
+          {isLocked && (
+            <div
+              className="d-inline-flex align-items-center gap-1 px-2 py-1 rounded text-muted"
+              style={{ background: '#f1f5f9', border: '1px solid #cbd5e1', fontSize: '11px', fontWeight: 700 }}
+              title="You have read-only access to this bin"
+            >
+              <Eye size={12} />
+              <span>View Only</span>
+            </div>
           )}
 
           <button
@@ -818,7 +829,7 @@ export default function HUDetailPage({ params }: HUDetailPageProps) {
                   onClick={handleQuickNextEmpty}
                   title="Jump directly to scan the next empty slot"
                 >
-                  Next Empty (#{compartments.find((c) => c.status === 'EMPTY')?.compartment_number ?? ''})
+                  {`Next Empty (#${compartments.find((c) => c.status === 'EMPTY')?.compartment_number ?? ''})`}
                 </button>
               )}
 

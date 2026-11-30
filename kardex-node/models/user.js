@@ -15,7 +15,7 @@ module.exports = (sequelize, DataTypes) => {
             defaultValue: 'USER'
         },
         access_type: {
-            type: DataTypes.ENUM(['PUT_ONLY', 'PICK_ONLY', 'BOTH']),
+            type: DataTypes.ENUM(['PUT_ONLY', 'PICK_ONLY', 'BOTH', 'VIEW_ONLY']),
             allowNull: false,
             defaultValue: 'BOTH'
         },
@@ -72,7 +72,9 @@ module.exports = (sequelize, DataTypes) => {
                     DO $$
                     BEGIN
                         IF NOT EXISTS (SELECT 1 FROM pg_type WHERE typname = 'enum_user_access_type') THEN
-                            CREATE TYPE "enum_user_access_type" AS ENUM ('PUT_ONLY', 'PICK_ONLY', 'BOTH');
+                            CREATE TYPE "enum_user_access_type" AS ENUM ('PUT_ONLY', 'PICK_ONLY', 'BOTH', 'VIEW_ONLY');
+                        ELSE
+                            ALTER TYPE "enum_user_access_type" ADD VALUE IF NOT EXISTS 'VIEW_ONLY';
                         END IF;
                     END$$;
                 `);
@@ -93,7 +95,7 @@ module.exports = (sequelize, DataTypes) => {
                 const tableDesc = await qi.describeTable('user');
                 if (!tableDesc.access_type) {
                     await qi.addColumn('user', 'access_type', {
-                        type: DataTypes.ENUM(['PUT_ONLY', 'PICK_ONLY', 'BOTH']),
+                        type: DataTypes.ENUM(['PUT_ONLY', 'PICK_ONLY', 'BOTH', 'VIEW_ONLY']),
                         allowNull: false,
                         defaultValue: 'BOTH',
                     });

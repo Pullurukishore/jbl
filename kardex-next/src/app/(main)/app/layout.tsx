@@ -15,6 +15,7 @@ import {
   X,
   Boxes,
   FileBarChart,
+  ShieldAlert,
 } from 'lucide-react';
 
 export default function MainLayout({ children }: { children: React.ReactNode }) {
@@ -481,6 +482,13 @@ export default function MainLayout({ children }: { children: React.ReactNode }) 
                 <FileBarChart size={14} /> Reports
               </Link>
 
+              <Link
+                href="/app/invalid-scans"
+                className={`dock-nav-link ${pathname.startsWith('/app/invalid-scans') ? 'active' : ''}`}
+              >
+                <ShieldAlert size={14} /> Invalid Scans
+              </Link>
+
               {isAdmin && (
                 <Link
                   href="/app/users"
@@ -582,6 +590,13 @@ export default function MainLayout({ children }: { children: React.ReactNode }) 
               className={`mobile-nav-item ${pathname.startsWith('/app/reports') ? 'active' : ''}`}
             >
               <FileBarChart size={16} /> Aging Reports
+            </Link>
+
+            <Link
+              href="/app/invalid-scans"
+              className={`mobile-nav-item ${pathname.startsWith('/app/invalid-scans') ? 'active' : ''}`}
+            >
+              <ShieldAlert size={16} /> Invalid Scans
             </Link>
 
             {isAdmin && (

@@ -38,6 +38,7 @@ import {
   Lock,
   Power,
   Activity,
+  Eye,
 } from 'lucide-react';
 
 type RoleFilter = 'ALL' | 'ADMIN' | 'USER';
@@ -904,6 +905,12 @@ export default function UsersPage() {
           border: 1px solid #bbf7d0;
         }
 
+        .access-badge.view {
+          background: #f1f5f9;
+          color: #475569;
+          border: 1px solid #cbd5e1;
+        }
+
         /* Actions */
         .action-btn {
           display: inline-flex;
@@ -1390,18 +1397,24 @@ export default function UsersPage() {
                               ? 'put'
                               : effectiveAccess === 'PICK_ONLY'
                               ? 'pick'
+                              : effectiveAccess === 'VIEW_ONLY'
+                              ? 'view'
                               : 'both';
                           const IconComponent =
                             effectiveAccess === 'PUT_ONLY'
                               ? PackagePlus
                               : effectiveAccess === 'PICK_ONLY'
                               ? PackageMinus
+                              : effectiveAccess === 'VIEW_ONLY'
+                              ? Eye
                               : CheckCircle2;
                           const label =
                             effectiveAccess === 'PUT_ONLY'
                               ? 'PUT ONLY'
                               : effectiveAccess === 'PICK_ONLY'
                               ? 'PICK ONLY'
+                              : effectiveAccess === 'VIEW_ONLY'
+                              ? 'VIEW ONLY'
                               : 'PUT & PICK';
                           return (
                             <span className={`access-badge ${badgeClass}`}>

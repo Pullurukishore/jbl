@@ -370,6 +370,130 @@ exports.getLog = asyncHandler(async (req, res) => {
     }
 });
 
+exports.getInvalidScans = asyncHandler(async (req, res) => {
+    try {
+        const {
+            page = 1,
+            size = 25,
+            search = '',
+            startDate,
+            endDate,
+            activity,
+            logType = 'PUT_PROCESS',
+            sort = 'id',
+            order = 'DESC'
+        } = req.query;
+
+        const where = {
+            status: 'FAILED'
+        };
+
+        if (logType && logType !== 'ALL') {
+            where.log_type = logType;
+        }
+
+        if (activity && activity !== 'ALL') {
+            where.activity = activity;
+        }
+
+        if (search && search.trim()) {
+            const term = search.trim();
+            where[Op.or] = [
+                { entity_number: { [Op.iLike]: `%${term}%` } },
+                { message: { [Op.iLike]: `%${term}%` } }
+            ];
+        }
+
+        if (startDate || endDate) {
+            where.log_date_time = {};
+            if (startDate) {
+                where.log_date_time[Op.gte] = new Date(startDate);
+            }
+            if (endDate) {
+                const end = new Date(endDate);
+                if (!String(endDate).includes('T') && !String(endDate).includes(':')) {
+                    end.setHours(23, 59, 59, 999);
+                }
+                where.log_date_time[Op.lte] = end;
+            }
+        }
+
+        const dialect = db.sequelize.getDialect();
+        const uTable = dialect === 'postgres' ? '"user"' : 'user';
+        const castText = dialect === 'postgres' ? '::TEXT' : '';
+
+        const isAll = size === 'ALL' || size === '-1' || parseInt(size, 10) <= 0;
+        const limit = isAll ? null : parseInt(size, 10);
+        const offset = isAll ? null : (parseInt(page, 10) - 1) * limit;
+
+        const { rows, count } = await db.log.findAndCountAll({
+            where,
+            order: safeOrder([sort, order], ['id', 'entity_number', 'activity', 'log_date_time'], 'id', 'DESC'),
+            ...(limit ? { limit, offset } : {}),
+            attributes: {
+                include: [
+                    [
+                        db.sequelize.literal(
+                            `(SELECT first_name FROM ${uTable} AS creator WHERE creator.id${castText} = log.logged_by OR creator.user_id = log.logged_by LIMIT 1)`
+                        ),
+                        'user_first_name',
+                    ],
+                    [
+                        db.sequelize.literal(
+                            `(SELECT last_name FROM ${uTable} AS creator WHERE creator.id${castText} = log.logged_by OR creator.user_id = log.logged_by LIMIT 1)`
+                        ),
+                        'user_last_name',
+                    ],
+                    [
+                        db.sequelize.literal(
+                            `(SELECT user_id FROM ${uTable} AS creator WHERE creator.id${castText} = log.logged_by OR creator.user_id = log.logged_by LIMIT 1)`
+                        ),
+                        'user_id',
+                    ],
+                ],
+            }
+        });
+
+        // Summary statistics
+        const summaryWhere = { status: 'FAILED' };
+        if (logType && logType !== 'ALL') summaryWhere.log_type = logType;
+        if (startDate || endDate) {
+            summaryWhere.log_date_time = where.log_date_time;
+        }
+
+        const [uniqueCount, todayCount] = await Promise.all([
+            db.log.count({
+                where: summaryWhere,
+                distinct: true,
+                col: 'entity_number'
+            }).catch(() => 0),
+            db.log.count({
+                where: {
+                    ...summaryWhere,
+                    log_date_time: {
+                        [Op.gte]: new Date(new Date().setHours(0, 0, 0, 0))
+                    }
+                }
+            }).catch(() => 0)
+        ]);
+
+        res.status(200).json({
+            data: rows,
+            totalItems: count,
+            totalPages: isAll ? 1 : Math.ceil(count / limit) || 1,
+            currentPage: isAll ? 1 : parseInt(page, 10),
+            summary: {
+                totalFailed: count,
+                uniqueFailedSerials: uniqueCount,
+                todayFailed: todayCount
+            }
+        });
+    } catch (err) {
+        console.error('getInvalidScans error:', err);
+        res.status(500).json({ error: err.message });
+    }
+});
+
 
 
 

@@ -35,6 +35,8 @@ import {
   Box,
   X,
   Loader2,
+  Eye,
+  ExternalLink,
 } from 'lucide-react';
 
 function formatFileName(name?: string, maxLen = 22): string {
@@ -681,6 +683,17 @@ export default function DashboardPage() {
               <span className="scan-type-badge pick-badge">PICK</span>
             </button>
           )}
+
+          {!canPut && !canPick && (
+            <div
+              className="d-inline-flex align-items-center gap-2 px-3 py-2 rounded-3"
+              style={{ background: '#f1f5f9', border: '1px solid #cbd5e1', color: '#475569', fontSize: '12px', fontWeight: 700 }}
+              title="You are in View-Only mode (No PUT or PICK permissions)"
+            >
+              <Eye size={15} />
+              <span>View-Only Mode</span>
+            </div>
+          )}
         </div>
       </div>
 
@@ -863,14 +876,22 @@ export default function DashboardPage() {
                 </h3>
               </div>
 
-              <div className="col-6 text-center">
-                <h4 className="text-dark mb-0" style={{ fontSize: '13px', fontWeight: 600 }}>
-                  Invalid Scans
-                </h4>
+              <Link
+                href="/app/invalid-scans"
+                className="col-6 text-center text-decoration-none"
+                title="Click to view detailed breakdown of all invalid scans"
+                style={{ cursor: 'pointer' }}
+              >
+                <div className="d-inline-flex align-items-center gap-1 justify-content-center">
+                  <h4 className="text-dark mb-0" style={{ fontSize: '13px', fontWeight: 600 }}>
+                    Invalid Scans
+                  </h4>
+                  <ExternalLink size={12} className="text-danger opacity-75" />
+                </div>
                 <h3 className={`fw-bold mb-0 ${invalidScans > 0 ? 'text-danger' : 'text-muted'}`}>
                   {countsLoading ? '...' : invalidScans}
                 </h3>
-              </div>
+              </Link>
             </div>
           </div>
         </div>

@@ -1,4 +1,4 @@
-export type AccessType = 'PUT_ONLY' | 'PICK_ONLY' | 'BOTH';
+export type AccessType = 'PUT_ONLY' | 'PICK_ONLY' | 'BOTH' | 'VIEW_ONLY';
 
 export interface User {
   id: number;

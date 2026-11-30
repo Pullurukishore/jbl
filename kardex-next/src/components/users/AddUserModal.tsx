@@ -4,7 +4,7 @@ import React, { useState, useEffect } from 'react';
 import { Modal } from '@/components/shared/Modal';
 import { apiPost } from '@/lib/api';
 import { User, CreateUserPayload, AccessType } from '@/types';
-import { PackagePlus, PackageMinus, Layers, ShieldCheck } from 'lucide-react';
+import { PackagePlus, PackageMinus, Layers, ShieldCheck, Eye } from 'lucide-react';
 
 interface AddUserModalProps {
   isOpen: boolean;
@@ -70,12 +70,14 @@ export const AddUserModal: React.FC<AddUserModalProps> = ({
       setLoading(true);
       setErrorMsg('');
 
+      const trimmedEmail = email.trim() ? email.trim() : undefined;
+
       if (isEdit && userToEdit) {
         await apiPost(`/user/update/${userToEdit.id}`, {
-          first_name: firstName,
-          last_name: lastName,
-          user_id: userId,
-          email,
+          first_name: firstName.trim(),
+          last_name: lastName.trim(),
+          user_id: userId.trim(),
+          email: trimmedEmail,
           role,
           access_type: effectiveAccess,
           is_active: isActive,
@@ -89,10 +91,10 @@ export const AddUserModal: React.FC<AddUserModalProps> = ({
         }
       } else {
         const payload: CreateUserPayload = {
-          first_name: firstName,
-          last_name: lastName,
-          user_id: userId,
-          email,
+          first_name: firstName.trim(),
+          last_name: lastName.trim(),
+          user_id: userId.trim(),
+          email: trimmedEmail,
           password,
           role,
           access_type: effectiveAccess,
@@ -174,7 +176,7 @@ export const AddUserModal: React.FC<AddUserModalProps> = ({
 
           .access-grid {
             display: grid;
-            grid-template-columns: repeat(3, minmax(0, 1fr));
+            grid-template-columns: repeat(2, minmax(0, 1fr));
             gap: 8px;
           }
 
@@ -346,6 +348,12 @@ export const AddUserModal: React.FC<AddUserModalProps> = ({
                   title: 'PUT & PICK',
                   sub: 'Full PUT and PICK operations',
                   icon: <Layers size={14} />,
+                },
+                {
+                  key: 'VIEW_ONLY' as const,
+                  title: 'View Only',
+                  sub: 'Read-only access (No PUT or PICK)',
+                  icon: <Eye size={14} />,
                 },
               ].map((opt) => (
                 <button
