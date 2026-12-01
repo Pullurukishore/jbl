@@ -2,7 +2,6 @@
 
 import React, { useState, useEffect, useCallback, useMemo } from 'react';
 import Link from 'next/link';
-import { useRouter } from 'next/navigation';
 import { apiGet } from '@/lib/api';
 import { copyToClipboard } from '@/lib/clipboard';
 import { formatIndianDateTime } from '@/lib/date';
@@ -43,6 +42,8 @@ interface InvalidScanLog {
   user_first_name?: string;
   user_last_name?: string;
   user_id?: string;
+  resolved_later?: boolean;
+  resolved_at?: string | null;
 }
 
 interface InvalidScansResponse {
@@ -54,6 +55,7 @@ interface InvalidScansResponse {
     totalFailed: number;
     uniqueFailedSerials: number;
     todayFailed: number;
+    unresolvedFailed?: number;
   };
 }
 
@@ -61,22 +63,25 @@ const PAGE_SIZE_OPTIONS = [25, 50, 100, 200, 500];
 
 const PRESET_ACTIVITIES = [
   { value: 'ALL', label: 'All Failure Steps' },
-  { value: 'FETCH_DETAILS', label: 'Board History / Details' },
-  { value: 'CHECK_STATUS', label: 'Status & PV Verification' },
-  { value: 'PASS_FAIL', label: 'Pass / Fail Criteria' },
-  { value: 'FIND_CSV', label: 'Network PO CSV Discovery' },
-  { value: 'FIND_MODEL', label: 'Model Matching in PO' },
-  { value: 'CHECKING_AVAILABILITY', label: 'Availability / Allocation' },
+  { value: 'FETCH_DETAILS', label: 'MES History (FETCH_DETAILS)' },
+  { value: 'CHECK_STATUS', label: 'Status Check (CHECK_STATUS)' },
+  { value: 'PASS_FAIL', label: 'PV / Route (PASS_FAIL)' },
+  { value: 'FIND_CSV', label: 'PO File (FIND_CSV)' },
+  { value: 'FIND_MODEL', label: 'PO Model (FIND_MODEL)' },
+  { value: 'MODEL_FOUND/NOTFOUND', label: 'Model Match (MODEL_FOUND/NOTFOUND)' },
+  { value: 'CHECKING_AVAILABILITY', label: 'PO / Slot (CHECKING_AVAILABILITY)' },
+  { value: 'CHECK_QTY', label: 'Pick Qty (CHECK_QTY)' },
+  { value: 'ALLOCATE', label: 'Tray Slot (ALLOCATE)' },
+  { value: 'FILE_GENERATED', label: 'Order File (FILE_GENERATED)' },
 ];
 
 export default function InvalidScansPage() {
-  const router = useRouter();
-
   // Filters & Search
   const [search, setSearch] = useState('');
   const [searchInput, setSearchInput] = useState('');
   const [activityFilter, setActivityFilter] = useState('ALL');
-  const [logTypeFilter, setLogTypeFilter] = useState<'ALL' | 'PUT_PROCESS' | 'PICK_PROCESS'>('PUT_PROCESS');
+  const [logTypeFilter, setLogTypeFilter] = useState<'ALL' | 'PUT_PROCESS' | 'PICK_PROCESS'>('ALL');
+  const [resolutionFilter, setResolutionFilter] = useState<'ALL' | 'UNRESOLVED' | 'RESOLVED'>('ALL');
 
   // Exact Date & Time Filter state matching Reports page
   const [startDate, setStartDate] = useState('');
@@ -156,6 +161,9 @@ export default function InvalidScansPage() {
   // Fetch paginated data
   const fetchData = useCallback(
     async (targetPage = page, targetSize = pageSize, silent = false) => {
+      if (dateRangeInfo && !dateRangeInfo.isValid) {
+        return;
+      }
       try {
         if (!silent) setLoading(true);
         const params = new URLSearchParams();
@@ -164,8 +172,15 @@ export default function InvalidScansPage() {
         if (search) params.append('search', search);
         if (activityFilter !== 'ALL') params.append('activity', activityFilter);
         if (logTypeFilter !== 'ALL') params.append('logType', logTypeFilter);
-        if (startDateTime) params.append('startDate', startDateTime);
-        if (endDateTime) params.append('endDate', endDateTime);
+        if (resolutionFilter !== 'ALL') params.append('resolution', resolutionFilter);
+        if (startDateTime) {
+          const startParsed = new Date(startDateTime);
+          params.append('startDate', isNaN(startParsed.getTime()) ? startDateTime : startParsed.toISOString());
+        }
+        if (endDateTime) {
+          const endParsed = new Date(endDateTime);
+          params.append('endDate', isNaN(endParsed.getTime()) ? endDateTime : endParsed.toISOString());
+        }
 
         const res = await apiGet<InvalidScansResponse>(`/log/invalid-scans?${params.toString()}`);
         setData(res.data || []);
@@ -174,14 +189,25 @@ export default function InvalidScansPage() {
         if (res.summary) {
           setSummary(res.summary);
         }
-      } catch (err: any) {
+      } catch (err) {
         console.error('Failed to fetch invalid scans:', err);
       } finally {
         setLoading(false);
       }
     },
-    [page, pageSize, search, activityFilter, logTypeFilter, startDateTime, endDateTime]
+    [page, pageSize, search, activityFilter, logTypeFilter, resolutionFilter, startDateTime, endDateTime, dateRangeInfo]
   );
+
+  // Live debounced search when typing
+  useEffect(() => {
+    const trimmed = searchInput.trim();
+    if (trimmed === search) return;
+    const timer = setTimeout(() => {
+      setSearch(trimmed);
+      setPage(1);
+    }, 350);
+    return () => clearTimeout(timer);
+  }, [searchInput, search]);
 
   useEffect(() => {
     fetchData(page, pageSize);
@@ -222,8 +248,15 @@ export default function InvalidScansPage() {
       if (search) params.append('search', search);
       if (activityFilter !== 'ALL') params.append('activity', activityFilter);
       if (logTypeFilter !== 'ALL') params.append('logType', logTypeFilter);
-      if (startDateTime) params.append('startDate', startDateTime);
-      if (endDateTime) params.append('endDate', endDateTime);
+      if (resolutionFilter !== 'ALL') params.append('resolution', resolutionFilter);
+      if (startDateTime) {
+        const startParsed = new Date(startDateTime);
+        params.append('startDate', isNaN(startParsed.getTime()) ? startDateTime : startParsed.toISOString());
+      }
+      if (endDateTime) {
+        const endParsed = new Date(endDateTime);
+        params.append('endDate', isNaN(endParsed.getTime()) ? endDateTime : endParsed.toISOString());
+      }
 
       const res = await apiGet<InvalidScansResponse>(`/log/invalid-scans?${params.toString()}`);
       const logsToExport = res.data || [];
@@ -247,6 +280,8 @@ export default function InvalidScansPage() {
           '#': idx + 1,
           'Serial Number': item.entity_number,
           'Process Type': item.log_type === 'PUT_PROCESS' ? 'PUT' : 'PICK',
+          'Current Status': item.resolved_later ? 'Passed Later' : 'Unresolved',
+          'Resolved Date & Time': item.resolved_at ? formatIndianDateTime(item.resolved_at) : '',
           'Failed Verification Step': `${stepMeta.label} (${stepMeta.code})`,
           'Failure Reason (Summary)': detailParts.join(' — '),
           'Recommended Action': parsed.actionHint || '',
@@ -266,6 +301,8 @@ export default function InvalidScansPage() {
         { wch: 6 },
         { wch: 24 },
         { wch: 14 },
+        { wch: 16 },
+        { wch: 24 },
         { wch: 30 },
         { wch: 56 },
         { wch: 44 },
@@ -898,11 +935,34 @@ export default function InvalidScansPage() {
           word-break: break-all;
         }
 
+        .outcome-badge {
+          display: inline-flex;
+          align-items: center;
+          gap: 4px;
+          padding: 2px 8px;
+          border-radius: 999px;
+          font-size: 11px;
+          font-weight: 800;
+          white-space: nowrap;
+        }
+
+        .outcome-resolved {
+          background: #dcfce7;
+          color: #15803d;
+          border: 1px solid #bbf7d0;
+        }
+
+        .outcome-unresolved {
+          background: #fee2e2;
+          color: #b91c1c;
+          border: 1px solid #fecaca;
+        }
+
         .log-link-btn {
           display: inline-flex;
           align-items: center;
           gap: 4px;
-          padding: 4px 8px;
+          padding: 4px 9px;
           border-radius: 6px;
           border: 1px solid #cbd5e1;
           background: #ffffff;
@@ -910,6 +970,8 @@ export default function InvalidScansPage() {
           font-size: 11.5px;
           font-weight: 700;
           text-decoration: none;
+          white-space: nowrap;
+          flex-shrink: 0;
           transition: all 0.15s ease;
         }
 
@@ -1044,7 +1106,7 @@ export default function InvalidScansPage() {
               className="filter-select"
               value={logTypeFilter}
               onChange={(e) => {
-                setLogTypeFilter(e.target.value as any);
+                setLogTypeFilter(e.target.value as 'ALL' | 'PUT_PROCESS' | 'PICK_PROCESS');
                 setPage(1);
               }}
             >
@@ -1067,6 +1129,20 @@ export default function InvalidScansPage() {
                   {act.label}
                 </option>
               ))}
+            </select>
+
+            {/* Current Resolution Status Filter */}
+            <select
+              className="filter-select"
+              value={resolutionFilter}
+              onChange={(e) => {
+                setResolutionFilter(e.target.value as 'ALL' | 'UNRESOLVED' | 'RESOLVED');
+                setPage(1);
+              }}
+            >
+              <option value="ALL">All Status (Audit Log)</option>
+              <option value="UNRESOLVED">Unresolved Only</option>
+              <option value="RESOLVED">Passed Later Only</option>
             </select>
           </div>
         </div>
@@ -1222,6 +1298,7 @@ export default function InvalidScansPage() {
                   <th>Process</th>
                   <th>Failed Step</th>
                   <th>Failure Reason &amp; Error Details</th>
+                  <th>Status</th>
                   <th>Scanned By</th>
                   <th>Date &amp; Time</th>
                   <th className="text-end">Actions</th>
@@ -1337,6 +1414,31 @@ export default function InvalidScansPage() {
                         </div>
                       </td>
 
+                      {/* Current Status */}
+                      <td>
+                        {item.resolved_later ? (
+                          <span
+                            className="outcome-badge outcome-resolved"
+                            title={
+                              item.resolved_at
+                                ? `Passed on retry at ${formatIndianDateTime(item.resolved_at)}`
+                                : 'Passed on a subsequent scan'
+                            }
+                          >
+                            <CheckCircle2 size={11} />
+                            <span>Passed Later</span>
+                          </span>
+                        ) : (
+                          <span
+                            className="outcome-badge outcome-unresolved"
+                            title="No successful retry recorded after this failure"
+                          >
+                            <AlertTriangle size={11} />
+                            <span>Unresolved</span>
+                          </span>
+                        )}
+                      </td>
+
                       {/* Operator */}
                       <td>
                         <div className="d-flex align-items-center gap-1" style={{ fontSize: '12.5px', fontWeight: 600 }}>
@@ -1356,9 +1458,9 @@ export default function InvalidScansPage() {
                       {/* Action Link */}
                       <td className="text-end">
                         <Link
-                          href={`/app/logs/${encodeURIComponent(item.entity_number)}`}
+                          href={`/app/logs/${encodeURIComponent(item.entity_number)}?processId=${encodeURIComponent(item.process_id)}`}
                           className="log-link-btn"
-                          title="View complete verification timeline"
+                          title="View logs for this specific invalid scan"
                         >
                           <span>Full Log</span>
                           <ExternalLink size={11} />

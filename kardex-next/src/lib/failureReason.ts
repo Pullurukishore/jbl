@@ -88,9 +88,40 @@ function unwrapPvWrapper(msg: string, serialNumber?: string): string {
   }
   if (serialNumber) {
     const snRegex = new RegExp(`\\b${escapeRegExp(serialNumber)}\\b`, 'gi');
-    cleaned = cleaned.replace(snRegex, ' ').replace(/\s+/g, ' ').trim();
+    cleaned = cleaned.replace(snRegex, ' ').replace(/[ \t]+/g, ' ').trim();
   }
   return cleaned;
+}
+
+/**
+ * Extracts deduplicated MES step names from "Previous User Defined Step Result:"
+ * lines, safely ignoring trailing fragments caused by DB 255-char truncation.
+ */
+function extractPreviousStepNames(raw: string, serialNumber?: string | null): string[] {
+  const unwrapped = unwrapPvWrapper(raw, serialNumber || undefined);
+  const lines = unwrapped
+    .split(/\r?\n/)
+    .flatMap((line) => line.split(/(?=(?:\b[A-Z0-9_-]{6,}\b\s+)?Previous User Defined Step Result:)/i))
+    .map((l) => l.trim())
+    .filter(Boolean);
+
+  const steps: string[] = [];
+  for (const line of lines) {
+    // Only parse lines that actually contain the complete "Previous User Defined Step Result:" marker
+    const match = line.match(/Previous User Defined Step Result:\s*(.+)$/i);
+    if (!match) {
+      continue;
+    }
+    let stepPart = match[1].trim();
+    // Remove any trailing serial + truncated "Previ..." fragment if present on same line
+    stepPart = stepPart.replace(/\s+\b[A-Z0-9_-]{6,}\b\s+P[a-z]*$/i, '').trim();
+    const deduped = deduplicateStepTokens(stepPart);
+    if (deduped && !steps.some((existing) => existing.toUpperCase() === deduped.toUpperCase())) {
+      steps.push(deduped);
+    }
+  }
+
+  return steps;
 }
 
 /**
@@ -115,20 +146,7 @@ export function parseFailureMessage(
 
   // 1. MES TIS "Previous User Defined Step Result" PV failures
   if (/Previous User Defined Step Result:/i.test(raw)) {
-    const unwrapped = unwrapPvWrapper(raw, serialNumber || undefined);
-    const delimiter = /(?:FAIL\s*-\s*)?(?:\b[A-Z0-9_-]{6,}\b\s+)?Previous User Defined Step Result:\s*/gi;
-    const segments = unwrapped
-      .split(delimiter)
-      .map((s) => s.trim())
-      .filter((s) => s.length > 0 && !/^FAIL\s*-?$/i.test(s));
-
-    const steps: string[] = [];
-    for (const seg of segments) {
-      const deduped = deduplicateStepTokens(seg);
-      if (deduped && !steps.some((existing) => existing.toUpperCase() === deduped.toUpperCase())) {
-        steps.push(deduped);
-      }
-    }
+    const steps = extractPreviousStepNames(raw, serialNumber);
 
     return {
       title: 'Pending MES Step',
@@ -185,13 +203,23 @@ export function parseFailureMessage(
     };
   }
 
-  // 5. No board history in MES
+  // 5. No board history in MES (or Board History 404)
   if (/No board history records found in MES/i.test(raw)) {
     return {
       title: 'Not Found in MES',
       summary: 'No board history in MES.',
       category: 'MES_HISTORY',
       actionHint: 'Verify barcode and confirm MES birth exists.',
+      rawMessage: raw,
+    };
+  }
+
+  if (/Board History Api Failed.*404/i.test(raw)) {
+    return {
+      title: 'Not Found in MES (404)',
+      summary: 'Invalid barcode or serial not recognized by MES.',
+      category: 'MES_HISTORY',
+      actionHint: 'Check the scanned barcode label (e.g. extra characters) and rescan.',
       rawMessage: raw,
     };
   }
@@ -221,7 +249,20 @@ export function parseFailureMessage(
     };
   }
 
-  // 8. WIP Hold in MES
+  // 8. Compartment already occupied during bin scan
+  const occupiedSlotMatch = raw.match(/Compartment #(\d+)\s+in Handling Unit\s+(\S+)\s+is already occupied/i);
+  if (occupiedSlotMatch) {
+    return {
+      title: 'Slot Already Occupied',
+      summary: 'Selected tray compartment already holds a unit.',
+      category: 'CAPACITY',
+      detailChips: [occupiedSlotMatch[2], `Slot #${occupiedSlotMatch[1]}`],
+      actionHint: 'Scan into an empty slot in the tray.',
+      rawMessage: raw,
+    };
+  }
+
+  // 9. WIP Hold in MES
   if (/on hold/i.test(raw)) {
     return {
       title: 'MES WIP Hold',
@@ -232,7 +273,7 @@ export function parseFailureMessage(
     };
   }
 
-  // 9. Missing Birth Process
+  // 10. Missing Birth Process
   if (/Birth Process not found/i.test(raw)) {
     return {
       title: 'Missing MES Birth',
@@ -243,7 +284,7 @@ export function parseFailureMessage(
     };
   }
 
-  // 10. Board Birth Age > 2 years
+  // 11. Board Birth Age > 2 years
   if (/2 years old/i.test(raw)) {
     return {
       title: 'Expired (> 2 Years)',
@@ -254,7 +295,7 @@ export function parseFailureMessage(
     };
   }
 
-  // 11. Model not in PO / PO file errors
+  // 12. Model not in PO / PO file errors
   if (/Model number NOT available in PO File/i.test(raw)) {
     const model = raw.match(/Part Model:\s*([^)]+)\)/i)?.[1]?.trim();
     return {
@@ -298,7 +339,7 @@ export function parseFailureMessage(
     };
   }
 
-  // 12. MES API Connection / Update Failures
+  // 13. MES API Connection / Update Failures
   if (/(?:Board History|PV Status|WIP|Kanban history).*(?:Failed|error)/i.test(raw)) {
     const detail = extractParenDetail(raw) || raw.match(/Failed:\s*(.+)$/i)?.[1]?.trim();
     let apiLabel = 'MES API Error';
@@ -316,7 +357,7 @@ export function parseFailureMessage(
     };
   }
 
-  // 13. Handling Unit / Compartment / Tray Errors
+  // 14. Handling Unit / Compartment / Tray Errors
   if (/Handling [Uu]nit .* is completely full|no compartments configured|No available compartment/i.test(raw)) {
     return {
       title: 'Tray Full',
@@ -327,7 +368,7 @@ export function parseFailureMessage(
     };
   }
 
-  if (/Compartment #\d+ .* already occupied|Compartment #\d+ is already EMPTY|not found in this bin|does not match serial seated|not found in any occupied compartment|Handling [Uu]nit .* not found/i.test(raw)) {
+  if (/Compartment #\d+ is already EMPTY|not found in this bin|does not match serial seated|not found in any occupied compartment|Handling [Uu]nit .* not found/i.test(raw)) {
     return {
       title: 'Tray / Slot Error',
       summary: raw,
@@ -337,7 +378,7 @@ export function parseFailureMessage(
     };
   }
 
-  // 14. Pick quantity / availability errors
+  // 15. Pick quantity / availability errors
   if (/Insufficient inventory|Insufficient valid parts|not available in inventory or already picked|exceeds maximum safety limit|Provided serial count|Invalid quantity/i.test(raw)) {
     return {
       title: 'Stock / Qty Mismatch',
@@ -348,7 +389,7 @@ export function parseFailureMessage(
     };
   }
 
-  // 15. Concurrency lock
+  // 16. Concurrency lock
   if (/already being processed|currently being scanned/i.test(raw)) {
     return {
       title: 'Scan In Progress',

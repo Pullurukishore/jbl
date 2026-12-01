@@ -6,6 +6,7 @@ import { useRouter } from 'next/navigation';
 import { apiGet, apiDownloadFile, downloadBlob } from '@/lib/api';
 import { copyToClipboard } from '@/lib/clipboard';
 import { formatIndianDate, formatIndianDateTime } from '@/lib/date';
+import { parseFailureMessage } from '@/lib/failureReason';
 import { Log } from '@/types';
 import { Put } from '@/types/put';
 import { Loader } from '@/components/shared/Loader';
@@ -39,6 +40,7 @@ import {
 
 interface LogDetailPageProps {
   params: Promise<{ serialNumber: string }>;
+  searchParams?: Promise<{ processId?: string }>;
 }
 
 interface SerialAuditResponse {
@@ -324,8 +326,10 @@ const PICK_VERIFICATION_STEPS: VerificationStepConfig[] = [
   },
 ];
 
-export default function LogDetailPage({ params }: LogDetailPageProps) {
+export default function LogDetailPage({ params, searchParams }: LogDetailPageProps) {
   const { serialNumber: rawSerial } = React.use(params);
+  const resolvedSearch = searchParams ? React.use(searchParams) : undefined;
+  const focusProcessId = (resolvedSearch?.processId || '').trim();
   const serialNumber = decodeURIComponent(rawSerial || '').trim();
   const router = useRouter();
 
@@ -348,6 +352,8 @@ export default function LogDetailPage({ params }: LogDetailPageProps) {
   const [copiedModel, setCopiedModel] = useState(false);
   const [searchSerial, setSearchSerial] = useState('');
   const [activeViewTab, setActiveViewTab] = useState<'sequence' | 'events'>('sequence');
+  const [selectedPutProcessId, setSelectedPutProcessId] = useState<string | null>(null);
+  const [showAllAttempts, setShowAllAttempts] = useState<boolean>(() => !focusProcessId);
 
   // Load Part Details and its complete logs from dedicated audit endpoint
   const loadDetails = useCallback(async () => {
@@ -377,8 +383,10 @@ export default function LogDetailPage({ params }: LogDetailPageProps) {
   }, [serialNumber]);
 
   useEffect(() => {
+    setSelectedPutProcessId(focusProcessId || null);
+    setShowAllAttempts(!focusProcessId);
     loadDetails();
-  }, [loadDetails]);
+  }, [loadDetails, focusProcessId]);
 
   // Separate PUT logs and PICK logs
   const putLogs = useMemo(() => {
@@ -388,6 +396,88 @@ export default function LogDetailPage({ params }: LogDetailPageProps) {
   const pickLogs = useMemo(() => {
     return logs.filter((l) => l.log_type === 'PICK_PROCESS');
   }, [logs]);
+
+  // Group PUT logs into distinct scan attempts by process_id (chronological)
+  const putAttempts = useMemo(() => {
+    const map = new Map<string, Log[]>();
+    for (const l of putLogs) {
+      const key = l.process_id || `legacy-${l.put_id || '0'}`;
+      if (!map.has(key)) map.set(key, []);
+      map.get(key)!.push(l);
+    }
+    const groups = Array.from(map.entries()).map(([processId, groupLogs]) => {
+      const sorted = [...groupLogs].sort((a, b) => (a.id || 0) - (b.id || 0));
+      const last = sorted[sorted.length - 1];
+      const hasFailed = sorted.some((l) => l.status === 'FAILED');
+      const matchesPut = !!put?.id && sorted.some((l) => l.put_id === put.id);
+      return {
+        processId,
+        logs: sorted,
+        timestamp: last?.log_date_time || null,
+        hasFailed,
+        matchesPut,
+      };
+    });
+    groups.sort((a, b) => {
+      const ta = a.timestamp ? new Date(a.timestamp).getTime() : 0;
+      const tb = b.timestamp ? new Date(b.timestamp).getTime() : 0;
+      return ta - tb;
+    });
+    return groups;
+  }, [putLogs, put?.id]);
+
+  // Default to the attempt linked to current put record, or the latest attempt
+  const activePutAttempt = useMemo(() => {
+    if (putAttempts.length === 0) return null;
+    if (selectedPutProcessId) {
+      const found = putAttempts.find((a) => a.processId === selectedPutProcessId);
+      if (found) return found;
+    }
+    const linked = putAttempts.find((a) => a.matchesPut && !a.hasFailed);
+    return linked || putAttempts[putAttempts.length - 1];
+  }, [putAttempts, selectedPutProcessId]);
+
+  const activePutLogs = useMemo(() => {
+    return activePutAttempt ? activePutAttempt.logs : putLogs;
+  }, [activePutAttempt, putLogs]);
+
+  // Group PICK logs and pick only the focused or latest attempt so retries don't mix
+  const pickIdForFallback = put?.pick_id || null;
+  const activePickLogs = useMemo(() => {
+    if (pickLogs.length === 0) return [];
+    if (focusProcessId && !showAllAttempts) {
+      const focused = pickLogs.filter((l) => l.process_id === focusProcessId);
+      if (focused.length > 0) return focused;
+    }
+    const map = new Map<string, Log[]>();
+    for (const l of pickLogs) {
+      const key = l.process_id || `legacy-${l.pick_id || '0'}`;
+      if (!map.has(key)) map.set(key, []);
+      map.get(key)!.push(l);
+    }
+    const groups = Array.from(map.values()).sort((a, b) => {
+      const ta = a[a.length - 1]?.log_date_time ? new Date(a[a.length - 1].log_date_time).getTime() : 0;
+      const tb = b[b.length - 1]?.log_date_time ? new Date(b[b.length - 1].log_date_time).getTime() : 0;
+      return ta - tb;
+    });
+    const linked = pickIdForFallback ? groups.find((g) => g.some((l) => l.pick_id === pickIdForFallback && l.status !== 'FAILED')) : null;
+    return linked || groups[groups.length - 1] || [];
+  }, [pickLogs, pickIdForFallback, focusProcessId, showAllAttempts]);
+
+  const focusedProcessLogs = useMemo(() => {
+    if (!focusProcessId) return [];
+    return logs.filter((l) => l.process_id === focusProcessId);
+  }, [logs, focusProcessId]);
+
+  const isFocusedInvalidScan = Boolean(focusProcessId && focusedProcessLogs.length > 0 && !showAllAttempts);
+  const focusedLogType = focusedProcessLogs[0]?.log_type || null;
+
+  const visibleTelemetryLogs = useMemo(() => {
+    if (isFocusedInvalidScan) {
+      return focusedProcessLogs;
+    }
+    return logs;
+  }, [isFocusedInvalidScan, focusedProcessLogs, logs]);
 
   // File downloads
   const handleDownloadPut = async () => {
@@ -452,9 +542,9 @@ export default function LogDetailPage({ params }: LogDetailPageProps) {
     router.push(`/app/logs/${encodeURIComponent(searchSerial.trim())}`);
   };
 
-  // Evaluates a step using telemetry logs with intelligent DB fallback
+  // Evaluates a step using telemetry logs for a single scan attempt with optional DB fallback
   const evaluateStep = useCallback(
-    (step: VerificationStepConfig, stepLogs: Log[]) => {
+    (step: VerificationStepConfig, stepLogs: Log[], allowDbFallback = true) => {
       // Find all logs matching this step or its aliases
       const candidateLogs = stepLogs.filter(
         (l) => l.activity === step.activity || step.aliases.includes(l.activity)
@@ -463,9 +553,16 @@ export default function LogDetailPage({ params }: LogDetailPageProps) {
       // 1. Check for failure first (decisive)
       const failedLog = candidateLogs.find((l) => l.status === 'FAILED');
       if (failedLog) {
+        const parsed = parseFailureMessage(failedLog.message, failedLog.activity, serialNumber);
+        const stepSuffix = parsed.missingSteps?.length
+          ? ` [${parsed.missingSteps.join(', ')}]`
+          : parsed.detailChips?.length
+          ? ` [${parsed.detailChips.join(', ')}]`
+          : '';
         return {
           status: 'FAILED' as const,
-          message: failedLog.message || 'Verification check failed.',
+          message: `${parsed.title}${stepSuffix}${!stepSuffix && parsed.summary ? ` — ${parsed.summary}` : ''}`,
+          rawMessage: failedLog.message || undefined,
           timestamp: failedLog.log_date_time,
           operator: failedLog.user_first_name || failedLog.user_id || null,
           isBypassed: false,
@@ -502,8 +599,8 @@ export default function LogDetailPage({ params }: LogDetailPageProps) {
         };
       }
 
-      // 4. If no explicit log exists, infer from verified DB records (for historical / pre-existing parts)
-      if (put && step.inferSuccess) {
+      // 4. If no explicit log exists, infer from verified DB records only when attempt didn't fail
+      if (allowDbFallback && put && step.inferSuccess) {
         const inferred = step.inferSuccess(put, aging);
         if (inferred) {
           const isBypass = inferred.message.toLowerCase().includes('bypass');
@@ -518,26 +615,27 @@ export default function LogDetailPage({ params }: LogDetailPageProps) {
         }
       }
 
-      // 5. Otherwise step is pending
+      // 5. Otherwise step is pending / not executed
       return {
         status: 'PENDING' as const,
-        message: 'Awaiting execution',
+        message: allowDbFallback ? 'Awaiting execution' : 'Not executed (stopped at earlier failure)',
         timestamp: null,
         operator: null,
         isBypassed: false,
         isInferred: false,
       };
     },
-    [put, aging]
+    [put, aging, serialNumber]
   );
 
-  // Evaluate all 8 PUT steps
+  // Evaluate all 8 PUT steps for the active scan attempt
   const evaluatedPutSteps = useMemo(() => {
+    const attemptHasFailed = activePutLogs.some((l) => l.status === 'FAILED');
     return PUT_VERIFICATION_STEPS.map((step) => {
-      const evaluation = evaluateStep(step, putLogs);
+      const evaluation = evaluateStep(step, activePutLogs, !attemptHasFailed);
       return { step, evaluation };
     });
-  }, [evaluateStep, putLogs]);
+  }, [evaluateStep, activePutLogs]);
 
   // Overall PUT sequence metrics
   const putSummary = useMemo(() => {
@@ -562,14 +660,15 @@ export default function LogDetailPage({ params }: LogDetailPageProps) {
     };
   }, [evaluatedPutSteps]);
 
-  // Evaluate PICK steps if pick exists
+  // Evaluate PICK steps if pick exists or focused on a PICK invalid scan
   const evaluatedPickSteps = useMemo(() => {
-    if (!put?.pick_id) return [];
+    if (!put?.pick_id && focusedLogType !== 'PICK_PROCESS') return [];
+    const attemptHasFailed = activePickLogs.some((l) => l.status === 'FAILED');
     return PICK_VERIFICATION_STEPS.map((step) => {
-      const evaluation = evaluateStep(step, pickLogs);
+      const evaluation = evaluateStep(step, activePickLogs, !attemptHasFailed);
       return { step, evaluation };
     });
-  }, [evaluateStep, pickLogs, put?.pick_id]);
+  }, [evaluateStep, activePickLogs, put?.pick_id, focusedLogType]);
   const renderSequenceTable = (
     title: string,
     steps: {
@@ -585,7 +684,8 @@ export default function LogDetailPage({ params }: LogDetailPageProps) {
     }[],
     isAllDone: boolean,
     hasFailed: boolean,
-    failedMsg?: string
+    failedMsg?: string,
+    headerExtra?: React.ReactNode
   ) => {
     return (
       <div
@@ -646,7 +746,8 @@ export default function LogDetailPage({ params }: LogDetailPageProps) {
             </div>
           </div>
 
-          <div>
+          <div style={{ display: 'flex', alignItems: 'center', gap: '8px', flexWrap: 'wrap' }}>
+            {headerExtra}
             <span
               style={{
                 fontSize: '12px',
@@ -1947,33 +2048,128 @@ export default function LogDetailPage({ params }: LogDetailPageProps) {
           </div>
 
           {/* VIEW SWITCHER: Verification Sequence vs Event Telemetry */}
-          <div className="view-toggle-bar">
-            <button
-              className={`view-toggle-btn ${activeViewTab === 'sequence' ? 'active' : ''}`}
-              onClick={() => setActiveViewTab('sequence')}
-            >
-              <ShieldCheck size={14} /> Verification Sequence
-            </button>
-            <button
-              className={`view-toggle-btn ${activeViewTab === 'events' ? 'active' : ''}`}
-              onClick={() => setActiveViewTab('events')}
-            >
-              <Activity size={14} /> Event Telemetry Logs ({logs.length})
-            </button>
+          <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', flexWrap: 'wrap', gap: '10px' }}>
+            <div className="view-toggle-bar">
+              <button
+                className={`view-toggle-btn ${activeViewTab === 'sequence' ? 'active' : ''}`}
+                onClick={() => setActiveViewTab('sequence')}
+              >
+                <ShieldCheck size={14} /> Verification Sequence
+              </button>
+              <button
+                className={`view-toggle-btn ${activeViewTab === 'events' ? 'active' : ''}`}
+                onClick={() => setActiveViewTab('events')}
+              >
+                <Activity size={14} /> Event Telemetry Logs ({visibleTelemetryLogs.length})
+              </button>
+            </div>
+
+            {focusProcessId && focusedProcessLogs.length > 0 && (
+              <div
+                style={{
+                  display: 'inline-flex',
+                  alignItems: 'center',
+                  gap: '8px',
+                  padding: '5px 10px',
+                  borderRadius: '8px',
+                  background: isFocusedInvalidScan ? '#fef2f2' : '#eff6ff',
+                  border: `1px solid ${isFocusedInvalidScan ? '#fecaca' : '#bfdbfe'}`,
+                  fontSize: '12px',
+                  fontWeight: 600,
+                  color: isFocusedInvalidScan ? '#991b1b' : '#1e40af',
+                }}
+              >
+                <span>
+                  {isFocusedInvalidScan
+                    ? `Showing selected scan only (${focusedProcessLogs.length} events)`
+                    : `Showing all attempts (${logs.length} events)`}
+                </span>
+                <button
+                  type="button"
+                  onClick={() => {
+                    if (isFocusedInvalidScan) {
+                      setShowAllAttempts(true);
+                    } else {
+                      setShowAllAttempts(false);
+                      setSelectedPutProcessId(focusProcessId);
+                    }
+                  }}
+                  style={{
+                    background: '#ffffff',
+                    border: '1px solid #cbd5e1',
+                    borderRadius: '6px',
+                    padding: '2px 8px',
+                    fontSize: '11.5px',
+                    fontWeight: 700,
+                    color: '#0f172a',
+                    cursor: 'pointer',
+                  }}
+                >
+                  {isFocusedInvalidScan ? `Show All Logs (${logs.length})` : 'Selected Scan Only'}
+                </button>
+              </div>
+            )}
           </div>
 
           {/* TAB 1: Verification Sequence Flow */}
           {activeViewTab === 'sequence' ? (
             <div>
-              {renderSequenceTable(
-                'PUT Verification Sequence (8 Steps)',
-                evaluatedPutSteps,
-                putSummary.isAllPassed,
-                putSummary.hasFailed,
-                putSummary.failedStepItem?.evaluation.message
-              )}
+              {(!isFocusedInvalidScan || focusedLogType === 'PUT_PROCESS') &&
+                renderSequenceTable(
+                  'PUT Verification Sequence (8 Steps)',
+                  evaluatedPutSteps,
+                  putSummary.isAllPassed,
+                  putSummary.hasFailed,
+                  putSummary.failedStepItem?.evaluation.message,
+                  !isFocusedInvalidScan && putAttempts.length > 1 ? (
+                    <div style={{ display: 'flex', alignItems: 'center', gap: '6px', flexWrap: 'wrap' }}>
+                      {putAttempts.map((att, idx) => {
+                        const isActive = activePutAttempt?.processId === att.processId;
+                        const timeStr = att.timestamp
+                          ? new Date(att.timestamp).toLocaleTimeString([], {
+                              hour: '2-digit',
+                              minute: '2-digit',
+                              second: '2-digit',
+                            })
+                          : '';
+                        return (
+                          <button
+                            key={att.processId}
+                            type="button"
+                            onClick={() => setSelectedPutProcessId(att.processId)}
+                            style={{
+                              fontSize: '11px',
+                              fontWeight: 700,
+                              padding: '3px 10px',
+                              borderRadius: '14px',
+                              cursor: 'pointer',
+                              border: isActive
+                                ? `1.5px solid ${att.hasFailed ? '#dc2626' : '#16a34a'}`
+                                : '1px solid #cbd5e1',
+                              background: isActive
+                                ? att.hasFailed
+                                  ? '#fef2f2'
+                                  : '#f0fdf4'
+                                : '#ffffff',
+                              color: isActive
+                                ? att.hasFailed
+                                  ? '#b91c1c'
+                                  : '#15803d'
+                                : '#475569',
+                            }}
+                            title={`View Scan Attempt #${idx + 1} (${att.hasFailed ? 'Failed' : 'Passed'})`}
+                          >
+                            Attempt #{idx + 1} • {att.hasFailed ? 'Failed' : 'Passed'}
+                            {timeStr ? ` (${timeStr})` : ''}
+                          </button>
+                        );
+                      })}
+                    </div>
+                  ) : null
+                )}
 
-              {put?.pick_id &&
+              {(put?.pick_id || (isFocusedInvalidScan && focusedLogType === 'PICK_PROCESS')) &&
+                (!isFocusedInvalidScan || focusedLogType === 'PICK_PROCESS') &&
                 renderSequenceTable(
                   'PICK Order Verification Sequence (4 Steps)',
                   evaluatedPickSteps,
@@ -1985,7 +2181,7 @@ export default function LogDetailPage({ params }: LogDetailPageProps) {
           ) : (
             /* TAB 2: Clean Chronological Event Table */
             <div className="audit-table-wrapper">
-              {logs.length === 0 ? (
+              {visibleTelemetryLogs.length === 0 ? (
                 <div style={{ textAlign: 'center', padding: '2.5rem', color: '#94a3b8', fontSize: '0.85rem' }}>
                   No execution event telemetry recorded for this part.
                 </div>
@@ -2003,7 +2199,7 @@ export default function LogDetailPage({ params }: LogDetailPageProps) {
                     </tr>
                   </thead>
                   <tbody>
-                    {logs.map((l, index) => (
+                    {visibleTelemetryLogs.map((l, index) => (
                       <tr key={l.id || index}>
                         <td style={{ color: '#94a3b8' }}>{index + 1}</td>
                         <td>

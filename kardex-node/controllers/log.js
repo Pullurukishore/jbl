@@ -380,9 +380,55 @@ exports.getInvalidScans = asyncHandler(async (req, res) => {
             endDate,
             activity,
             logType = 'PUT_PROCESS',
+            resolution = 'ALL',
             sort = 'id',
             order = 'DESC'
         } = req.query;
+
+        const dialect = db.sequelize.getDialect();
+        const uTable = dialect === 'postgres' ? '"user"' : 'user';
+        const castText = dialect === 'postgres' ? '::TEXT' : '';
+        const likeOp = dialect === 'postgres' ? Op.iLike : Op.like;
+
+        const resolvedExistsSql = `(
+            EXISTS (
+                SELECT 1 FROM log AS succ
+                WHERE succ.entity_number = log.entity_number
+                  AND succ.log_type = log.log_type
+                  AND succ.status = 'SUCCESS'
+                  AND succ.activity IN ('CHECKING_AVAILABILITY', 'FILE_GENERATED')
+                  AND succ.log_date_time > log.log_date_time
+            )
+            OR (
+                log.log_type = 'PUT_PROCESS'
+                AND EXISTS (
+                    SELECT 1 FROM put AS p
+                    WHERE p.serial_number = log.entity_number
+                      AND p.scanned_at >= log.log_date_time
+                )
+            )
+        )`;
+
+        const resolvedAtSql = `(
+            COALESCE(
+                (
+                    SELECT MAX(succ.log_date_time) FROM log AS succ
+                    WHERE succ.entity_number = log.entity_number
+                      AND succ.log_type = log.log_type
+                      AND succ.status = 'SUCCESS'
+                      AND succ.activity IN ('CHECKING_AVAILABILITY', 'FILE_GENERATED')
+                      AND succ.log_date_time > log.log_date_time
+                ),
+                CASE
+                    WHEN log.log_type = 'PUT_PROCESS' THEN (
+                        SELECT MAX(p.scanned_at) FROM put AS p
+                        WHERE p.serial_number = log.entity_number
+                          AND p.scanned_at >= log.log_date_time
+                    )
+                    ELSE NULL
+                END
+            )
+        )`;
 
         const where = {
             status: 'FAILED'
@@ -399,32 +445,44 @@ exports.getInvalidScans = asyncHandler(async (req, res) => {
         if (search && search.trim()) {
             const term = search.trim();
             where[Op.or] = [
-                { entity_number: { [Op.iLike]: `%${term}%` } },
-                { message: { [Op.iLike]: `%${term}%` } }
+                { entity_number: { [likeOp]: `%${term}%` } },
+                { message: { [likeOp]: `%${term}%` } }
             ];
         }
 
         if (startDate || endDate) {
             where.log_date_time = {};
             if (startDate) {
-                where.log_date_time[Op.gte] = new Date(startDate);
+                const start = new Date(startDate);
+                if (!isNaN(start.getTime())) {
+                    where.log_date_time[Op.gte] = start;
+                }
             }
             if (endDate) {
                 const end = new Date(endDate);
-                if (!String(endDate).includes('T') && !String(endDate).includes(':')) {
-                    end.setHours(23, 59, 59, 999);
+                if (!isNaN(end.getTime())) {
+                    if (!String(endDate).includes('T') && !String(endDate).includes(':')) {
+                        end.setHours(23, 59, 59, 999);
+                    }
+                    where.log_date_time[Op.lte] = end;
                 }
-                where.log_date_time[Op.lte] = end;
+            }
+            if (Object.keys(where.log_date_time).length === 0) {
+                delete where.log_date_time;
             }
         }
 
-        const dialect = db.sequelize.getDialect();
-        const uTable = dialect === 'postgres' ? '"user"' : 'user';
-        const castText = dialect === 'postgres' ? '::TEXT' : '';
+        if (resolution === 'UNRESOLVED') {
+            where[Op.and] = [db.sequelize.literal(`NOT ${resolvedExistsSql}`)];
+        } else if (resolution === 'RESOLVED') {
+            where[Op.and] = [db.sequelize.literal(resolvedExistsSql)];
+        }
 
         const isAll = size === 'ALL' || size === '-1' || parseInt(size, 10) <= 0;
-        const limit = isAll ? null : parseInt(size, 10);
-        const offset = isAll ? null : (parseInt(page, 10) - 1) * limit;
+        const parsedPage = Math.max(1, parseInt(page, 10) || 1);
+        const parsedLimit = Math.max(1, parseInt(size, 10) || 25);
+        const limit = isAll ? null : parsedLimit;
+        const offset = isAll ? null : (parsedPage - 1) * limit;
 
         const { rows, count } = await db.log.findAndCountAll({
             where,
@@ -450,42 +508,56 @@ exports.getInvalidScans = asyncHandler(async (req, res) => {
                         ),
                         'user_id',
                     ],
+                    [db.sequelize.literal(resolvedExistsSql), 'resolved_later'],
+                    [db.sequelize.literal(resolvedAtSql), 'resolved_at'],
                 ],
             }
         });
 
-        // Summary statistics
-        const summaryWhere = { status: 'FAILED' };
-        if (logType && logType !== 'ALL') summaryWhere.log_type = logType;
-        if (startDate || endDate) {
-            summaryWhere.log_date_time = where.log_date_time;
-        }
+        // Summary statistics consistent with active filters
+        const todayStart = new Date();
+        todayStart.setHours(0, 0, 0, 0);
 
-        const [uniqueCount, todayCount] = await Promise.all([
+        const todayWhere = {
+            ...where,
+            log_date_time: {
+                [Op.gte]: todayStart
+            }
+        };
+
+        const unresolvedWhere = resolution === 'RESOLVED'
+            ? null
+            : {
+                ...where,
+                ...(where[Op.and]
+                    ? {}
+                    : { [Op.and]: [db.sequelize.literal(`NOT ${resolvedExistsSql}`)] })
+            };
+
+        const [uniqueCount, todayCount, unresolvedCount] = await Promise.all([
             db.log.count({
-                where: summaryWhere,
+                where,
                 distinct: true,
                 col: 'entity_number'
             }).catch(() => 0),
             db.log.count({
-                where: {
-                    ...summaryWhere,
-                    log_date_time: {
-                        [Op.gte]: new Date(new Date().setHours(0, 0, 0, 0))
-                    }
-                }
-            }).catch(() => 0)
+                where: todayWhere
+            }).catch(() => 0),
+            unresolvedWhere
+                ? db.log.count({ where: unresolvedWhere }).catch(() => 0)
+                : Promise.resolve(0)
         ]);
 
         res.status(200).json({
             data: rows,
             totalItems: count,
             totalPages: isAll ? 1 : Math.ceil(count / limit) || 1,
-            currentPage: isAll ? 1 : parseInt(page, 10),
+            currentPage: isAll ? 1 : parsedPage,
             summary: {
                 totalFailed: count,
                 uniqueFailedSerials: uniqueCount,
-                todayFailed: todayCount
+                todayFailed: todayCount,
+                unresolvedFailed: unresolvedCount
             }
         });
     } catch (err) {
