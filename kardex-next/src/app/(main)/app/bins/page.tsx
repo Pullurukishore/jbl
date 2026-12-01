@@ -9,8 +9,6 @@ import { useAuth } from '@/context/AuthContext';
 import { HandlingUnit, StorageStatus, HUStatus, HUListResponse, HUStats, BinType } from '@/types/hu';
 import { HUStatusBadge } from '@/components/bins/HUStatusBadge';
 import { RegisterBinModal } from '@/components/bins/RegisterBinModal';
-import { BinTypeFormModal } from '@/components/bins/BinTypeFormModal';
-import { DeleteBinTypeModal } from '@/components/bins/DeleteBinTypeModal';
 import { ManageBinTypesModal } from '@/components/bins/ManageBinTypesModal';
 import { EditBinSpecificationModal } from '@/components/bins/EditBinSpecificationModal';
 import { DeleteBinModal } from '@/components/bins/DeleteBinModal';
@@ -39,7 +37,6 @@ import {
   PieChart,
   Edit2,
   Trash2,
-  Plus,
   Sliders,
 } from 'lucide-react';
 
@@ -77,10 +74,6 @@ export default function BinsMasterPage() {
   // Modals
   const [isRegisterOpen, setIsRegisterOpen] = useState(false);
   const [isManageTypesOpen, setIsManageTypesOpen] = useState(false);
-  const [isFormModalOpen, setIsFormModalOpen] = useState(false);
-  const [binTypeToEdit, setBinTypeToEdit] = useState<BinType | null>(null);
-  const [isDeleteModalOpen, setIsDeleteModalOpen] = useState(false);
-  const [binTypeToDelete, setBinTypeToDelete] = useState<BinType | null>(null);
 
   // Edit bin specification modal & delete bin modal (Handling Unit)
   const [selectedHUForSpecEdit, setSelectedHUForSpecEdit] = useState<HandlingUnit | null>(null);
@@ -96,23 +89,6 @@ export default function BinsMasterPage() {
   const handleOpenDeleteBin = (hu: HandlingUnit) => {
     setSelectedHUForDelete(hu);
     setIsDeleteHUOpen(true);
-  };
-
-  const handleOpenAddType = () => {
-    setBinTypeToEdit(null);
-    setIsFormModalOpen(true);
-  };
-
-  const handleOpenEditType = (bt: BinType, e?: React.MouseEvent) => {
-    e?.stopPropagation();
-    setBinTypeToEdit(bt);
-    setIsFormModalOpen(true);
-  };
-
-  const handleOpenDeleteType = (bt: BinType, e?: React.MouseEvent) => {
-    e?.stopPropagation();
-    setBinTypeToDelete(bt);
-    setIsDeleteModalOpen(true);
   };
 
   const fetchBinTypes = async () => {
@@ -579,56 +555,7 @@ export default function BinsMasterPage() {
           white-space: nowrap;
           overflow: hidden;
           text-overflow: ellipsis;
-          max-width: 160px;
-        }
-
-        .spec-chip-admin-actions {
-          display: flex;
-          align-items: center;
-          gap: 4px;
-          flex-shrink: 0;
-        }
-
-        .btn-spec-chip-edit {
-          background: #ffffff;
-          border: 1px solid #cbd5e1;
-          color: #2563eb;
-          padding: 4px 8px;
-          border-radius: 6px;
-          font-size: 11.5px;
-          font-weight: 700;
-          display: inline-flex;
-          align-items: center;
-          gap: 4px;
-          cursor: pointer;
-          transition: all 0.12s ease;
-        }
-
-        .btn-spec-chip-edit:hover {
-          background: #eff6ff;
-          border-color: #93c5fd;
-          transform: translateY(-1px);
-        }
-
-        .btn-spec-chip-delete {
-          background: #ffffff;
-          border: 1px solid #fecaca;
-          color: #dc2626;
-          padding: 4px 8px;
-          border-radius: 6px;
-          font-size: 11.5px;
-          font-weight: 700;
-          display: inline-flex;
-          align-items: center;
-          gap: 4px;
-          cursor: pointer;
-          transition: all 0.12s ease;
-        }
-
-        .btn-spec-chip-delete:hover {
-          background: #fef2f2;
-          border-color: #f87171;
-          transform: translateY(-1px);
+          max-width: 100%;
         }
 
         /* 6 Interactive Stats Cards */
@@ -1149,27 +1076,6 @@ export default function BinsMasterPage() {
                     )}
                   </div>
                 </div>
-
-                {isAdmin && (
-                  <div className="spec-chip-admin-actions">
-                    <button
-                      className="btn-spec-chip-edit"
-                      onClick={(e) => handleOpenEditType(type, e)}
-                      title={`Edit ${type.name}`}
-                    >
-                      <Edit2 size={12} />
-                      <span>Edit</span>
-                    </button>
-                    <button
-                      className="btn-spec-chip-delete"
-                      onClick={(e) => handleOpenDeleteType(type, e)}
-                      title={`Delete ${type.name}`}
-                    >
-                      <Trash2 size={12} />
-                      <span>Delete</span>
-                    </button>
-                  </div>
-                )}
               </div>
             ))}
           </div>
@@ -1574,22 +1480,6 @@ export default function BinsMasterPage() {
         onClose={() => setIsManageTypesOpen(false)}
         binTypes={binTypes}
         onRefresh={handleBinTypeMutated}
-      />
-
-      {/* Bin Type Form Modal (Add / Edit) */}
-      <BinTypeFormModal
-        isOpen={isFormModalOpen}
-        onClose={() => setIsFormModalOpen(false)}
-        onSuccess={handleBinTypeMutated}
-        binTypeToEdit={binTypeToEdit}
-      />
-
-      {/* Delete Bin Type Confirmation Modal */}
-      <DeleteBinTypeModal
-        isOpen={isDeleteModalOpen}
-        onClose={() => setIsDeleteModalOpen(false)}
-        onSuccess={handleBinTypeMutated}
-        binType={binTypeToDelete}
       />
 
       {/* Register New Bin Modal */}
