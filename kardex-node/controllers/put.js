@@ -16,6 +16,10 @@ let cachedPoFileName = null;
 let cachedPoMtime = null;
 let cachedPoResults = null;
 
+// In-flight locks to prevent concurrent double-scans of the same serial or bin slot
+const activeSerialScans = new Set();
+const activeSlotScans = new Set();
+
 function safeWriteSSE(res, data) {
     if (res && !res.writableEnded && !res.destroyed) {
         try {
@@ -31,6 +35,12 @@ exports.createPut = asyncHandler(async (req, res) => {
     let activeProgressStep = 0;
     const serialNumber = req.params?.serialNumber?.trim();
     const process_id = uuid4();
+    const serialKey = serialNumber ? serialNumber.toUpperCase() : null;
+    const slotKey = (req.query?.hu_id && req.query?.compartment_number)
+        ? `${String(req.query.hu_id).trim().toUpperCase()}#${parseInt(req.query.compartment_number, 10)}`
+        : null;
+    let acquiredSerialLock = false;
+    let acquiredSlotLock = false;
 
     try {
         res.setHeader('Content-Type', 'text/event-stream');
@@ -49,6 +59,60 @@ exports.createPut = asyncHandler(async (req, res) => {
         });
 
         const logs = [];
+
+        if (!serialKey) {
+            logs.push(await createAndSendLog({
+                entity_number: serialNumber || 'UNKNOWN',
+                activity: 'FETCH_DETAILS',
+                status: 'FAILED',
+                message: 'Serial number is required.',
+                logged_by: req.user?.id,
+                log_type: 'PUT_PROCESS',
+                user_first_name: req.user?.first_name,
+                user_last_name: req.user?.last_name,
+                user_id: req.user?.user_id,
+                process_id
+            }, res));
+            return res.end();
+        }
+
+        if (activeSerialScans.has(serialKey)) {
+            logs.push(await createAndSendLog({
+                entity_number: serialNumber,
+                activity: 'CHECK_STATUS',
+                status: 'FAILED',
+                message: `Serial number ${serialNumber} is already being processed. Please wait.`,
+                logged_by: req.user?.id,
+                log_type: 'PUT_PROCESS',
+                user_first_name: req.user?.first_name,
+                user_last_name: req.user?.last_name,
+                user_id: req.user?.user_id,
+                process_id
+            }, res));
+            return res.end();
+        }
+        if (slotKey && activeSlotScans.has(slotKey)) {
+            logs.push(await createAndSendLog({
+                entity_number: serialNumber,
+                activity: 'FETCH_DETAILS',
+                status: 'FAILED',
+                message: `Compartment #${parseInt(req.query.compartment_number, 10)} in ${req.query.hu_id} is currently being scanned. Please wait.`,
+                logged_by: req.user?.id,
+                log_type: 'PUT_PROCESS',
+                user_first_name: req.user?.first_name,
+                user_last_name: req.user?.last_name,
+                user_id: req.user?.user_id,
+                process_id
+            }, res));
+            return res.end();
+        }
+
+        activeSerialScans.add(serialKey);
+        acquiredSerialLock = true;
+        if (slotKey) {
+            activeSlotScans.add(slotKey);
+            acquiredSlotLock = true;
+        }
 
         // Validate Handling Unit capacity upfront if hu_id is provided
         let targetHU = null;
@@ -76,12 +140,15 @@ exports.createPut = asyncHandler(async (req, res) => {
 
             const huComps = targetHU.compartments || [];
             const emptyComps = huComps.filter(c => c.status === 'EMPTY');
-            if (huComps.length > 0 && emptyComps.length === 0) {
+            if (emptyComps.length === 0) {
+                const msg = huComps.length === 0
+                    ? `Handling Unit ${req.query.hu_id} has no compartments configured.`
+                    : `Handling Unit ${req.query.hu_id} is completely full (all ${huComps.length} compartments occupied). Further scanning is not allowed.`;
                 logs.push(await createAndSendLog({
                     entity_number: serialNumber,
                     activity: 'FETCH_DETAILS',
                     status: 'FAILED',
-                    message: `Handling Unit ${req.query.hu_id} is completely full (all ${huComps.length} compartments occupied). Further scanning is not allowed.`,
+                    message: msg,
                     logged_by: req.user?.id,
                     log_type: 'PUT_PROCESS',
                     user_first_name: req.user?.first_name,
@@ -775,38 +842,78 @@ exports.createPut = asyncHandler(async (req, res) => {
         const finalModel = birthProcess?.Number || 'N/A';
         const finalUserId = req?.user?.user_id || (req?.user?.id ? String(req.user.id) : 'SYSTEM');
 
-        let putEntry = null;
-        if (existingPart?.id && existingPart.pick_status !== 'PICKED') {
-            putEntry = existingPart;
-            await putEntry.update({
-                serial_number: finalSerial,
-                process_status: testProcess,
-                pick_status: 'AVAILABLE',
-                po_file_id: savedCsvFile?.id,
-                text_file_id: null,
-                pick_id: null,
-                scanned_by: finalUserId,
-                scanned_at: new Date(),
-                text_file_downloaded: false
-            });
+        if (isBinScan && (!targetHU || !targetComp)) {
+            logs.push(await createAndSendLog({
+                entity_number: finalSerial,
+                activity: 'CHECKING_AVAILABILITY',
+                status: 'FAILED',
+                message: `No available compartment found in Bin ${req.query.hu_id}.`,
+                logged_by: req.user?.id,
+                log_type: 'PUT_PROCESS',
+                user_first_name: req.user?.first_name,
+                user_last_name: req.user?.last_name,
+                user_id: req.user?.user_id,
+                process_id
+            }, res));
+            return res.end();
         }
-        else {
-            putEntry = await db.put.create({
-                serial_number: finalSerial,
-                birth_date: createDateFromString(birthProcess?.StartDateTime),
-                pv_status: 'PASS',
-                process_status: testProcess,
-                po_file_id: savedCsvFile?.id,
-                model_number: finalModel,
-                scanned_by: finalUserId,
-                text_file_id: null,
-                pick_status: 'AVAILABLE',
-                scanned_at: new Date()
+
+        const putEntry = await db.sequelize.transaction(async (transaction) => {
+            // Re-verify inside transaction so concurrent processes cannot duplicate an AVAILABLE serial or overwrite a compartment
+            const latestPart = await db.put.findOne({
+                where: { serial_number: { [Op.iLike]: finalSerial } },
+                order: [['id', 'DESC']],
+                transaction
             });
-        }
-        // Link to Handling Unit & Compartment BEFORE sending completion event to eliminate race condition
-        if (targetHU && targetComp) {
-            try {
+            if (latestPart && latestPart.pick_status === 'AVAILABLE') {
+                throw new Error('Serial number is already available in Kardex storage.');
+            }
+
+            let entry = null;
+            if (latestPart?.id && latestPart.pick_status !== 'PICKED') {
+                entry = latestPart;
+                await entry.update({
+                    serial_number: finalSerial,
+                    process_status: testProcess,
+                    pick_status: 'AVAILABLE',
+                    po_file_id: savedCsvFile?.id,
+                    text_file_id: null,
+                    pick_id: null,
+                    scanned_by: finalUserId,
+                    scanned_at: new Date(),
+                    text_file_downloaded: false
+                }, { transaction });
+            } else {
+                entry = await db.put.create({
+                    serial_number: finalSerial,
+                    birth_date: createDateFromString(birthProcess?.StartDateTime),
+                    pv_status: 'PASS',
+                    process_status: testProcess,
+                    po_file_id: savedCsvFile?.id,
+                    model_number: finalModel,
+                    scanned_by: finalUserId,
+                    text_file_id: null,
+                    pick_status: 'AVAILABLE',
+                    scanned_at: new Date()
+                }, { transaction });
+            }
+
+            // Link to Handling Unit & Compartment atomically before sending completion event
+            if (targetHU && targetComp) {
+                const freshComp = await db.compartment.findByPk(targetComp.id, { transaction });
+                if (!freshComp || freshComp.status === 'OCCUPIED') {
+                    throw new Error(`Compartment #${targetComp.compartment_number} in Handling Unit ${req.query.hu_id} is already occupied.`);
+                }
+
+                // Unlink any stale PICKED put rows still pointing to this compartment
+                await db.put.update(
+                    { compartment_id: null },
+                    {
+                        where: { compartment_id: freshComp.id, pick_status: 'PICKED' },
+                        transaction
+                    }
+                );
+
                 // Ensure no other compartment remains occupied with the same serial number
                 await db.compartment.update(
                     {
@@ -819,32 +926,37 @@ exports.createPut = asyncHandler(async (req, res) => {
                     {
                         where: {
                             serial_number: { [Op.iLike]: finalSerial },
-                            id: { [Op.ne]: targetComp.id }
-                        }
+                            id: { [Op.ne]: freshComp.id }
+                        },
+                        transaction
                     }
                 );
 
-                await targetComp.update({
+                await freshComp.update({
                     status: 'OCCUPIED',
                     serial_number: finalSerial,
                     material_name: finalModel,
                     allocated_at: new Date(),
                     allocated_by: finalUserId
-                });
-                await putEntry.update({
-                    handling_unit_id: targetHU.id,
-                    compartment_id: targetComp.id
-                });
+                }, { transaction });
 
-                const allComps = await db.compartment.findAll({ where: { handling_unit_id: targetHU.id } });
+                await entry.update({
+                    handling_unit_id: targetHU.id,
+                    compartment_id: freshComp.id
+                }, { transaction });
+
+                const allComps = await db.compartment.findAll({
+                    where: { handling_unit_id: targetHU.id },
+                    transaction
+                });
                 const allFilled = allComps.length > 0 && allComps.every(c => c.status === 'OCCUPIED');
                 const allEmpty = allComps.every(c => c.status === 'EMPTY');
                 const nextStatus = allFilled ? 'FULL' : (allEmpty ? 'EMPTY' : 'PARTIALLY_FILLED');
-                await targetHU.update({ hu_status: nextStatus });
-            } catch (huErr) {
-                console.error('Error linking put to Handling Unit:', huErr);
+                await targetHU.update({ hu_status: nextStatus }, { transaction });
             }
-        }
+
+            return entry;
+        });
 
         const successMessage = isBinScan
             ? `Serial Number ${finalSerial} verified and allocated to Bin ${req.query.hu_id}.`
@@ -884,6 +996,10 @@ exports.createPut = asyncHandler(async (req, res) => {
             }, res);
         }
         res.end();
+    }
+    finally {
+        if (acquiredSerialLock && serialKey) activeSerialScans.delete(serialKey);
+        if (acquiredSlotLock && slotKey) activeSlotScans.delete(slotKey);
     }
 });
 

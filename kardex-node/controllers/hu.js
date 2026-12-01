@@ -100,7 +100,22 @@ exports.registerHU = asyncHandler(async (req, res) => {
 
     let hu;
     if (existing && existing.storage_status === 'DRAFT') {
-        // Unlink any put records referencing these compartments before destroying to prevent foreign key constraint violation
+        const occupiedCompCount = await db.compartment.count({
+            where: { handling_unit_id: existing.id, status: 'OCCUPIED' }
+        });
+        const activePutCount = await db.put.count({
+            where: {
+                handling_unit_id: existing.id,
+                pick_status: { [Op.in]: ['AVAILABLE', 'HOLD'] }
+            }
+        });
+        if (occupiedCompCount > 0 || activePutCount > 0) {
+            return res.status(409).json({
+                error: `Bin "${cleanHuId}" already contains ${occupiedCompCount || activePutCount} scanned part(s) and cannot be re-registered.`
+            });
+        }
+
+        // Unlink only historical (e.g. PICKED) put records referencing these compartments before destroying
         const oldComps = await db.compartment.findAll({
             where: { handling_unit_id: existing.id },
             attributes: ['id']
@@ -279,9 +294,16 @@ exports.clearCompartment = asyncHandler(async (req, res) => {
     if (!compartment) return res.status(404).json({ error: 'Compartment not found.' });
     if (compartment.status === 'EMPTY') return res.status(400).json({ error: 'Compartment is already empty.' });
 
-    // Unlink put record first to prevent foreign key issues if logs reference it, then destroy
-    await db.put.update({ compartment_id: null }, { where: { compartment_id: compartment.id } }).catch(() => {});
-    await db.put.destroy({ where: { compartment_id: compartment.id } }).catch(() => {});
+    // Collect linked put IDs first, unlink logs, then delete the put records by ID
+    const linkedPuts = await db.put.findAll({
+        where: { compartment_id: compartment.id },
+        attributes: ['id']
+    });
+    const linkedPutIds = linkedPuts.map(p => p.id);
+    if (linkedPutIds.length > 0) {
+        await db.log.update({ put_id: null }, { where: { put_id: { [Op.in]: linkedPutIds } } }).catch(() => {});
+        await db.put.destroy({ where: { id: { [Op.in]: linkedPutIds } } }).catch(() => {});
+    }
 
     await compartment.update({
         status: 'EMPTY',
@@ -560,6 +582,12 @@ exports.scanCompartment = asyncHandler(async (req, res) => {
             sendEvent({ entity_number: serialNumber, activity: 'ALLOCATE', status: 'FAILED', message: `MES Board History Update to ${testProcess} Failed: ${errMsg}` });
             return res.end();
         }
+
+        // Unlink any historical PICKED put rows still pointing to this compartment
+        await db.put.update(
+            { compartment_id: null },
+            { where: { compartment_id: compartment.id, pick_status: 'PICKED' } }
+        ).catch(() => {});
 
         await compartment.update({
             status: 'OCCUPIED',
