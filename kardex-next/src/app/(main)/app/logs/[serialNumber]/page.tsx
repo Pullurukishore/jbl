@@ -69,6 +69,9 @@ interface SerialAuditResponse {
   logs: Log[];
 }
 
+const isKanbanReturnStatus = (processStatus?: string | null): boolean =>
+  ['KANBAN-RTN', 'KANBAN_RTN'].includes((processStatus || '').toUpperCase().trim());
+
 export interface VerificationStepConfig {
   id: number;
   activity: string;
@@ -141,8 +144,8 @@ const PUT_VERIFICATION_STEPS: VerificationStepConfig[] = [
     name: 'Find PO File',
     category: 'PO Check',
     description: 'Locate PO file in shared network drive',
-    inferSuccess: (put, aging) => {
-      if (aging?.is_kanban || put?.process_status === 'KANBAN-RTN') {
+    inferSuccess: (put) => {
+      if (isKanbanReturnStatus(put?.process_status)) {
         return {
           inferred: true,
           message: 'Kanban Return: PO check bypassed',
@@ -474,8 +477,8 @@ export default function LogDetailPage({ params }: LogDetailPageProps) {
       const successLog = candidateLogs.find((l) => l.status === 'SUCCESS');
       if (successLog) {
         const isBypass =
-          successLog.message?.toLowerCase().includes('bypass') ||
-          (step.activity === 'FIND_CSV' && (aging?.is_kanban || put?.process_status === 'KANBAN-RTN'));
+          Boolean(successLog.message?.toLowerCase().includes('bypass')) ||
+          (step.activity === 'FIND_CSV' && isKanbanReturnStatus(put?.process_status));
         return {
           status: (isBypass ? 'BYPASSED' : 'PASSED') as 'PASSED' | 'BYPASSED',
           message: successLog.message || 'Step completed successfully.',
