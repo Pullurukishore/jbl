@@ -48,6 +48,7 @@ exports.getAllCounts = asyncHandler(async (req, res) => {
             db.log.count({
                 where: {
                     log_type: 'PUT_PROCESS',
+                    activity: { [Op.in]: ['CHECKING_AVAILABILITY', 'FILE_GENERATED'] },
                     status: 'SUCCESS',
                     ...logDateFilter
                 },
