@@ -28,7 +28,6 @@ import {
   PackageSearch,
   Copy,
   Check,
-  Scan,
   Package,
   CheckCircle2,
   Layers,
@@ -527,14 +526,14 @@ export default function DashboardPage() {
         }
         .all-metrics-one-line {
           display: grid;
-          grid-template-columns: repeat(7, minmax(0, 1fr));
+          grid-template-columns: repeat(6, minmax(0, 1fr));
           gap: 10px;
           margin-top: 4px;
           margin-bottom: 18px;
         }
         @media (max-width: 1279px) {
           .all-metrics-one-line {
-            grid-template-columns: repeat(4, minmax(0, 1fr));
+            grid-template-columns: repeat(3, minmax(0, 1fr));
           }
         }
         @media (max-width: 640px) {
@@ -700,16 +699,6 @@ export default function DashboardPage() {
       {/* All Analytics + Handling Unit Overview Cards in One Line */}
       <div className="all-metrics-one-line">
         {[
-          {
-            label: 'Serial Scans',
-            value: countsLoading ? '...' : counts?.validScanCount || 0,
-            sub: 'verified scans',
-            color: '#0f172a',
-            accent: 'linear-gradient(90deg, #0284c7, #38bdf8)',
-            iconBg: '#e0f2fe',
-            iconColor: '#0284c7',
-            icon: <Scan size={14} />,
-          },
           {
             label: 'Total Parts',
             value: countsLoading ? '...' : totalPartsCount,
