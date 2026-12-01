@@ -6,6 +6,7 @@ import { useRouter } from 'next/navigation';
 import { apiGet } from '@/lib/api';
 import { copyToClipboard } from '@/lib/clipboard';
 import { formatIndianDateTime } from '@/lib/date';
+import { parseFailureMessage, getStepMeta } from '@/lib/failureReason';
 import { Pagination } from '@/components/shared/Pagination';
 import { Loader } from '@/components/shared/Loader';
 import XLSX from 'xlsx-js-style';
@@ -26,6 +27,7 @@ import {
   Activity,
   Layers,
   CheckCircle2,
+  Code2,
 } from 'lucide-react';
 
 interface InvalidScanLog {
@@ -100,6 +102,11 @@ export default function InvalidScansPage() {
   // UI state
   const [copiedSerial, setCopiedSerial] = useState<string | null>(null);
   const [exporting, setExporting] = useState(false);
+  const [expandedRawIds, setExpandedRawIds] = useState<Record<number, boolean>>({});
+
+  const toggleRawMessage = (id: number) => {
+    setExpandedRawIds((prev) => ({ ...prev, [id]: !prev[id] }));
+  };
 
   // Combine Start/End Date + Time
   const startDateTime = useMemo(() => {
@@ -226,17 +233,30 @@ export default function InvalidScansPage() {
         return;
       }
 
-      const rows = logsToExport.map((item, idx) => ({
-        '#': idx + 1,
-        'Serial Number': item.entity_number,
-        'Process Type': item.log_type === 'PUT_PROCESS' ? 'PUT' : 'PICK',
-        'Failed Verification Step': item.activity,
-        'Failure Reason / Message': item.message,
-        'Operator ID': item.user_id || item.logged_by,
-        'Operator Name': `${item.user_first_name || ''} ${item.user_last_name || ''}`.trim() || 'SYSTEM',
-        'Scan Date & Time': formatIndianDateTime(item.log_date_time),
-        'Process UUID': item.process_id,
-      }));
+      const rows = logsToExport.map((item, idx) => {
+        const parsed = parseFailureMessage(item.message, item.activity, item.entity_number);
+        const stepMeta = getStepMeta(item.activity);
+        const detailParts = [
+          parsed.title,
+          parsed.summary,
+          parsed.missingSteps?.length ? `Steps: ${parsed.missingSteps.join(', ')}` : '',
+          parsed.detailChips?.length ? parsed.detailChips.join(' | ') : '',
+        ].filter(Boolean);
+
+        return {
+          '#': idx + 1,
+          'Serial Number': item.entity_number,
+          'Process Type': item.log_type === 'PUT_PROCESS' ? 'PUT' : 'PICK',
+          'Failed Verification Step': `${stepMeta.label} (${stepMeta.code})`,
+          'Failure Reason (Summary)': detailParts.join(' — '),
+          'Recommended Action': parsed.actionHint || '',
+          'Raw Failure Message': item.message,
+          'Operator ID': item.user_id || item.logged_by,
+          'Operator Name': `${item.user_first_name || ''} ${item.user_last_name || ''}`.trim() || 'SYSTEM',
+          'Scan Date & Time': formatIndianDateTime(item.log_date_time),
+          'Process UUID': item.process_id,
+        };
+      });
 
       const workbook = XLSX.utils.book_new();
       const worksheet = XLSX.utils.json_to_sheet(rows);
@@ -246,7 +266,9 @@ export default function InvalidScansPage() {
         { wch: 6 },
         { wch: 24 },
         { wch: 14 },
-        { wch: 28 },
+        { wch: 30 },
+        { wch: 56 },
+        { wch: 44 },
         { wch: 58 },
         { wch: 16 },
         { wch: 22 },
@@ -264,23 +286,6 @@ export default function InvalidScansPage() {
       alert('Failed to generate Excel export.');
     } finally {
       setExporting(false);
-    }
-  };
-
-  const getStepBadgeClass = (step: string) => {
-    switch (step) {
-      case 'CHECK_STATUS':
-        return 'step-status';
-      case 'PASS_FAIL':
-        return 'step-passfail';
-      case 'FIND_CSV':
-        return 'step-csv';
-      case 'FIND_MODEL':
-        return 'step-model';
-      case 'CHECKING_AVAILABILITY':
-        return 'step-avail';
-      default:
-        return 'step-default';
     }
   };
 
@@ -805,12 +810,92 @@ export default function InvalidScansPage() {
         }
 
         .message-cell {
-          max-width: 420px;
-          font-size: 12.5px;
-          font-weight: 600;
-          color: #991b1b;
-          line-height: 1.35;
+          max-width: 440px;
+          min-width: 260px;
+          display: flex;
+          flex-direction: column;
+          gap: 4px;
           word-break: break-word;
+        }
+
+        .reason-top-line {
+          display: flex;
+          align-items: center;
+          flex-wrap: wrap;
+          gap: 6px;
+          line-height: 1.35;
+        }
+
+        .reason-title {
+          font-size: 12.5px;
+          font-weight: 800;
+          color: #991b1b;
+        }
+
+        .reason-summary {
+          font-size: 12px;
+          font-weight: 500;
+          color: #475569;
+        }
+
+        .missing-step-chip {
+          display: inline-flex;
+          align-items: center;
+          padding: 1px 7px;
+          border-radius: 5px;
+          background: #fef2f2;
+          border: 1px solid #fecaca;
+          color: #b91c1c;
+          font-family: ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace;
+          font-size: 11px;
+          font-weight: 700;
+        }
+
+        .detail-chip {
+          display: inline-flex;
+          align-items: center;
+          padding: 1px 7px;
+          border-radius: 5px;
+          background: #f1f5f9;
+          border: 1px solid #cbd5e1;
+          color: #334155;
+          font-size: 11px;
+          font-weight: 700;
+        }
+
+        .raw-toggle-btn {
+          display: inline-flex;
+          align-items: center;
+          gap: 3px;
+          margin-left: auto;
+          padding: 1px 6px;
+          border-radius: 4px;
+          border: 1px solid #e2e8f0;
+          background: #f8fafc;
+          color: #64748b;
+          font-size: 10.5px;
+          font-weight: 700;
+          cursor: pointer;
+          transition: all 0.12s ease;
+        }
+
+        .raw-toggle-btn:hover {
+          background: #f1f5f9;
+          color: #0f172a;
+          border-color: #cbd5e1;
+        }
+
+        .raw-message-box {
+          margin-top: 2px;
+          padding: 5px 8px;
+          border-radius: 6px;
+          background: #f8fafc;
+          border: 1px dashed #cbd5e1;
+          font-family: ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace;
+          font-size: 11px;
+          color: #475569;
+          line-height: 1.35;
+          word-break: break-all;
         }
 
         .log-link-btn {
@@ -1150,6 +1235,12 @@ export default function InvalidScansPage() {
                     item.user_id ||
                     item.logged_by ||
                     'SYSTEM';
+                  const stepMeta = getStepMeta(item.activity);
+                  const parsedReason = parseFailureMessage(item.message, item.activity, item.entity_number);
+                  const isRawExpanded = !!expandedRawIds[item.id];
+                  const showRawToggle =
+                    !!item.message &&
+                    parsedReason.rawMessage.toLowerCase() !== parsedReason.summary.toLowerCase();
 
                   return (
                     <tr key={item.id}>
@@ -1200,15 +1291,50 @@ export default function InvalidScansPage() {
 
                       {/* Failed Step */}
                       <td>
-                        <span className={`step-badge ${getStepBadgeClass(item.activity)}`}>
+                        <span
+                          className={`step-badge ${stepMeta.badgeClass}`}
+                          title={`Raw Step: ${stepMeta.code}`}
+                        >
                           <AlertTriangle size={11} />
-                          <span>{item.activity}</span>
+                          <span>{stepMeta.label}</span>
                         </span>
                       </td>
 
                       {/* Failure Reason */}
                       <td>
-                        <div className="message-cell">{item.message || 'Validation rejected.'}</div>
+                        <div className="message-cell" title={parsedReason.actionHint || undefined}>
+                          <div className="reason-top-line">
+                            <span className="reason-title">{parsedReason.title}</span>
+                            {parsedReason.missingSteps?.map((step) => (
+                              <span key={step} className="missing-step-chip" title="Pending or failed MES step">
+                                {step}
+                              </span>
+                            ))}
+                            {parsedReason.detailChips?.map((chip) => (
+                              <span key={chip} className="detail-chip">
+                                {chip}
+                              </span>
+                            ))}
+                            {!parsedReason.missingSteps?.length && !parsedReason.detailChips?.length && (
+                              <span className="reason-summary">— {parsedReason.summary}</span>
+                            )}
+                            {showRawToggle && (
+                              <button
+                                type="button"
+                                className="raw-toggle-btn"
+                                onClick={() => toggleRawMessage(item.id)}
+                                title="Toggle original raw MES/API log message"
+                              >
+                                <Code2 size={10} />
+                                <span>{isRawExpanded ? 'Hide' : 'Raw'}</span>
+                              </button>
+                            )}
+                          </div>
+
+                          {isRawExpanded && (
+                            <div className="raw-message-box">{parsedReason.rawMessage}</div>
+                          )}
+                        </div>
                       </td>
 
                       {/* Operator */}
