@@ -480,7 +480,7 @@ export const ScanModal: React.FC<ScanModalProps> = ({
 
           <div className="scanner-hint">
             <span>Scan barcode or type and press <kbd>Enter ↵</kbd></span>
-            {logs.length > 0 && (
+            {logs.length > 0 && !isProcessing && (
               <button
                 type="button"
                 className="btn btn-link btn-sm p-0 text-decoration-none text-muted"
@@ -580,9 +580,19 @@ export const ScanModal: React.FC<ScanModalProps> = ({
           <button
             type="button"
             className="btn btn-sm btn-link text-muted p-1 rounded-circle"
-            onClick={onClose}
-            title="Close Panel"
-            style={{ width: '24px', height: '24px', display: 'flex', alignItems: 'center', justifyContent: 'center', flexShrink: 0 }}
+            onClick={isProcessing ? undefined : onClose}
+            disabled={isProcessing}
+            title={isProcessing ? 'Scan in progress...' : 'Close Panel'}
+            style={{
+              width: '24px',
+              height: '24px',
+              display: 'flex',
+              alignItems: 'center',
+              justifyContent: 'center',
+              flexShrink: 0,
+              opacity: isProcessing ? 0.4 : 1,
+              cursor: isProcessing ? 'not-allowed' : 'pointer',
+            }}
           >
             <X size={15} />
           </button>
@@ -598,7 +608,7 @@ export const ScanModal: React.FC<ScanModalProps> = ({
   return (
     <Modal
       isOpen={isOpen}
-      onClose={onClose}
+      onClose={isProcessing ? () => { } : onClose}
       title={titleContent}
       maxWidth="680px"
     >
