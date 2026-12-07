@@ -4,7 +4,7 @@ import React, { useState, useEffect, useRef, useCallback, useMemo } from 'react'
 import { useRouter } from 'next/navigation';
 import { useAuth } from '@/context/AuthContext';
 import { TimelineProgress } from '@/components/shared/TimelineProgress';
-import { connectSSE, apiPost, apiDownloadFile, downloadBlob } from '@/lib/api';
+import { connectSSE, connectPostSSE, apiPost, apiDownloadFile, downloadBlob } from '@/lib/api';
 import { Log } from '@/types';
 import {
   PackageMinus,
@@ -95,6 +95,8 @@ const PICK_STEPS = [
   { key: 'CHECK_STATUS', label: '3. Update MES Kanban History' },
   { key: 'FILE_GENERATED', label: '4. Generate Pick Order Text File' },
 ];
+
+const MAX_PICK_QUANTITY = 1000;
 
 export default function PickWorkstationPage() {
   const router = useRouter();
@@ -253,7 +255,7 @@ export default function PickWorkstationPage() {
         partNumber: clean,
         quantity: qty,
         page: 1,
-        size: Math.max(500, qty),
+        size: Math.max(MAX_PICK_QUANTITY, qty),
       });
 
       const totalItems = res?.totalItems ?? res?.availableCount ?? 0;
@@ -262,7 +264,7 @@ export default function PickWorkstationPage() {
       setAvailableStock(totalItems);
 
       if (totalItems > 0 && qty > totalItems) {
-        const clampedQty = Math.min(totalItems, 500);
+        const clampedQty = Math.min(totalItems, MAX_PICK_QUANTITY);
         setQuantity(clampedQty);
         setQuantityInput(String(clampedQty));
       }
@@ -379,11 +381,10 @@ export default function PickWorkstationPage() {
     }, 350);
   };
 
-  const maxAllowedQty = availableStock !== null && availableStock > 0 ? Math.min(500, availableStock) : 500;
+  const maxAllowedQty = availableStock !== null && availableStock > 0 ? Math.min(MAX_PICK_QUANTITY, availableStock) : MAX_PICK_QUANTITY;
 
   const handleQuantityChange = useCallback((newQty: number) => {
-    const maxCap = availableStock !== null && availableStock > 0 ? Math.min(500, availableStock) : 500;
-    const validQty = Math.max(1, Math.min(maxCap, newQty));
+    const validQty = Math.max(1, Math.min(maxAllowedQty, newQty));
     setQuantity(validQty);
     setQuantityInput(String(validQty));
     pickedBinsRef.current = {};
@@ -397,7 +398,7 @@ export default function PickWorkstationPage() {
         fetchPickPlanInBackground(barcodeInput, validQty);
       }, 250);
     }
-  }, [availableStock, barcodeInput, fetchPickPlanInBackground]);
+  }, [maxAllowedQty, barcodeInput, fetchPickPlanInBackground]);
 
   const stepQuantity = (delta: number) => {
     const current = parseInt(quantityInput, 10) || quantity || 1;
@@ -417,12 +418,12 @@ export default function PickWorkstationPage() {
     let num = parseInt(rawVal, 10);
     if (isNaN(num)) return;
 
-    // Strict ceiling: Max is 500 - no entry allowed above 500
-    if (num > 500) {
-      num = 500;
+    // Strict ceiling: Max is MAX_PICK_QUANTITY - no entry allowed above limit
+    if (num > MAX_PICK_QUANTITY) {
+      num = MAX_PICK_QUANTITY;
     }
     if (availableStock !== null && availableStock > 0 && num > availableStock) {
-      num = Math.min(500, availableStock);
+      num = Math.min(MAX_PICK_QUANTITY, availableStock);
     }
 
     setQuantityInput(String(num));
@@ -470,11 +471,11 @@ export default function PickWorkstationPage() {
     setErrorMsg('');
     setFeedback(null);
 
-    const serialsParam = bin.serials.join(',');
-    const endpoint = `/pick/create/${encodeURIComponent(rawModel)}/${bin.qty}?serials=${encodeURIComponent(serialsParam)}`;
+    const endpoint = `/pick/create/${encodeURIComponent(rawModel)}/${bin.qty}`;
 
-    connectSSE(
+    connectPostSSE(
       endpoint,
+      { serials: bin.serials },
       (data: any) => {
         if (data && typeof data === 'object') {
           setLogs((prev) => {
@@ -541,9 +542,12 @@ export default function PickWorkstationPage() {
           }
         }
       },
-      () => {
+      (err) => {
         setIsProcessing(false);
         setIsPickingBin(null);
+        if (err?.message) {
+          setErrorMsg(err.message);
+        }
       },
       () => {
         setIsProcessing(false);
@@ -590,16 +594,16 @@ export default function PickWorkstationPage() {
 
     const allSerials = unpickedSelected.flatMap((b) => b.serials);
     const totalCount = allSerials.length;
-    const serialsQuery = allSerials.join(',');
     const binNames = unpickedSelected.map((b) => b.hu_id).join(', ');
 
-    const endpoint = `/pick/create/${encodeURIComponent(rawModel)}/${totalCount}?serials=${encodeURIComponent(serialsQuery)}`;
+    const endpoint = `/pick/create/${encodeURIComponent(rawModel)}/${totalCount}`;
 
     executeSSEPick(
       endpoint,
       totalCount,
       `${totalCount} units from ${unpickedSelected.length} bins (${binNames})`,
-      unpickedSelected.map((b) => b.hu_id)
+      unpickedSelected.map((b) => b.hu_id),
+      { serials: allSerials }
     );
   };
 
@@ -673,7 +677,7 @@ export default function PickWorkstationPage() {
         partNumber: clean,
         quantity: 0,
         page: 1,
-        size: 1000,
+        size: MAX_PICK_QUANTITY,
       });
 
       const model = res?.resolvedModelNumber || clean;
@@ -734,13 +738,14 @@ export default function PickWorkstationPage() {
     if (!resolvedSelectModel || selectedSerialNumbers.length === 0 || isProcessing) return;
 
     const count = selectedSerialNumbers.length;
-    const serialList = selectedSerialNumbers.join(',');
-    const endpoint = `/pick/create/${encodeURIComponent(resolvedSelectModel)}/${count}?serials=${encodeURIComponent(serialList)}`;
+    const endpoint = `/pick/create/${encodeURIComponent(resolvedSelectModel)}/${count}`;
 
     executeSSEPick(
       endpoint,
       count,
-      `${count} selected serials (${resolvedSelectModel})`
+      `${count} selected serials (${resolvedSelectModel})`,
+      undefined,
+      { serials: selectedSerialNumbers }
     );
   };
 
@@ -751,7 +756,8 @@ export default function PickWorkstationPage() {
     endpoint: string,
     expectedLineCount: number,
     label: string,
-    targetBinHuIds?: string[]
+    targetBinHuIds?: string[],
+    postBody?: { serials: string[] }
   ) => {
     setLogs([]);
     setIsProcessing(true);
@@ -759,9 +765,7 @@ export default function PickWorkstationPage() {
     setCompletedInfo(null);
     setErrorMsg('');
 
-    connectSSE(
-      endpoint,
-      (data: any) => {
+    const onMessage = (data: any) => {
         if (data && typeof data === 'object') {
           setLogs((prev) => {
             const index = prev.findIndex((l) => l.activity === data.activity);
@@ -834,10 +838,21 @@ export default function PickWorkstationPage() {
             }
           }
         }
-      },
-      () => setIsProcessing(false),
-      () => setIsProcessing(false)
-    );
+      };
+
+    const onError = (err: unknown) => {
+      setIsProcessing(false);
+      if (err instanceof Error && err.message) {
+        setErrorMsg(err.message);
+      }
+    };
+    const onComplete = () => setIsProcessing(false);
+
+    if (postBody) {
+      connectPostSSE(endpoint, postBody, onMessage, onError, onComplete);
+    } else {
+      connectSSE(endpoint, onMessage, onError, onComplete);
+    }
   };
 
   const handleDownloadFile = async () => {
@@ -1585,9 +1600,9 @@ export default function PickWorkstationPage() {
                     <span
                       className="badge bg-light text-secondary border d-inline-flex align-items-center"
                       style={{ fontSize: '11px', fontWeight: 600, padding: '3px 7px' }}
-                      title="Maximum allowable quantity per pick session is 500"
+                      title={`Maximum allowable quantity per pick session is ${MAX_PICK_QUANTITY}`}
                     >
-                      Max: 500
+                      Max: {MAX_PICK_QUANTITY}
                     </span>
                   </div>
                 </div>
@@ -1614,7 +1629,7 @@ export default function PickWorkstationPage() {
                       onKeyDown={handleQuantityInputKeyDown}
                       onFocus={(e) => e.target.select()}
                       disabled={isProcessing}
-                      title="Enter quantity (1 to 500)"
+                      title={`Enter quantity (1 to ${MAX_PICK_QUANTITY})`}
                       placeholder="1"
                     />
                     <button
@@ -1662,13 +1677,13 @@ export default function PickWorkstationPage() {
                       className="btn btn-sm btn-outline-secondary d-inline-flex align-items-center gap-1"
                       style={{ height: '42px', fontSize: '12px', fontWeight: 600, borderRadius: '8px', padding: '0 14px' }}
                       onClick={() => {
-                        const target = Math.min(500, availableStock);
+                        const target = Math.min(MAX_PICK_QUANTITY, availableStock);
                         handleQuantityChange(target);
                       }}
-                      disabled={isProcessing || quantity >= Math.min(500, availableStock)}
-                      title={`Pick up to max ${Math.min(500, availableStock)} units`}
+                      disabled={isProcessing || quantity >= Math.min(MAX_PICK_QUANTITY, availableStock)}
+                      title={`Pick up to max ${Math.min(MAX_PICK_QUANTITY, availableStock)} units`}
                     >
-                      <span>{availableStock > 500 ? 'Pick Max (500)' : `Pick All (${availableStock})`}</span>
+                      <span>{availableStock > MAX_PICK_QUANTITY ? `Pick Max (${MAX_PICK_QUANTITY})` : `Pick All (${availableStock})`}</span>
                     </button>
                   )}
                 </div>

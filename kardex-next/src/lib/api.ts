@@ -135,6 +135,119 @@ export function connectSSE(
   return eventSource;
 }
 
+export interface SSEConnection {
+  close: () => void;
+}
+
+/**
+ * Connect to an SSE endpoint over POST so large serial payloads stay in the request body.
+ */
+export function connectPostSSE(
+  endpoint: string,
+  body: unknown,
+  onMessage: (data: unknown) => void,
+  onError?: (error: Error) => void,
+  onComplete?: () => void
+): SSEConnection {
+  const controller = new AbortController();
+  const token = getToken();
+
+  const headers: Record<string, string> = {
+    'Content-Type': 'application/json',
+    Accept: 'text/event-stream',
+  };
+  if (token) {
+    headers['Authorization'] = `Bearer ${token}`;
+  }
+
+  (async () => {
+    try {
+      const res = await fetch(`${getApiBase()}${endpoint}`, {
+        method: 'POST',
+        credentials: 'include',
+        headers,
+        body: JSON.stringify(body ?? {}),
+        signal: controller.signal,
+      });
+
+      if (res.status === 401 && !endpoint.includes('/auth/authenticate')) {
+        clearAuth();
+        if (typeof window !== 'undefined') {
+          window.location.href = '/auth';
+        }
+        throw new Error('Session expired');
+      }
+
+      if (!res.ok) {
+        const errorData = await res.json().catch(() => ({}));
+        const message =
+          typeof errorData === 'string'
+            ? errorData
+            : errorData?.error || errorData?.message || `API Error: ${res.status}`;
+        throw new Error(message);
+      }
+
+      if (!res.body) {
+        throw new Error('Streaming response body is unavailable.');
+      }
+
+      const reader = res.body.getReader();
+      const decoder = new TextDecoder();
+      let buffer = '';
+
+      const dispatchFrame = (frame: string) => {
+        const dataLines = frame
+          .split('\n')
+          .filter((line) => line.startsWith('data:'))
+          .map((line) => line.slice(5).trimStart());
+        if (dataLines.length === 0) return;
+
+        const payload = dataLines.join('\n');
+        try {
+          onMessage(JSON.parse(payload));
+        } catch {
+          onMessage(payload);
+        }
+      };
+
+      while (true) {
+        const { value, done } = await reader.read();
+        if (done) break;
+        buffer += decoder.decode(value, { stream: true });
+        buffer = buffer.replace(/\r\n/g, '\n');
+
+        let boundary = buffer.indexOf('\n\n');
+        while (boundary !== -1) {
+          const frame = buffer.slice(0, boundary);
+          buffer = buffer.slice(boundary + 2);
+          if (frame.trim()) {
+            dispatchFrame(frame);
+          }
+          boundary = buffer.indexOf('\n\n');
+        }
+      }
+
+      const tail = buffer + decoder.decode();
+      if (tail.trim()) {
+        dispatchFrame(tail.replace(/\r\n/g, '\n'));
+      }
+
+      onComplete?.();
+    } catch (err) {
+      if (controller.signal.aborted) {
+        return;
+      }
+      const error = err instanceof Error ? err : new Error(String(err));
+      onError?.(error);
+      onComplete?.();
+    }
+  })();
+
+  return {
+    close: () => controller.abort(),
+  };
+}
+
 /**
  * Download a file from the API (for text file downloads).
  */

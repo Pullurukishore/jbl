@@ -360,7 +360,7 @@ export const ScanAndStoreModal: React.FC<ScanAndStoreModalProps> = ({
               </button>
               {/* Maximum pick limit dynamically bounded by available stock or high safety ceiling */}
               {(() => {
-                const maxAllowed = previewPuts.length > 0 ? previewPuts.length : 500;
+                const maxAllowed = previewPuts.length > 0 ? previewPuts.length : 1000;
                 return (
                   <>
                     <input

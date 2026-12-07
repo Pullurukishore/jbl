@@ -6,6 +6,7 @@ const { requireAccess } = require("../middleware/auth");
 router.post('/plan', requireAccess('PICK'), getPickPlan);
 router.get('/create-bin/:huId/:modelNumber/:qty', requireAccess('PICK'), createBinPick);
 router.get('/create/:modelNumber/:qty', requireAccess('PICK'), createPick);
+router.post('/create/:modelNumber/:qty', requireAccess('PICK'), createPick);
 router.post('/validate-serial', requireAccess('PICK'), validateSerialForPick);
 router.put('/update/:id', requireAccess('PICK'), updatePick);
 router.get('/get-all', getAll);

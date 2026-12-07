@@ -26,7 +26,17 @@ exports.createPick = asyncHandler(async (req, res) => {
     const { modelNumber: rawModelParam, qty } = req.params;
     const quantity = Number(qty);
     const pickProcessStep = process.env.KanbanOutProcessStep || 'KANBAN-OUT';
-    const serialsQuery = req.query?.serials; // optional comma-separated list of manually scanned serials
+    const serialsInput = req.body?.serials ?? req.query?.serials; // optional array or comma-separated list of manually scanned serials
+    const hasManualSerials = Array.isArray(serialsInput)
+        ? serialsInput.length > 0
+        : Boolean(typeof serialsInput === 'string' && serialsInput.trim());
+    const manualSerialList = Array.isArray(serialsInput)
+        ? serialsInput.map(s => String(s).trim()).filter(Boolean)
+        : (typeof serialsInput === 'string'
+            ? serialsInput.split(',').map(s => {
+                try { return decodeURIComponent(s).trim(); } catch (_) { return s.trim(); }
+            }).filter(Boolean)
+            : []);
     const logs = [];
 
     const rawInput = decodeURIComponent(rawModelParam || '').trim();
@@ -36,6 +46,8 @@ exports.createPick = asyncHandler(async (req, res) => {
         res.setHeader('Cache-Control', 'no-cache');
         res.setHeader('Connection', 'keep-alive');
         res.flushHeaders();
+        if (typeof req.setTimeout === 'function') req.setTimeout(0);
+        if (typeof res.setTimeout === 'function') res.setTimeout(0);
 
         // 1. Resolve Model Number if a Serial Number was scanned instead
         let resolvedModelNumber = rawInput;
@@ -74,7 +86,7 @@ exports.createPick = asyncHandler(async (req, res) => {
             return res.end();
         }
 
-        const maxPickLimit = parseInt(process.env.MAX_PICK_QUANTITY, 10) || 500;
+        const maxPickLimit = parseInt(process.env.MAX_PICK_QUANTITY, 10) || 1000;
         if (quantity > maxPickLimit) {
             logs.push(await createAndSendLog({
                 entity_number: resolvedModelNumber,
@@ -93,9 +105,8 @@ exports.createPick = asyncHandler(async (req, res) => {
 
         let candidates = [];
 
-        if (serialsQuery) {
+        if (hasManualSerials) {
             // Mode B: Manual Specific Serials list
-            const manualSerialList = serialsQuery.split(',').map(s => decodeURIComponent(s).trim()).filter(Boolean);
             if (manualSerialList.length < quantity) {
                 logs.push(await createAndSendLog({
                     entity_number: resolvedModelNumber,
@@ -196,7 +207,7 @@ exports.createPick = asyncHandler(async (req, res) => {
             ]);
 
             if (pvStatusResponse?.isError) {
-                if (serialsQuery) {
+                if (hasManualSerials) {
                     logs.push(await createAndSendLog({
                         entity_number: putEntry.serial_number,
                         activity: 'FETCH_DETAILS',
@@ -217,7 +228,7 @@ exports.createPick = asyncHandler(async (req, res) => {
 
             await putEntry.update({ pv_status: pvStatusResponse === 'PASS' ? 'PASS' : 'FAIL' });
             if (pvStatusResponse !== 'PASS') {
-                if (serialsQuery) {
+                if (hasManualSerials) {
                     logs.push(await createAndSendLog({
                         entity_number: putEntry.serial_number,
                         activity: 'CHECK_STATUS',
@@ -237,7 +248,7 @@ exports.createPick = asyncHandler(async (req, res) => {
 
             // 2. Process WIP Hold Check Result
             if (getWipSerialResponse?.isError) {
-                if (serialsQuery) {
+                if (hasManualSerials) {
                     logs.push(await createAndSendLog({
                         entity_number: putEntry.serial_number,
                         activity: 'FETCH_DETAILS',
@@ -258,7 +269,7 @@ exports.createPick = asyncHandler(async (req, res) => {
             const isOnHold = getWipSerialResponse.data?.CurrentlyOnHold;
             if (isOnHold) {
                 await putEntry.update({ pick_status: 'HOLD' });
-                if (serialsQuery) {
+                if (hasManualSerials) {
                     logs.push(await createAndSendLog({
                         entity_number: putEntry.serial_number,
                         activity: 'CHECK_STATUS',
@@ -445,25 +456,35 @@ exports.createPick = asyncHandler(async (req, res) => {
 
             // If any picked items were stored in Handling Unit compartments, clear them
             try {
-                const affectedHUIds = new Set();
-                for (const pt of updatedEntries) {
-                    if (pt.compartment_id) {
-                        await db.compartment.update(
-                            { status: 'EMPTY', serial_number: null, material_name: null, allocated_at: null, allocated_by: null },
-                            { where: { id: pt.compartment_id } }
-                        );
-                    }
-                    if (pt.handling_unit_id) {
-                        affectedHUIds.add(pt.handling_unit_id);
-                    }
+                const compartmentIds = updatedEntries.map(pt => pt.compartment_id).filter(Boolean);
+                if (compartmentIds.length > 0) {
+                    await db.compartment.update(
+                        { status: 'EMPTY', serial_number: null, material_name: null, allocated_at: null, allocated_by: null },
+                        { where: { id: compartmentIds } }
+                    );
                 }
-                for (const huId of affectedHUIds) {
-                    const compartments = await db.compartment.findAll({ where: { handling_unit_id: huId } });
-                    if (compartments && compartments.length > 0) {
-                        const allEmpty = compartments.every(c => c.status === 'EMPTY');
-                        const allOccupied = compartments.every(c => c.status === 'OCCUPIED');
-                        const nextStatus = allEmpty ? 'EMPTY' : (allOccupied ? 'FULL' : 'PARTIALLY_FILLED');
-                        await db.handling_unit.update({ hu_status: nextStatus }, { where: { id: huId } });
+
+                const affectedHUIds = Array.from(new Set(updatedEntries.map(pt => pt.handling_unit_id).filter(Boolean)));
+                if (affectedHUIds.length > 0) {
+                    const allComps = await db.compartment.findAll({ where: { handling_unit_id: affectedHUIds } });
+                    const compsByHu = new Map();
+                    for (const comp of allComps) {
+                        if (!compsByHu.has(comp.handling_unit_id)) compsByHu.set(comp.handling_unit_id, []);
+                        compsByHu.get(comp.handling_unit_id).push(comp);
+                    }
+                    const huIdsByStatus = { EMPTY: [], FULL: [], PARTIALLY_FILLED: [] };
+                    for (const [, compartments] of compsByHu.entries()) {
+                        if (compartments.length > 0) {
+                            const allEmpty = compartments.every(c => c.status === 'EMPTY');
+                            const allOccupied = compartments.every(c => c.status === 'OCCUPIED');
+                            const nextStatus = allEmpty ? 'EMPTY' : (allOccupied ? 'FULL' : 'PARTIALLY_FILLED');
+                            huIdsByStatus[nextStatus].push(compartments[0].handling_unit_id);
+                        }
+                    }
+                    for (const [nextStatus, ids] of Object.entries(huIdsByStatus)) {
+                        if (ids.length > 0) {
+                            await db.handling_unit.update({ hu_status: nextStatus }, { where: { id: ids } });
+                        }
                     }
                 }
             } catch (huErr) {
