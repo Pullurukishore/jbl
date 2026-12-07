@@ -12,6 +12,8 @@ const nextConfig: NextConfig = {
     '10.132.19.47:3000',
     'localhost',
     'localhost:3000',
+    '192.168.1.2',
+    '192.168.1.2:3000',
   ],
 };
 
