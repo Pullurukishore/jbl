@@ -31,6 +31,7 @@ import {
   CheckCheck,
   ChevronDown,
   ChevronUp,
+  ArrowUpDown,
 } from 'lucide-react';
 
 interface AvailableInventoryItem {
@@ -94,7 +95,7 @@ const PICK_STEPS = [
   { key: 'FILE_GENERATED', label: '4. Generate Pick Order Text File' },
 ];
 
-const MAX_PICK_QUANTITY = 1000;
+const MAX_PICK_QUANTITY = 10000;
 
 export default function PickWorkstationPage() {
   const router = useRouter();
@@ -118,16 +119,18 @@ export default function PickWorkstationPage() {
   const [isLoadingPlan, setIsLoadingPlan] = useState(false);
   const [pickedBins, setPickedBins] = useState<Record<string, PickedBinRecord>>({});
   const pickedBinsRef = useRef<Record<string, PickedBinRecord>>({});
-  const [activeBinHuId, setActiveBinHuId] = useState<string | null>(null);
   const [isPickingBin, setIsPickingBin] = useState<string | null>(null);
+  const [pickingBinHuIds, setPickingBinHuIds] = useState<string[]>([]);
   const [isSessionFinished, setIsSessionFinished] = useState(false);
-  const [selectedBinHuIds, setSelectedBinHuIds] = useState<string[]>([]);
+  const [selectedBinHuId, setSelectedBinHuId] = useState<string | null>(null);
   const [completedBinFiles, setCompletedBinFiles] = useState<
     { fileName: string; pickId: number; lineCount: number; huId: string }[]
   >([]);
 
   // 40+ Bins Scalability Controls
   const [binSearchQuery, setBinSearchQuery] = useState('');
+  const [binSortBy, setBinSortBy] = useState<'FIFO' | 'QTY_DESC' | 'QTY_ASC' | 'HU_ASC'>('QTY_DESC');
+  const [binStatusFilter, setBinStatusFilter] = useState<'ALL' | 'UNPICKED' | 'SELECTED' | 'PICKED'>('ALL');
   const [expandedBinHuIds, setExpandedBinHuIds] = useState<string[]>([]);
 
   // ==========================================
@@ -195,12 +198,14 @@ export default function PickWorkstationPage() {
     setIsLoadingPlan(false);
     pickedBinsRef.current = {};
     setPickedBins({});
-    setActiveBinHuId(null);
-    setSelectedBinHuIds([]);
+    setSelectedBinHuId(null);
     setIsPickingBin(null);
+    setPickingBinHuIds([]);
     setIsSessionFinished(false);
     setCompletedBinFiles([]);
     setBinSearchQuery('');
+    setBinSortBy('QTY_DESC');
+    setBinStatusFilter('ALL');
     setExpandedBinHuIds([]);
 
     setSelectModelInput('');
@@ -234,7 +239,6 @@ export default function PickWorkstationPage() {
       setDetectedModel(null);
       setAvailableStock(null);
       setPickPlan(null);
-      setActiveBinHuId(null);
       return;
     }
 
@@ -252,7 +256,7 @@ export default function PickWorkstationPage() {
         partNumber: clean,
         quantity: qty,
         page: 1,
-        size: Math.max(MAX_PICK_QUANTITY, qty),
+        size: Math.min(MAX_PICK_QUANTITY, Math.max(1, qty)),
       });
 
       const totalItems = res?.totalItems ?? res?.availableCount ?? 0;
@@ -306,7 +310,15 @@ export default function PickWorkstationPage() {
           });
         });
 
-        const planBins = Array.from(binMap.values());
+        const planBins = Array.from(binMap.values()).map((b) => ({
+          ...b,
+          items: [...b.items].sort((a, c) => {
+            const sa = a.compartment_number ?? Number.MAX_SAFE_INTEGER;
+            const sc = c.compartment_number ?? Number.MAX_SAFE_INTEGER;
+            if (sa !== sc) return sa - sc;
+            return a.serial_number.localeCompare(c.serial_number);
+          }),
+        }));
         const plan: PickPlanResponse = {
           resolvedModelNumber: modelNum,
           requestedQuantity: qty,
@@ -320,22 +332,20 @@ export default function PickWorkstationPage() {
         pickedBinsRef.current = {};
         setPickedBins({});
         setIsSessionFinished(false);
-        setSelectedBinHuIds([]);
-        setActiveBinHuId((prev) => {
-          if (prev && planBins.some((b) => b.hu_id === prev)) return prev;
-          return planBins[0]?.hu_id || null;
-        });
+        setSelectedBinHuId(null);
+        setPickingBinHuIds([]);
+        setBinStatusFilter('ALL');
       } else {
         setPickPlan(null);
-        setSelectedBinHuIds([]);
-        setActiveBinHuId(null);
+        setSelectedBinHuId(null);
+        setPickingBinHuIds([]);
       }
     } catch (err) {
       console.error('Error fetching stock plan:', err);
       setAvailableStock(0);
       setPickPlan(null);
-      setSelectedBinHuIds([]);
-      setActiveBinHuId(null);
+      setSelectedBinHuId(null);
+      setPickingBinHuIds([]);
     } finally {
       setIsCheckingStock(false);
       setIsLoadingPlan(false);
@@ -348,17 +358,65 @@ export default function PickWorkstationPage() {
     );
   };
 
+  const fifoRankMap = useMemo(() => {
+    const map = new Map<string, number>();
+    if (!pickPlan) return map;
+    pickPlan.bins.forEach((b, idx) => {
+      map.set(b.hu_id, idx + 1);
+    });
+    return map;
+  }, [pickPlan]);
+
   const filteredPlanBins = useMemo(() => {
     if (!pickPlan) return [];
-    if (!binSearchQuery.trim()) return pickPlan.bins;
-    const q = binSearchQuery.toLowerCase();
-    return pickPlan.bins.filter(
-      (b) =>
+    const q = binSearchQuery.trim().toLowerCase();
+
+    const filtered = pickPlan.bins.filter((b) => {
+      const isPicked = Boolean(pickedBins[b.hu_id]);
+      const isSelected = selectedBinHuId === b.hu_id;
+
+      if (binStatusFilter === 'UNPICKED' && isPicked) return false;
+      if (binStatusFilter === 'SELECTED' && (isPicked || !isSelected)) return false;
+      if (binStatusFilter === 'PICKED' && !isPicked) return false;
+
+      if (!q) return true;
+      return (
         b.hu_id.toLowerCase().includes(q) ||
         b.serials.some((s) => s.toLowerCase().includes(q)) ||
-        b.compartments.some((c) => String(c).includes(q))
-    );
-  }, [pickPlan, binSearchQuery]);
+        b.compartments.some((c) => `#${c}`.includes(q) || String(c).includes(q))
+      );
+    });
+
+    if (binSortBy === 'QTY_DESC') {
+      return [...filtered].sort((a, b) => b.qty - a.qty || (fifoRankMap.get(a.hu_id) || 0) - (fifoRankMap.get(b.hu_id) || 0));
+    }
+    if (binSortBy === 'QTY_ASC') {
+      return [...filtered].sort((a, b) => a.qty - b.qty || (fifoRankMap.get(a.hu_id) || 0) - (fifoRankMap.get(b.hu_id) || 0));
+    }
+    if (binSortBy === 'HU_ASC') {
+      return [...filtered].sort((a, b) =>
+        a.hu_id.localeCompare(b.hu_id, undefined, { numeric: true, sensitivity: 'base' })
+      );
+    }
+    return filtered;
+  }, [pickPlan, binSearchQuery, binStatusFilter, binSortBy, pickedBins, selectedBinHuId, fifoRankMap]);
+
+  const planSelectionSummary = useMemo(() => {
+    if (!pickPlan) {
+      return {
+        unpickedCount: 0,
+        pickedCount: 0,
+        selectedBin: null as PickPlanBin | null,
+      };
+    }
+    const unpicked = pickPlan.bins.filter((b) => !pickedBins[b.hu_id]);
+    const selectedBin = unpicked.find((b) => b.hu_id === selectedBinHuId) || null;
+    return {
+      unpickedCount: unpicked.length,
+      pickedCount: pickPlan.bins.length - unpicked.length,
+      selectedBin,
+    };
+  }, [pickPlan, pickedBins, selectedBinHuId]);
 
   const handleBarcodeInput = (val: string) => {
     setBarcodeInput(val);
@@ -462,6 +520,7 @@ export default function PickWorkstationPage() {
     setLogs([]);
     setIsProcessing(true);
     setIsPickingBin(bin.hu_id);
+    setPickingBinHuIds([bin.hu_id]);
     setErrorMsg('');
     setFeedback(null);
 
@@ -486,11 +545,13 @@ export default function PickWorkstationPage() {
             setErrorMsg(data.message || `Pick failed for Bin ${bin.hu_id}.`);
             setIsProcessing(false);
             setIsPickingBin(null);
+            setPickingBinHuIds([]);
           }
 
           if (data.activity === 'FILE_GENERATED' && data.status === 'SUCCESS') {
             setIsProcessing(false);
             setIsPickingBin(null);
+            setPickingBinHuIds([]);
 
             const result: PickedBinRecord = {
               fileName: data.fileName,
@@ -527,15 +588,14 @@ export default function PickWorkstationPage() {
               label: `Bin ${bin.hu_id}`,
             });
 
-            // Find next unpicked bin
+            // Clear checked state for the picked bin
             if (pickPlan) {
               const remainingBins = pickPlan.bins.filter((b) => !nextPickedBins[b.hu_id]);
-              setSelectedBinHuIds([]);
+              setSelectedBinHuId((prev) => (prev === bin.hu_id ? null : prev));
               if (remainingBins.length === 0) {
                 setIsCompleted(true);
                 setIsSessionFinished(true);
               } else {
-                setActiveBinHuId(remainingBins[0].hu_id);
                 setIsSessionFinished(false);
                 setIsCompleted(false);
               }
@@ -546,6 +606,7 @@ export default function PickWorkstationPage() {
       (err) => {
         setIsProcessing(false);
         setIsPickingBin(null);
+        setPickingBinHuIds([]);
         if (err?.message) {
           setErrorMsg(err.message);
         }
@@ -553,52 +614,30 @@ export default function PickWorkstationPage() {
       () => {
         setIsProcessing(false);
         setIsPickingBin(null);
+        setPickingBinHuIds([]);
       }
     );
   };
 
-  // Mode 1: Checkbox selection handlers for bins
+  // Mode 1: Single-bin checkbox selection (one bin at a time)
   const handleToggleBinSelect = (huId: string) => {
     if (pickedBinsRef.current[huId] || isProcessing) return;
     setIsSessionFinished(false);
-    setSelectedBinHuIds((prev) =>
-      prev.includes(huId) ? prev.filter((id) => id !== huId) : [...prev, huId]
-    );
+    setSelectedBinHuId((prev) => (prev === huId ? null : huId));
   };
 
-  const handleDeselectAllBins = () => {
+  const handleClearSelectedBin = () => {
     if (isProcessing) return;
-    setSelectedBinHuIds([]);
+    setSelectedBinHuId(null);
   };
 
-  // Mode 1: Batch Pick Selected Bins
-  const executeSelectedBinsPick = () => {
-    if (isProcessing || !pickPlan) return;
-    const currentPicked = pickedBinsRef.current;
-    const unpickedSelected = pickPlan.bins.filter(
-      (b) => selectedBinHuIds.includes(b.hu_id) && !currentPicked[b.hu_id]
-    );
-    if (unpickedSelected.length === 0) {
-      setErrorMsg('Please select at least one unpicked bin.');
+  // Mode 1: Pick currently checked bin
+  const executeSelectedBinPick = () => {
+    if (isProcessing || !planSelectionSummary.selectedBin) {
+      if (!isProcessing) setErrorMsg('Please select a bin to pick.');
       return;
     }
-
-    const rawModel = detectedModel || barcodeInput.trim();
-    if (!rawModel) return;
-
-    const allSerials = unpickedSelected.flatMap((b) => b.serials);
-    const totalCount = allSerials.length;
-    const binNames = unpickedSelected.map((b) => b.hu_id).join(', ');
-
-    const endpoint = `/pick/create/${encodeURIComponent(rawModel)}/${totalCount}`;
-
-    executeSSEPick(
-      endpoint,
-      totalCount,
-      `${totalCount} units from ${unpickedSelected.length} bins (${binNames})`,
-      unpickedSelected.map((b) => b.hu_id),
-      { serials: allSerials }
-    );
+    executeBinPick(planSelectionSummary.selectedBin);
   };
 
   // Mode 1: Finish Session Early ("Take Half Only")
@@ -756,6 +795,7 @@ export default function PickWorkstationPage() {
   ) => {
     setLogs([]);
     setIsProcessing(true);
+    setPickingBinHuIds(targetBinHuIds && targetBinHuIds.length > 0 ? targetBinHuIds : []);
     setIsCompleted(false);
     setCompletedInfo(null);
     setErrorMsg('');
@@ -775,10 +815,12 @@ export default function PickWorkstationPage() {
           if (data.status === 'FAILED') {
             setErrorMsg(data.message || 'Pick process failed.');
             setIsProcessing(false);
+            setPickingBinHuIds([]);
           }
 
           if (data.activity === 'FILE_GENERATED' && data.status === 'SUCCESS') {
             setIsProcessing(false);
+            setPickingBinHuIds([]);
             const lineCount = data.lineCount || expectedLineCount;
             setCompletedInfo({
               fileName: data.fileName,
@@ -787,11 +829,11 @@ export default function PickWorkstationPage() {
               label: label,
             });
 
-            // If a pick plan is active and bins were selected for pick
+            // If explicit target bin IDs were passed
             const targeted =
               targetBinHuIds && targetBinHuIds.length > 0
                 ? targetBinHuIds
-                : selectedBinHuIds;
+                : [];
 
             if (pickPlan && targeted.length > 0) {
               const affectedBins = pickPlan.bins.filter((b) => targeted.includes(b.hu_id));
@@ -823,10 +865,7 @@ export default function PickWorkstationPage() {
               const isAllDone = remaining.length === 0;
               setIsSessionFinished(isAllDone);
               setIsCompleted(isAllDone);
-              setSelectedBinHuIds([]);
-              if (!isAllDone) {
-                setActiveBinHuId(remaining[0].hu_id);
-              }
+              setSelectedBinHuId((prev) => (prev && targeted.includes(prev) ? null : prev));
             } else {
               setIsCompleted(true);
               setIsSessionFinished(true);
@@ -837,11 +876,15 @@ export default function PickWorkstationPage() {
 
     const onError = (err: unknown) => {
       setIsProcessing(false);
+      setPickingBinHuIds([]);
       if (err instanceof Error && err.message) {
         setErrorMsg(err.message);
       }
     };
-    const onComplete = () => setIsProcessing(false);
+    const onComplete = () => {
+      setIsProcessing(false);
+      setPickingBinHuIds([]);
+    };
 
     if (postBody) {
       connectPostSSE(endpoint, postBody, onMessage, onError, onComplete);
@@ -1305,8 +1348,8 @@ export default function PickWorkstationPage() {
         }
 
         .bin-dense-table tbody tr {
-          border-bottom: 1px solid #f1f5f9;
-          transition: background 0.12s ease;
+          border-bottom: 1.5px solid #e2e8f0;
+          transition: background 0.12s ease, box-shadow 0.12s ease;
         }
 
         .bin-dense-table tbody tr:hover {
@@ -1314,16 +1357,134 @@ export default function PickWorkstationPage() {
         }
 
         .bin-dense-table tbody tr.active-row {
-          background: #fffdf5;
+          background: #fffbeb;
+          box-shadow: inset 3px 0 0 #d97706;
+        }
+
+        .bin-dense-table tbody tr.active-row:hover {
+          background: #fef3c7;
         }
 
         .bin-dense-table tbody tr.completed-row {
           background: #f0fdf4;
+          box-shadow: inset 3px 0 0 #16a34a;
         }
 
         .bin-dense-table td {
-          padding: 9px 11px;
+          padding: 7px 10px;
           vertical-align: middle;
+        }
+
+        .bin-controls-grid {
+          display: grid;
+          grid-template-columns: minmax(190px, 1fr) auto auto;
+          gap: 8px;
+          align-items: center;
+        }
+
+        @media (max-width: 900px) {
+          .bin-controls-grid {
+            grid-template-columns: 1fr;
+          }
+        }
+
+        .bin-sort-select {
+          height: 32px;
+          padding: 0 8px;
+          border: 1.5px solid #e2e8f0;
+          border-radius: 7px;
+          font-size: 11.5px;
+          font-weight: 600;
+          color: #334155;
+          background: #ffffff;
+          outline: none;
+          cursor: pointer;
+        }
+
+        .bin-sort-select:focus {
+          border-color: #d97706;
+        }
+
+        .bin-filter-pills {
+          display: inline-flex;
+          align-items: center;
+          background: #f1f5f9;
+          border: 1px solid #e2e8f0;
+          border-radius: 7px;
+          padding: 2px;
+          gap: 2px;
+          height: 32px;
+        }
+
+        .bin-filter-pill {
+          border: none;
+          background: transparent;
+          color: #64748b;
+          font-size: 11px;
+          font-weight: 700;
+          padding: 0 8px;
+          height: 26px;
+          border-radius: 5px;
+          cursor: pointer;
+          white-space: nowrap;
+          transition: all 0.14s ease;
+        }
+
+        .bin-filter-pill:hover {
+          color: #0f172a;
+        }
+
+        .bin-filter-pill.active {
+          background: #ffffff;
+          color: #0f172a;
+          box-shadow: 0 1px 2px rgba(15, 23, 42, 0.08);
+        }
+
+        .fifo-rank-tag {
+          font-size: 10px;
+          font-weight: 700;
+          color: #64748b;
+          background: #f1f5f9;
+          border: 1px solid #e2e8f0;
+          border-radius: 4px;
+          padding: 0 4px;
+          line-height: 16px;
+          flex-shrink: 0;
+        }
+
+        .bin-status-pill {
+          display: inline-flex;
+          align-items: center;
+          gap: 4px;
+          padding: 2px 8px;
+          border-radius: 999px;
+          font-size: 10.5px;
+          font-weight: 700;
+          white-space: nowrap;
+        }
+
+        .bin-status-pill.picked {
+          background: #dcfce7;
+          color: #166534;
+          border: 1px solid #bbf7d0;
+        }
+
+        .bin-status-pill.selected {
+          background: #fef3c7;
+          color: #92400e;
+          border: 1px solid #fde68a;
+        }
+
+        .bin-status-pill.picking {
+          background: #eff6ff;
+          color: #1d4ed8;
+          border: 1px solid #bfdbfe;
+        }
+
+        .bin-status-pill.pending {
+          background: #f8fafc;
+          color: #64748b;
+          border: 1px solid #e2e8f0;
         }
 
         .view-mode-pill {
@@ -1379,6 +1540,92 @@ export default function PickWorkstationPage() {
         .btn-pick-bin:disabled {
           opacity: 0.6;
           cursor: not-allowed;
+        }
+
+        /* State-aware Pick Action button per row */
+        .btn-row-pick {
+          height: 30px;
+          padding: 0 11px;
+          border-radius: 7px;
+          font-size: 11.5px;
+          font-weight: 700;
+          display: inline-flex;
+          align-items: center;
+          justify-content: center;
+          gap: 5px;
+          white-space: nowrap;
+          cursor: pointer;
+          border: 1.5px solid transparent;
+          transition: all 0.14s ease;
+        }
+
+        .btn-row-pick.unchecked {
+          background: #fffbeb;
+          color: #b45309;
+          border-color: #f59e0b;
+        }
+
+        .btn-row-pick.unchecked:hover:not(:disabled) {
+          background: #d97706;
+          border-color: #d97706;
+          color: #ffffff;
+        }
+
+        .btn-row-pick.unchecked.dimmed-unselected {
+          background: #f8fafc;
+          color: #64748b;
+          border-color: #cbd5e1;
+        }
+
+        .btn-row-pick.unchecked.dimmed-unselected:hover:not(:disabled) {
+          background: #fffbeb;
+          color: #b45309;
+          border-color: #f59e0b;
+        }
+
+        .btn-row-pick.checked {
+          background: linear-gradient(135deg, #d97706 0%, #b45309 100%);
+          color: #ffffff;
+          border-color: #b45309;
+          box-shadow: 0 2px 6px rgba(217, 119, 6, 0.28);
+        }
+
+        .btn-row-pick.checked:hover:not(:disabled) {
+          background: linear-gradient(135deg, #b45309 0%, #92400e 100%);
+          transform: translateY(-1px);
+          box-shadow: 0 3px 8px rgba(217, 119, 6, 0.35);
+        }
+
+        .btn-row-pick.picking {
+          background: #eff6ff;
+          color: #1d4ed8;
+          border-color: #93c5fd;
+          cursor: wait;
+        }
+
+        .btn-row-pick.picked {
+          background: #f0fdf4;
+          color: #15803d;
+          border-color: #86efac;
+        }
+
+        .btn-row-pick.picked:hover:not(:disabled) {
+          background: #16a34a;
+          border-color: #16a34a;
+          color: #ffffff;
+        }
+
+        .btn-row-pick:disabled:not(.picking) {
+          opacity: 0.55;
+          cursor: not-allowed;
+          transform: none;
+        }
+
+        .bin-bottom-action-bar.is-sticky {
+          position: sticky;
+          bottom: 8px;
+          z-index: 5;
+          box-shadow: 0 6px 18px rgba(15, 23, 42, 0.12);
         }
 
         .btn-finish-early {
@@ -1614,21 +1861,21 @@ export default function PickWorkstationPage() {
                     <div className="d-flex align-items-center gap-2">
                       {availableStock !== null && availableStock > 0 && (
                         <span className="text-muted" style={{ fontSize: '11.5px' }}>
-                          Available: <strong>{availableStock} units</strong>
+                          Available: <strong>{availableStock.toLocaleString()} units</strong>
                         </span>
                       )}
                       <span
                         className="badge bg-light text-secondary border d-inline-flex align-items-center"
                         style={{ fontSize: '11px', fontWeight: 600, padding: '3px 7px' }}
-                        title={`Maximum allowable quantity per pick session is ${MAX_PICK_QUANTITY}`}
+                        title={`Maximum allowable quantity per pick session is ${MAX_PICK_QUANTITY.toLocaleString()}`}
                       >
-                        Max: {MAX_PICK_QUANTITY}
+                        Max: {MAX_PICK_QUANTITY.toLocaleString()}
                       </span>
                     </div>
                   </div>
 
                   <div className="d-flex align-items-center gap-2 flex-wrap">
-                    <div className="stepper-box" style={{ width: '146px' }}>
+                    <div className="stepper-box" style={{ width: '162px' }}>
                       <button
                         type="button"
                         className="stepper-btn"
@@ -1649,7 +1896,7 @@ export default function PickWorkstationPage() {
                         onKeyDown={handleQuantityInputKeyDown}
                         onFocus={(e) => e.target.select()}
                         disabled={isProcessing}
-                        title={`Enter quantity (1 to ${MAX_PICK_QUANTITY})`}
+                        title={`Enter quantity (1 to ${MAX_PICK_QUANTITY.toLocaleString()})`}
                         placeholder="1"
                       />
                       <button
@@ -1674,9 +1921,13 @@ export default function PickWorkstationPage() {
                           handleQuantityChange(target);
                         }}
                         disabled={isProcessing || quantity >= Math.min(MAX_PICK_QUANTITY, availableStock)}
-                        title={`Pick up to max ${Math.min(MAX_PICK_QUANTITY, availableStock)} units`}
+                        title={`Pick up to max ${Math.min(MAX_PICK_QUANTITY, availableStock).toLocaleString()} units`}
                       >
-                        <span>{availableStock > MAX_PICK_QUANTITY ? `Pick Max (${MAX_PICK_QUANTITY})` : `Pick All (${availableStock})`}</span>
+                        <span>
+                          {availableStock > MAX_PICK_QUANTITY
+                            ? `Pick Max (${MAX_PICK_QUANTITY.toLocaleString()})`
+                            : `Pick All (${availableStock.toLocaleString()})`}
+                        </span>
                       </button>
                     )}
                   </div>
@@ -1728,107 +1979,165 @@ export default function PickWorkstationPage() {
                     </span>
                   </div>
 
-                  {/* Multi-Bin Search & Manual Selection Toolbar */}
-                  {(() => {
-                    const unpicked = pickPlan.bins.filter((b) => !pickedBins[b.hu_id]);
-                    const selected = unpicked.filter((b) => selectedBinHuIds.includes(b.hu_id));
-                    const selUnits = selected.reduce((sum, b) => sum + b.qty, 0);
-
-                    return (
-                      <div className="d-flex flex-column gap-2 p-2 bg-white rounded border">
-                        {/* Search Bar for 40+ Bins */}
-                        {pickPlan.bins.length > 3 && (
-                          <div className="field-input-box" style={{ height: '32px' }}>
-                            <Search size={14} className="field-icon" />
-                            <input
-                              type="text"
-                              className="field-input"
-                              placeholder={`Filter ${pickPlan.bins.length} bins by ID (e.g. HU-01) or serial...`}
-                              value={binSearchQuery}
-                              onChange={(e) => setBinSearchQuery(e.target.value)}
-                              style={{ height: '32px', fontSize: '12px' }}
-                            />
-                            {binSearchQuery && (
-                              <button
-                                type="button"
-                                className="btn btn-sm btn-link text-muted p-0 me-2"
-                                onClick={() => setBinSearchQuery('')}
-                                style={{ fontSize: '11px', textDecoration: 'none' }}
-                              >
-                                Clear
-                              </button>
-                            )}
-                          </div>
+                  {/* Multi-Bin Search, Sort & Manual Selection Toolbar */}
+                  <div className="d-flex flex-column gap-2 p-2 bg-white rounded border">
+                    {/* Search + Sort + Status Filter */}
+                    <div className="bin-controls-grid">
+                      <div className="field-input-box" style={{ height: '32px' }}>
+                        <Search size={14} className="field-icon" />
+                        <input
+                          type="text"
+                          className="field-input"
+                          placeholder={`Search ${pickPlan.bins.length} bins by Bin ID, serial, or #slot...`}
+                          value={binSearchQuery}
+                          onChange={(e) => setBinSearchQuery(e.target.value)}
+                          style={{ height: '32px', fontSize: '12px' }}
+                        />
+                        {binSearchQuery && (
+                          <button
+                            type="button"
+                            className="btn btn-sm btn-link text-muted p-0 me-2"
+                            onClick={() => setBinSearchQuery('')}
+                            style={{ fontSize: '11px', textDecoration: 'none' }}
+                          >
+                            Clear
+                          </button>
                         )}
-
-                        {/* Selection Summary & Clear */}
-                        <div className="d-flex align-items-center justify-content-between flex-wrap gap-2">
-                          <div className="d-flex align-items-center gap-2">
-                            <span className="text-muted" style={{ fontSize: '11.5px', fontWeight: 600 }}>
-                              Check bins manually to pick, or pick a single bin directly
-                            </span>
-
-                            {selected.length > 0 && (
-                              <button
-                                type="button"
-                                className="btn btn-sm btn-outline-secondary py-1 px-2"
-                                style={{ fontSize: '11.5px' }}
-                                onClick={handleDeselectAllBins}
-                                disabled={isProcessing}
-                              >
-                                Clear
-                              </button>
-                            )}
-                          </div>
-
-                          <div className="d-flex align-items-center gap-1" style={{ fontSize: '12px' }}>
-                            <span className="text-muted">Selected:</span>
-                            <span className="badge bg-primary text-white">
-                              {selected.length} of {unpicked.length} Bins ({selUnits} Units)
-                            </span>
-                          </div>
-                        </div>
                       </div>
-                    );
-                  })()}
+
+                      <div className="d-inline-flex align-items-center gap-1">
+                        <ArrowUpDown size={13} color="#64748b" />
+                        <select
+                          className="bin-sort-select"
+                          value={binSortBy}
+                          onChange={(e) => setBinSortBy(e.target.value as 'FIFO' | 'QTY_DESC' | 'QTY_ASC' | 'HU_ASC')}
+                          title="Sort bins"
+                        >
+                          <option value="QTY_DESC">Sort: Highest Qty First</option>
+                          <option value="FIFO">Sort: FIFO Priority</option>
+                          <option value="QTY_ASC">Sort: Lowest Qty First</option>
+                          <option value="HU_ASC">Sort: Bin ID (A → Z)</option>
+                        </select>
+                      </div>
+
+                      <div className="bin-filter-pills" role="group" aria-label="Filter bins by status">
+                        {[
+                          { key: 'ALL' as const, label: `All (${pickPlan.bins.length})` },
+                          { key: 'UNPICKED' as const, label: `Pending (${planSelectionSummary.unpickedCount})` },
+                          { key: 'SELECTED' as const, label: `Selected (${planSelectionSummary.selectedBin ? 1 : 0})` },
+                          { key: 'PICKED' as const, label: `Picked (${planSelectionSummary.pickedCount})` },
+                        ].map((pill) => (
+                          <button
+                            key={pill.key}
+                            type="button"
+                            className={`bin-filter-pill ${binStatusFilter === pill.key ? 'active' : ''}`}
+                            onClick={() => setBinStatusFilter(pill.key)}
+                          >
+                            {pill.label}
+                          </button>
+                        ))}
+                      </div>
+                    </div>
+
+                    {/* Single-Bin Selection Hint & Quick Execute */}
+                    <div className="d-flex align-items-center justify-content-between flex-wrap gap-2 pt-1 border-top">
+                      <div className="d-flex align-items-center gap-2 flex-wrap">
+                        <span className="text-muted" style={{ fontSize: '11.5px', fontWeight: 600 }}>
+                          Click row or checkbox to select 1 bin at a time
+                        </span>
+
+                        {planSelectionSummary.selectedBin && (
+                          <button
+                            type="button"
+                            className="btn btn-sm btn-outline-secondary py-0 px-2"
+                            style={{ fontSize: '11px', height: '24px' }}
+                            onClick={handleClearSelectedBin}
+                            disabled={isProcessing}
+                          >
+                            Clear
+                          </button>
+                        )}
+                      </div>
+
+                      <div className="d-flex align-items-center gap-2 flex-wrap">
+                        <div className="d-flex align-items-center gap-1" style={{ fontSize: '12px' }}>
+                          <span className="text-muted">Selected:</span>
+                          {planSelectionSummary.selectedBin ? (
+                            <span className="badge bg-primary text-white">
+                              {planSelectionSummary.selectedBin.hu_id} ({planSelectionSummary.selectedBin.qty} Units)
+                            </span>
+                          ) : (
+                            <span className="badge bg-secondary-subtle text-secondary border">
+                              0 of {planSelectionSummary.unpickedCount} Bins
+                            </span>
+                          )}
+                        </div>
+
+                        {planSelectionSummary.selectedBin && !isSessionFinished && (
+                          <button
+                            type="button"
+                            className="btn-pick-bin"
+                            style={{ padding: '4px 11px', fontSize: '11.5px' }}
+                            onClick={executeSelectedBinPick}
+                            disabled={isProcessing}
+                          >
+                            <PackageMinus size={12} />
+                            <span>
+                              Pick {planSelectionSummary.selectedBin.hu_id} ({planSelectionSummary.selectedBin.qty})
+                            </span>
+                          </button>
+                        )}
+                      </div>
+                    </div>
+                  </div>
 
                   {/* Dense Bin Table */}
                   <div className="bin-table-wrapper">
                       <table className="bin-dense-table">
                         <thead>
                           <tr>
-                            <th style={{ width: '38px', textAlign: 'center' }} title="Manually check bins to pick">
+                            <th style={{ width: '36px', textAlign: 'center' }} title="Select one bin to pick">
                               Sel
                             </th>
-                            <th style={{ width: '120px' }}>Bin ID</th>
-                            <th style={{ width: '65px', textAlign: 'center' }}>Qty</th>
-                            <th>Serial Numbers & Slots</th>
-                            <th style={{ width: '105px' }}>Status</th>
-                            <th style={{ width: '110px', textAlign: 'right' }}>Pick Action</th>
+                            <th style={{ width: '155px' }}>Bin ID</th>
+                            <th style={{ width: '58px', textAlign: 'center' }}>Qty</th>
+                            <th>Serial Numbers &amp; Slots</th>
+                            <th style={{ width: '100px', textAlign: 'center' }}>Status</th>
+                            <th style={{ width: '138px', textAlign: 'right' }}>Pick Action</th>
                           </tr>
                         </thead>
                         <tbody>
                           {filteredPlanBins.length === 0 && (
                             <tr>
                               <td colSpan={6} className="text-center py-4 text-muted">
-                                No bins match &quot;{binSearchQuery}&quot;.
+                                {binSearchQuery
+                                  ? `No bins match "${binSearchQuery}".`
+                                  : 'No bins match the selected status filter.'}
                               </td>
                             </tr>
                           )}
                           {filteredPlanBins.map((bin: PickPlanBin) => {
                             const isPicked = Boolean(pickedBins[bin.hu_id]);
-                            const isSelected = selectedBinHuIds.includes(bin.hu_id);
+                            const isSelected = selectedBinHuId === bin.hu_id;
+                            const isCurrentlyPicking =
+                              isProcessing &&
+                              (isPickingBin === bin.hu_id || pickingBinHuIds.includes(bin.hu_id));
                             const isExpanded = expandedBinHuIds.includes(bin.hu_id);
                             const pickedData = pickedBins[bin.hu_id];
+                            const fifoRank = fifoRankMap.get(bin.hu_id);
+                            const holdCount = bin.items.filter((it) => it.pick_status === 'HOLD').length;
+                            const rtnCount = bin.items.filter(
+                              (it) => it.pick_status !== 'HOLD' && it.process_status?.toUpperCase().includes('RTN')
+                            ).length;
 
                             return (
                               <tr
                                 key={bin.hu_id}
-                                className={`${isPicked ? 'completed-row' : isSelected ? 'active-row' : ''}`}
+                                className={`${isPicked ? 'completed-row' : isSelected || isCurrentlyPicking ? 'active-row' : ''}`}
                                 onClick={() => {
                                   if (!isPicked) handleToggleBinSelect(bin.hu_id);
                                 }}
-                                style={{ cursor: !isPicked ? 'pointer' : 'default' }}
+                                style={{ cursor: !isPicked ? 'pointer' : 'default', userSelect: 'none' }}
                               >
                                 {/* Checkbox */}
                                 <td style={{ textAlign: 'center' }}>
@@ -1838,7 +2147,7 @@ export default function PickWorkstationPage() {
                                         e.stopPropagation();
                                         handleToggleBinSelect(bin.hu_id);
                                       }}
-                                      style={{ cursor: 'pointer' }}
+                                      style={{ cursor: 'pointer', display: 'inline-flex' }}
                                     >
                                       {isSelected ? <CheckSquare size={16} className="text-primary" /> : <Square size={16} className="text-secondary" />}
                                     </div>
@@ -1847,13 +2156,56 @@ export default function PickWorkstationPage() {
                                   )}
                                 </td>
 
-                                {/* Bin ID */}
+                                {/* Bin ID + FIFO Rank + HOLD/RTN Alerts */}
                                 <td>
-                                  <div className="d-flex align-items-center gap-1">
-                                    <Boxes size={14} className={isPicked ? 'text-success' : isSelected ? 'text-warning' : 'text-secondary'} />
-                                    <span className="fw-bold font-monospace text-dark">
-                                      {bin.hu_id === 'NO_BIN' ? 'Outside' : bin.hu_id}
-                                    </span>
+                                  <div className="d-flex flex-column gap-1">
+                                    <div className="d-flex align-items-center gap-1">
+                                      {fifoRank && (
+                                        <span className="fifo-rank-tag" title={`FIFO Priority #${fifoRank}`}>
+                                          #{fifoRank}
+                                        </span>
+                                      )}
+                                      <Boxes size={13} className={isPicked ? 'text-success' : isSelected ? 'text-warning' : 'text-secondary'} />
+                                      <span className="fw-bold font-monospace text-dark" style={{ fontSize: '12px' }}>
+                                        {bin.hu_id === 'NO_BIN' ? 'Outside' : bin.hu_id}
+                                      </span>
+                                    </div>
+                                    {(holdCount > 0 || rtnCount > 0) && (
+                                      <div className="d-flex align-items-center gap-1 flex-wrap">
+                                        {holdCount > 0 && (
+                                          <span
+                                            className="badge"
+                                            style={{
+                                              fontSize: '9.5px',
+                                              padding: '1px 5px',
+                                              background: '#fef2f2',
+                                              color: '#b91c1c',
+                                              border: '1px solid #fecaca',
+                                              fontWeight: 700,
+                                            }}
+                                            title={`${holdCount} unit(s) in this bin are ON HOLD`}
+                                          >
+                                            {holdCount} HOLD
+                                          </span>
+                                        )}
+                                        {rtnCount > 0 && (
+                                          <span
+                                            className="badge"
+                                            style={{
+                                              fontSize: '9.5px',
+                                              padding: '1px 5px',
+                                              background: '#faf5ff',
+                                              color: '#7e22ce',
+                                              border: '1px solid #e9d5ff',
+                                              fontWeight: 700,
+                                            }}
+                                            title={`${rtnCount} Kanban Return unit(s)`}
+                                          >
+                                            {rtnCount} RTN
+                                          </span>
+                                        )}
+                                      </div>
+                                    )}
                                   </div>
                                 </td>
 
@@ -1864,10 +2216,10 @@ export default function PickWorkstationPage() {
                                   </span>
                                 </td>
 
-                                {/* Serials & Slots */}
+                                {/* Serials & Slots (Sorted by Slot #) */}
                                 <td>
                                   <div className="d-flex flex-wrap gap-1 align-items-center">
-                                    {(isExpanded ? bin.items : bin.items.slice(0, 5)).map((item: PickPlanItem) => {
+                                    {(isExpanded ? bin.items : bin.items.slice(0, 6)).map((item: PickPlanItem) => {
                                       const isHold = item.pick_status === 'HOLD';
                                       const isRtn = item.process_status && item.process_status.toUpperCase().includes('RTN');
                                       return (
@@ -1902,7 +2254,7 @@ export default function PickWorkstationPage() {
                                       );
                                     })}
 
-                                    {bin.items.length > 5 && (
+                                    {bin.items.length > 6 && (
                                       <button
                                         type="button"
                                         className="btn btn-sm btn-link p-0 text-muted d-inline-flex align-items-center gap-1"
@@ -1920,7 +2272,7 @@ export default function PickWorkstationPage() {
                                         ) : (
                                           <>
                                             <ChevronDown size={11} />
-                                            <span>+{bin.items.length - 5} more</span>
+                                            <span>+{bin.items.length - 6} more</span>
                                           </>
                                         )}
                                       </button>
@@ -1929,52 +2281,81 @@ export default function PickWorkstationPage() {
                                 </td>
 
                                 {/* Status */}
-                                <td>
+                                <td style={{ textAlign: 'center' }}>
                                   {isPicked ? (
-                                    <span className="badge bg-success text-white py-1 px-2" style={{ fontSize: '10px' }}>
-                                      ✅ Picked ({pickedData?.lineCount})
+                                    <span className="bin-status-pill picked">
+                                      <Check size={10} />
+                                      <span>Picked ({pickedData?.lineCount})</span>
+                                    </span>
+                                  ) : isCurrentlyPicking ? (
+                                    <span className="bin-status-pill picking">
+                                      <Loader2 size={10} className="spin-animation" />
+                                      <span>Picking</span>
                                     </span>
                                   ) : isSelected ? (
-                                    <span className="badge bg-warning text-dark py-1 px-2 fw-bold" style={{ fontSize: '10px' }}>
-                                      👉 Ready
+                                    <span className="bin-status-pill selected">
+                                      <CheckSquare size={10} />
+                                      <span>Selected</span>
                                     </span>
                                   ) : (
-                                    <span className="badge bg-light text-muted border py-1 px-2" style={{ fontSize: '10px' }}>
-                                      ⚪ Unselected
+                                    <span className="bin-status-pill pending">
+                                      <span>Pending</span>
                                     </span>
                                   )}
                                 </td>
 
                                 {/* Action */}
-                                <td style={{ textAlign: 'right' }}>
+                                <td style={{ textAlign: 'right', whiteSpace: 'nowrap' }}>
                                   {isPicked && pickedData?.pickId ? (
                                     <button
                                       type="button"
-                                      className="btn btn-sm btn-outline-success py-0 px-2 d-inline-flex align-items-center gap-1"
-                                      style={{ fontSize: '10.5px' }}
+                                      className="btn-row-pick picked"
                                       onClick={(e) => {
                                         e.stopPropagation();
                                         handleDownloadFileById(pickedData.pickId);
                                       }}
                                       disabled={isDownloading}
+                                      title={`Download generated pick file (${pickedData.fileName})`}
                                     >
-                                      <Download size={10} />
-                                      <span>File</span>
+                                      <Download size={12} />
+                                      <span>Pick File</span>
+                                    </button>
+                                  ) : isCurrentlyPicking ? (
+                                    <button
+                                      type="button"
+                                      className="btn-row-pick picking"
+                                      disabled={true}
+                                    >
+                                      <Loader2 size={12} className="spin-animation" />
+                                      <span>Picking...</span>
+                                    </button>
+                                  ) : isSelected ? (
+                                    <button
+                                      type="button"
+                                      className="btn-row-pick checked"
+                                      onClick={(e) => {
+                                        e.stopPropagation();
+                                        executeBinPick(bin);
+                                      }}
+                                      disabled={isProcessing}
+                                      title={`Pick checked bin ${bin.hu_id} (${bin.qty} units) → Generate File`}
+                                    >
+                                      <PackageMinus size={12} />
+                                      <span>{`Pick (${bin.qty})`}</span>
                                     </button>
                                   ) : (
                                     <button
                                       type="button"
-                                      className="btn btn-sm btn-outline-warning py-0 px-2 d-inline-flex align-items-center gap-1 fw-bold"
-                                      style={{ fontSize: '10.5px' }}
+                                      className={`btn-row-pick unchecked ${planSelectionSummary.selectedBin ? 'dimmed-unselected' : ''}`}
                                       onClick={(e) => {
                                         e.stopPropagation();
-                                        setActiveBinHuId(bin.hu_id);
                                         executeBinPick(bin);
                                       }}
                                       disabled={isProcessing}
+                                      title={`Pick ${bin.hu_id} (${bin.qty} units)`}
                                     >
-                                      <PackageMinus size={11} />
-                                      <span>Pick ({bin.qty})</span>
+                                      <PackageMinus size={12} />
+                                      <span>{`Pick (${bin.qty})`}</span>
                                     </button>
                                   )}
                                 </td>
@@ -1985,71 +2366,60 @@ export default function PickWorkstationPage() {
                       </table>
                     </div>
 
-                  {/* STICKY BOTTOM ACTION BAR: PICK SELECTED BINS */}
-                  {(() => {
-                    const unpicked = pickPlan.bins.filter((b) => !pickedBins[b.hu_id]);
-                    const selected = unpicked.filter((b) => selectedBinHuIds.includes(b.hu_id));
-                    const selUnits = selected.reduce((sum, b) => sum + b.qty, 0);
+                  {/* STICKY BOTTOM ACTION BAR: PICK SELECTED BIN (ONE AT A TIME) */}
+                  {planSelectionSummary.unpickedCount > 0 && !isSessionFinished && (
+                    planSelectionSummary.selectedBin ? (
+                      <div className="bin-bottom-action-bar is-sticky d-flex align-items-center justify-content-between p-2 rounded bg-white border mt-1 flex-wrap gap-2">
+                        <div className="d-flex align-items-center gap-2">
+                          <span className="fw-bold text-dark" style={{ fontSize: '12.5px' }}>
+                            Selected Bin:
+                          </span>
+                          <span className="badge bg-primary text-white">
+                            {planSelectionSummary.selectedBin.hu_id} ({planSelectionSummary.selectedBin.qty} Units)
+                          </span>
+                        </div>
 
-                    if (unpicked.length > 0 && !isSessionFinished) {
-                      if (selected.length > 0) {
-                        return (
-                          <div className="d-flex align-items-center justify-content-between p-2 rounded bg-white border mt-1 flex-wrap gap-2">
-                            <div className="d-flex align-items-center gap-2">
-                              <span className="fw-bold text-dark" style={{ fontSize: '12.5px' }}>
-                                Ready to Pick:
-                              </span>
-                              <span className="badge bg-primary text-white">
-                                {selected.length} of {unpicked.length} Bins ({selUnits} Units)
-                              </span>
-                            </div>
+                        <button
+                          type="button"
+                          className="btn-pick-execute"
+                          style={{ width: 'auto', minWidth: '220px', height: '42px', fontSize: '13px' }}
+                          onClick={executeSelectedBinPick}
+                          disabled={isProcessing}
+                        >
+                          <PackageMinus size={16} />
+                          <span>
+                            {isProcessing
+                              ? 'Generating Pick Order...'
+                              : `Pick ${planSelectionSummary.selectedBin.hu_id} (${planSelectionSummary.selectedBin.qty} Units) → File`}
+                          </span>
+                        </button>
+                      </div>
+                    ) : (
+                      <div className="d-flex align-items-center justify-content-between p-2 rounded bg-light border mt-1 flex-wrap gap-2">
+                        <div className="d-flex align-items-center gap-2">
+                          <span className="fw-bold text-muted" style={{ fontSize: '12.5px' }}>
+                            Ready to Pick:
+                          </span>
+                          <span className="badge bg-secondary text-white">
+                            {planSelectionSummary.unpickedCount} Unpicked Bin{planSelectionSummary.unpickedCount > 1 ? 's' : ''}
+                          </span>
+                          <span className="text-muted" style={{ fontSize: '11.5px' }}>
+                            (Check 1 bin row above, or click Pick on any row)
+                          </span>
+                        </div>
 
-                            <button
-                              type="button"
-                              className="btn-pick-execute"
-                              style={{ width: 'auto', minWidth: '220px', height: '42px', fontSize: '13px' }}
-                              onClick={executeSelectedBinsPick}
-                              disabled={isProcessing}
-                            >
-                              <PackageMinus size={16} />
-                              <span>
-                                {isProcessing
-                                  ? 'Generating Pick Order...'
-                                  : `Pick ${selected.length} Selected Bin${selected.length > 1 ? 's' : ''} (${selUnits} Units) → File`}
-                              </span>
-                            </button>
-                          </div>
-                        );
-                      } else {
-                        return (
-                          <div className="d-flex align-items-center justify-content-between p-2 rounded bg-light border mt-1 flex-wrap gap-2">
-                            <div className="d-flex align-items-center gap-2">
-                              <span className="fw-bold text-muted" style={{ fontSize: '12.5px' }}>
-                                Ready to Pick:
-                              </span>
-                              <span className="badge bg-secondary text-white">
-                                0 of {unpicked.length} Bins (0 Units)
-                              </span>
-                              <span className="text-muted" style={{ fontSize: '11.5px' }}>
-                                (Select checkbox on bin to pick)
-                              </span>
-                            </div>
-
-                            <button
-                              type="button"
-                              className="btn btn-secondary disabled"
-                              style={{ width: 'auto', minWidth: '220px', height: '42px', fontSize: '13px', opacity: 0.65, cursor: 'not-allowed' }}
-                              disabled={true}
-                            >
-                              <PackageMinus size={16} />
-                              <span>Check Bins to Pick → File</span>
-                            </button>
-                          </div>
-                        );
-                      }
-                    }
-                    return null;
-                  })()}
+                        <button
+                          type="button"
+                          className="btn btn-secondary disabled"
+                          style={{ width: 'auto', minWidth: '220px', height: '42px', fontSize: '13px', opacity: 0.65, cursor: 'not-allowed' }}
+                          disabled={true}
+                        >
+                          <PackageMinus size={16} />
+                          <span>Check 1 Bin to Pick → File</span>
+                        </button>
+                      </div>
+                    )
+                  )}
 
                   {/* PARTIAL PICK ACTION ("Take Half Only") */}
                   {Object.keys(pickedBins).length > 0 && !pickPlan.bins.every((b) => Boolean(pickedBins[b.hu_id])) && !isSessionFinished && (
@@ -2097,7 +2467,7 @@ export default function PickWorkstationPage() {
                             className="btn btn-sm btn-outline-success"
                             onClick={() => {
                               setIsSessionFinished(false);
-                              setSelectedBinHuIds([]);
+                              setSelectedBinHuId(null);
                             }}
                           >
                             Resume Picking

@@ -86,7 +86,7 @@ exports.createPick = asyncHandler(async (req, res) => {
             return res.end();
         }
 
-        const maxPickLimit = parseInt(process.env.MAX_PICK_QUANTITY, 10) || 1000;
+        const maxPickLimit = parseInt(process.env.MAX_PICK_QUANTITY, 10) || 10000;
         if (quantity > maxPickLimit) {
             logs.push(await createAndSendLog({
                 entity_number: resolvedModelNumber,
@@ -566,7 +566,8 @@ exports.getPickPlan = asyncHandler(async (req, res) => {
     try {
         const { modelNumber: rawModelParam, quantity = 1 } = req.body;
         const cleanInput = String(rawModelParam || '').trim();
-        const reqQty = Math.max(1, parseInt(quantity, 10) || 1);
+        const maxPickLimit = parseInt(process.env.MAX_PICK_QUANTITY, 10) || 10000;
+        const reqQty = Math.min(Math.max(1, parseInt(quantity, 10) || 1), maxPickLimit);
 
         if (!cleanInput) {
             return res.status(400).json({ error: 'Model number or serial number is required.' });

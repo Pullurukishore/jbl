@@ -1127,7 +1127,8 @@ exports.findByModelAndQty = asyncHandler(async (req, res) => {
 
         const reqQty = Number(quantity) || 0;
         const totalCount = await db.put.count({ where });
-        const limit = Math.min(Math.max(Number(size) || 20, 1), 2000);
+        const maxQueryLimit = Math.max(10000, parseInt(process.env.MAX_PICK_QUANTITY, 10) || 10000);
+        const limit = Math.min(Math.max(Number(size) || 20, 1), maxQueryLimit);
         const offset = (Number(page) - 1) * limit;
 
         // Fetch paginated rows (putting seed serial first if one was scanned)
