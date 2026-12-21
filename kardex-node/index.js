@@ -80,7 +80,20 @@ app.use(express.urlencoded({ limit: '25mb', extended: true }));
 
 app.use(express.static('public'));
 
-app.use(compression()); //Compress all routes
+app.use(
+  compression({
+    filter: (req, res) => {
+      if (req.headers['x-no-compression'] || res.getHeader('X-No-Compression')) {
+        return false;
+      }
+      const contentType = String(res.getHeader('Content-Type') || '');
+      if (contentType.includes('spreadsheetml') || contentType.includes('zip')) {
+        return false;
+      }
+      return compression.filter(req, res);
+    },
+  })
+); //Compress non-binary routes
 app.use(
   helmet.contentSecurityPolicy({
     directives: {
@@ -246,6 +259,9 @@ async function startServerWithDbRetry() {
   const server = app.listen(PORT, () => {
     console.log(`Server running in ${process.env.NODE_ENV} mode on port ${PORT}`.yellow.bold);
   });
+  // Allow long-running streaming exports (10L+ rows) up to 30 minutes
+  server.requestTimeout = 30 * 60 * 1000;
+  server.timeout = 30 * 60 * 1000;
 
   server.on('error', (err) => {
     if (err.code === 'EADDRINUSE') {

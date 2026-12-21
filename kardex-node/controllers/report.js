@@ -1,4 +1,7 @@
 const asyncHandler = require('express-async-handler');
+const crypto = require('crypto');
+const { once } = require('events');
+const ExcelJS = require('exceljs');
 const db = require('../models');
 const { Op } = require('sequelize');
 
@@ -7,7 +10,10 @@ const { Op } = require('sequelize');
  */
 function calculateAge(fromDate, toDate = new Date()) {
     if (!fromDate) return { days: 0, hours: 0, minutes: 0, totalHours: 0 };
-    const diffMs = Math.max(0, toDate.getTime() - new Date(fromDate).getTime());
+    const fromMs = new Date(fromDate).getTime();
+    const toMs = (toDate instanceof Date ? toDate : new Date(toDate)).getTime();
+    if (isNaN(fromMs) || isNaN(toMs)) return { days: 0, hours: 0, minutes: 0, totalHours: 0 };
+    const diffMs = Math.max(0, toMs - fromMs);
     const totalHours = Math.floor(diffMs / (1000 * 60 * 60));
     const days = Math.floor(diffMs / (1000 * 60 * 60 * 24));
     const hours = Math.floor((diffMs % (1000 * 60 * 60 * 24)) / (1000 * 60 * 60));
@@ -41,39 +47,278 @@ function getKanbanSlaStatus(totalHours) {
 
 /**
  * Safely parse a date or date-time filter boundary (supporting hours, minutes, seconds)
- * @param {string|Date} dateStr - Date string (YYYY-MM-DD or YYYY-MM-DDTHH:mm:ss)
- * @param {boolean} isEnd - If true and no time specified, defaults to 23:59:59.999
+ * Handles:
+ *  - Date-only: YYYY-MM-DD (parsed in server local calendar time, avoiding UTC shift)
+ *  - Naive date-time: YYYY-MM-DDTHH:mm[:ss[.sss]] or space separator
+ *  - Full ISO 8601 with timezone offset / Z (passed directly from browser local -> UTC ISO)
+ * @param {string|Date} dateStr
+ * @param {boolean} isEnd - If true and no time/ms specified, extends to end of day/minute/second
  */
 function parseFilterDate(dateStr, isEnd = false) {
     if (!dateStr) return null;
+    if (dateStr instanceof Date) {
+        if (isNaN(dateStr.getTime())) return null;
+        const y = dateStr.getFullYear();
+        return y >= 1900 && y <= 2100 ? dateStr : null;
+    }
+
     const str = String(dateStr).trim();
     if (!str) return null;
 
-    // If date string contains time components (e.g. contains 'T' or ':')
-    if (str.includes('T') || str.includes(':')) {
-        // If YYYY-MM-DDTHH:mm (no seconds specified)
-        if (isEnd && str.length === 16 && str.indexOf('T') === 10) {
-            const d = new Date(str + ':59.999');
-            if (!isNaN(d.getTime())) return d;
-        }
-        // If YYYY-MM-DDTHH:mm:ss (seconds without milliseconds)
-        if (isEnd && str.length === 19 && str.indexOf('T') === 10) {
-            const d = new Date(str + '.999');
-            if (!isNaN(d.getTime())) return d;
-        }
-        const d = new Date(str);
-        if (!isNaN(d.getTime())) return d;
+    // 1. Date-only format: YYYY-MM-DD
+    const dateOnlyMatch = str.match(/^(\d{4})-(\d{2})-(\d{2})$/);
+    if (dateOnlyMatch) {
+        const y = parseInt(dateOnlyMatch[1], 10);
+        const m = parseInt(dateOnlyMatch[2], 10);
+        const d = parseInt(dateOnlyMatch[3], 10);
+        if (y < 1900 || y > 2100 || m < 1 || m > 12 || d < 1 || d > 31) return null;
+        const parsed = isEnd
+            ? new Date(y, m - 1, d, 23, 59, 59, 999)
+            : new Date(y, m - 1, d, 0, 0, 0, 0);
+        if (parsed.getFullYear() !== y || parsed.getMonth() !== m - 1 || parsed.getDate() !== d) return null;
+        return parsed;
     }
 
-    // Date-only format (YYYY-MM-DD)
-    const d = new Date(str);
-    if (isNaN(d.getTime())) return null;
-    if (isEnd) {
-        d.setHours(23, 59, 59, 999);
-    } else {
-        d.setHours(0, 0, 0, 0);
+    // 2. Naive date-time without timezone suffix: YYYY-MM-DD[T ]HH:mm[:ss[.sss]]
+    const naiveDtMatch = str.match(/^(\d{4})-(\d{2})-(\d{2})[T ](\d{2}):(\d{2})(?::(\d{2})(?:\.(\d{1,3}))?)?$/);
+    if (naiveDtMatch) {
+        const y = parseInt(naiveDtMatch[1], 10);
+        const m = parseInt(naiveDtMatch[2], 10);
+        const d = parseInt(naiveDtMatch[3], 10);
+        const hh = parseInt(naiveDtMatch[4], 10);
+        const mm = parseInt(naiveDtMatch[5], 10);
+        const hasSeconds = naiveDtMatch[6] !== undefined;
+        const ss = hasSeconds ? parseInt(naiveDtMatch[6], 10) : (isEnd ? 59 : 0);
+        const hasMs = naiveDtMatch[7] !== undefined;
+        const ms = hasMs ? parseInt(naiveDtMatch[7].padEnd(3, '0'), 10) : (isEnd ? 999 : 0);
+        if (y < 1900 || y > 2100 || m < 1 || m > 12 || d < 1 || d > 31 || hh > 23 || mm > 59 || ss > 59) {
+            return null;
+        }
+        const parsed = new Date(y, m - 1, d, hh, mm, ss, ms);
+        if (parsed.getFullYear() !== y || parsed.getMonth() !== m - 1 || parsed.getDate() !== d) return null;
+        return parsed;
     }
-    return d;
+
+    // 3. ISO 8601 with Z / timezone offset or other standard date strings
+    const parsed = new Date(str);
+    if (isNaN(parsed.getTime())) return null;
+    const yr = parsed.getUTCFullYear();
+    if (yr < 1900 || yr > 2100) return null;
+    return parsed;
+}
+
+/**
+ * Shared filter & sort builder for Aging reports, Kanban aging, Excel export, and CSV stream.
+ * Ensures 100% parity across table views and exports.
+ */
+function buildAgingQueryOptions(body = {}, { forceKanban = false } = {}) {
+    const {
+        search = '',
+        ageBucket = 'ALL',
+        slaStatus = 'ALL',
+        processStatus = 'ALL',
+        pickStatus = 'ALL',
+        modelNumber = '',
+        scannedBy = '',
+        binId = '',
+        binMatchMode = 'partial',
+        startDate = null,
+        endDate = null,
+        sortField = 'scanned_at',
+        sortDirection = 'ASC'
+    } = body || {};
+
+    const now = new Date();
+    const dialect = db.sequelize.getDialect();
+    const likeOp = dialect === 'postgres' ? Op.iLike : Op.like;
+    const whereClause = {};
+    const andClauses = [];
+
+    let huWhere = null;
+    let huRequired = false;
+    let compWhere = null;
+    let compRequired = false;
+
+    // 1. Pick Status filter
+    if (pickStatus === 'ACTIVE') {
+        whereClause.pick_status = { [Op.in]: ['AVAILABLE', 'HOLD'] };
+    } else if (pickStatus && pickStatus !== 'ALL') {
+        whereClause.pick_status = pickStatus;
+    }
+
+    // 2. Process Status filter
+    if (forceKanban) {
+        if (processStatus === 'KANBAN-IN') {
+            whereClause.process_status = { [Op.in]: ['KANBAN-IN', 'KANBAN_IN'] };
+        } else if (processStatus === 'KANBAN-RTN') {
+            whereClause.process_status = { [Op.in]: ['KANBAN-RTN', 'KANBAN_RTN'] };
+        } else {
+            whereClause.process_status = { [Op.in]: ['KANBAN-IN', 'KANBAN_IN', 'KANBAN-RTN', 'KANBAN_RTN'] };
+        }
+    } else if (processStatus === 'KANBAN_ONLY') {
+        whereClause.process_status = { [Op.in]: ['KANBAN-IN', 'KANBAN_IN', 'KANBAN-RTN', 'KANBAN_RTN'] };
+    } else if (processStatus === 'KANBAN-IN') {
+        whereClause.process_status = { [Op.in]: ['KANBAN-IN', 'KANBAN_IN'] };
+    } else if (processStatus === 'KANBAN-RTN') {
+        whereClause.process_status = { [Op.in]: ['KANBAN-RTN', 'KANBAN_RTN'] };
+    } else if (processStatus === 'STANDARD_PUT') {
+        whereClause.process_status = { [Op.notIn]: ['KANBAN-IN', 'KANBAN_IN', 'KANBAN-RTN', 'KANBAN_RTN'] };
+    }
+
+    // 3. Model Number filter
+    if (modelNumber && String(modelNumber).trim() !== '') {
+        whereClause.model_number = { [likeOp]: `%${String(modelNumber).trim()}%` };
+    }
+
+    // 4. Scanned By filter
+    if (scannedBy && String(scannedBy).trim() !== '') {
+        whereClause.scanned_by = { [likeOp]: `%${String(scannedBy).trim()}%` };
+    }
+
+    // 5. Bin / Handling Unit filter (supports exact selection, partial search, __UNASSIGNED__, and optional #slot)
+    if (binId && String(binId).trim() !== '' && String(binId).trim().toUpperCase() !== 'ALL') {
+        const rawBin = String(binId).trim();
+        const upperBin = rawBin.toUpperCase();
+
+        if (upperBin === '__UNASSIGNED__' || upperBin === 'UNASSIGNED') {
+            whereClause.handling_unit_id = { [Op.is]: null };
+        } else {
+            // Optional compartment syntax: BIN-00001#05 or BIN-00001:05 or #05
+            const slotMatch = rawBin.match(/^(.*?)(?:\s*[#:]\s*(\d+))$/);
+            const huPart = slotMatch ? slotMatch[1].trim() : rawBin;
+            const slotNum = slotMatch ? parseInt(slotMatch[2], 10) : null;
+
+            if (huPart) {
+                if (binMatchMode === 'exact') {
+                    huWhere = { hu_id: huPart.toUpperCase() };
+                } else {
+                    huWhere = { hu_id: { [likeOp]: `%${huPart}%` } };
+                }
+                huRequired = true;
+            }
+
+            if (slotNum !== null && !isNaN(slotNum) && slotNum > 0) {
+                compWhere = { compartment_number: slotNum };
+                compRequired = true;
+            }
+        }
+    }
+
+    // 6. Search filter (serial or model)
+    if (search && String(search).trim() !== '') {
+        const trimmed = String(search).trim();
+        whereClause[Op.or] = [
+            { serial_number: { [likeOp]: `%${trimmed}%` } },
+            { model_number: { [likeOp]: `%${trimmed}%` } }
+        ];
+    }
+
+    // 7. Inbound Date range on scanned_at
+    if (startDate || endDate) {
+        const dateFilter = {};
+        if (startDate) {
+            const parsedStart = parseFilterDate(startDate, false);
+            if (parsedStart) dateFilter[Op.gte] = parsedStart;
+        }
+        if (endDate) {
+            const parsedEnd = parseFilterDate(endDate, true);
+            if (parsedEnd) dateFilter[Op.lte] = parsedEnd;
+        }
+        if (Reflect.ownKeys(dateFilter).length > 0) {
+            andClauses.push({ scanned_at: dateFilter });
+        }
+    }
+
+    // 8. Age Bucket filter
+    if (ageBucket && ageBucket !== 'ALL') {
+        const h24 = new Date(now.getTime() - 24 * 60 * 60 * 1000);
+        const d1 = h24;
+        const d3 = new Date(now.getTime() - 3 * 24 * 60 * 60 * 1000);
+        const d7 = new Date(now.getTime() - 7 * 24 * 60 * 60 * 1000);
+        const d15 = new Date(now.getTime() - 15 * 24 * 60 * 60 * 1000);
+        const d30 = new Date(now.getTime() - 30 * 24 * 60 * 60 * 1000);
+        const d60 = new Date(now.getTime() - 60 * 24 * 60 * 60 * 1000);
+        const d120 = new Date(now.getTime() - 120 * 24 * 60 * 60 * 1000);
+
+        let bucketRange = null;
+        if (ageBucket === '<24h' || ageBucket === '0-1') {
+            bucketRange = { [Op.gte]: h24 };
+        } else if (ageBucket === '1-3') {
+            bucketRange = { [Op.lt]: d1, [Op.gte]: d3 };
+        } else if (ageBucket === '4-7') {
+            bucketRange = { [Op.lt]: d3, [Op.gte]: d7 };
+        } else if (ageBucket === '0-7') {
+            bucketRange = { [Op.gte]: d7 };
+        } else if (ageBucket === '8-15') {
+            bucketRange = { [Op.lt]: d7, [Op.gte]: d15 };
+        } else if (ageBucket === '16-30') {
+            bucketRange = { [Op.lt]: d15, [Op.gte]: d30 };
+        } else if (ageBucket === '31-60') {
+            bucketRange = { [Op.lt]: d30, [Op.gte]: d60 };
+        } else if (ageBucket === '61-120') {
+            bucketRange = { [Op.lt]: d60, [Op.gte]: d120 };
+        } else if (ageBucket === '120+') {
+            bucketRange = { [Op.lt]: d120 };
+        } else if (ageBucket === '60+') {
+            bucketRange = { [Op.lt]: d60 };
+        } else if (ageBucket === '30+' || ageBucket === 'CRITICAL_30_PLUS') {
+            bucketRange = { [Op.lt]: d30 };
+        }
+
+        if (bucketRange) {
+            andClauses.push({ scanned_at: bucketRange });
+        }
+    }
+
+    // 9. SLA Status filter (applies to Kanban items)
+    if (slaStatus && slaStatus !== 'ALL') {
+        const h24 = new Date(now.getTime() - 24 * 60 * 60 * 1000);
+        const h48 = new Date(now.getTime() - 48 * 60 * 60 * 1000);
+        const h72 = new Date(now.getTime() - 72 * 60 * 60 * 1000);
+
+        if (!forceKanban) {
+            whereClause.process_status = { [Op.in]: ['KANBAN-IN', 'KANBAN_IN', 'KANBAN-RTN', 'KANBAN_RTN'] };
+        }
+
+        let slaRange = null;
+        if (slaStatus === 'NORMAL') {
+            slaRange = { [Op.gte]: h24 };
+        } else if (slaStatus === 'ATTENTION') {
+            slaRange = { [Op.lt]: h24, [Op.gte]: h48 };
+        } else if (slaStatus === 'WARNING') {
+            slaRange = { [Op.lt]: h48, [Op.gte]: h72 };
+        } else if (slaStatus === 'OVERDUE') {
+            slaRange = { [Op.lt]: h72 };
+        }
+
+        if (slaRange) {
+            andClauses.push({ scanned_at: slaRange });
+        }
+    }
+
+    if (andClauses.length === 1) {
+        whereClause.scanned_at = andClauses[0].scanned_at;
+    } else if (andClauses.length > 1) {
+        whereClause[Op.and] = andClauses;
+    }
+
+    // 10. Sorting mapping
+    const allowedSort = ['scanned_at', 'birth_date', 'serial_number', 'model_number', 'pick_status', 'scanned_by'];
+    const safeSortField = allowedSort.includes(sortField) ? sortField : 'scanned_at';
+    const safeSortDir = sortDirection?.toUpperCase() === 'DESC' ? 'DESC' : 'ASC';
+    const orderClause = safeSortField === 'birth_date'
+        ? [[safeSortField, `${safeSortDir} NULLS LAST`]]
+        : [[safeSortField, safeSortDir]];
+
+    return {
+        whereClause,
+        huWhere,
+        huRequired,
+        compWhere,
+        compRequired,
+        orderClause,
+        now
+    };
 }
 
 /**
@@ -221,145 +466,23 @@ exports.getAgingStats = asyncHandler(async (req, res) => {
 exports.getSerialAgingList = asyncHandler(async (req, res) => {
     try {
         const {
-            search = '',
-            ageBucket = 'ALL',
-            slaStatus = 'ALL',
-            processStatus = 'ALL', // 'ALL', 'KANBAN_ONLY', 'KANBAN-IN', 'KANBAN-RTN', 'STANDARD_PUT'
-            pickStatus = 'ACTIVE', // 'ACTIVE' (AVAILABLE+HOLD), 'ALL', 'AVAILABLE', 'HOLD', 'PICKED'
-            modelNumber = '',
-            scannedBy = '',
-            startDate = null,
-            endDate = null,
             page = 1,
-            size = 100,
-            sortField = 'scanned_at',
-            sortDirection = 'ASC' // Default ASC for FIFO priority (oldest first)
+            size = 100
         } = req.body || {};
 
-        const pageNum = Math.max(1, parseInt(page, 10));
-        const pageSize = Math.max(1, parseInt(size, 10));
+        const pageNum = Math.max(1, parseInt(page, 10) || 1);
+        const pageSize = Math.max(1, parseInt(size, 10) || 100);
         const offset = (pageNum - 1) * pageSize;
-        const now = new Date();
 
-        const whereClause = {};
-
-        // Pick Status filter
-        if (pickStatus === 'ACTIVE') {
-            whereClause.pick_status = { [Op.in]: ['AVAILABLE', 'HOLD'] };
-        } else if (pickStatus && pickStatus !== 'ALL') {
-            whereClause.pick_status = pickStatus;
-        }
-
-        // Process Status filter
-        if (processStatus === 'KANBAN_ONLY') {
-            whereClause.process_status = { [Op.in]: ['KANBAN-IN', 'KANBAN_IN', 'KANBAN-RTN', 'KANBAN_RTN'] };
-        } else if (processStatus === 'KANBAN-IN') {
-            whereClause.process_status = { [Op.in]: ['KANBAN-IN', 'KANBAN_IN'] };
-        } else if (processStatus === 'KANBAN-RTN') {
-            whereClause.process_status = { [Op.in]: ['KANBAN-RTN', 'KANBAN_RTN'] };
-        } else if (processStatus === 'STANDARD_PUT') {
-            whereClause.process_status = { [Op.notIn]: ['KANBAN-IN', 'KANBAN_IN', 'KANBAN-RTN', 'KANBAN_RTN'] };
-        }
-
-        // Model Number filter (case-insensitive partial match)
-        if (modelNumber && modelNumber.trim() !== '') {
-            const trimmedModel = modelNumber.trim();
-            whereClause.model_number = { [Op.iLike ? Op.iLike : Op.like]: `%${trimmedModel}%` };
-        }
-
-        // Scanned By filter (operator partial match)
-        if (scannedBy && scannedBy.trim() !== '') {
-            const trimmedScannedBy = scannedBy.trim();
-            whereClause.scanned_by = { [Op.iLike ? Op.iLike : Op.like]: `%${trimmedScannedBy}%` };
-        }
-
-        // Search filter (serial or model)
-        if (search && search.trim() !== '') {
-            const trimmed = search.trim();
-            whereClause[Op.or] = [
-                { serial_number: { [Op.iLike ? Op.iLike : Op.like]: `%${trimmed}%` } },
-                { model_number: { [Op.iLike ? Op.iLike : Op.like]: `%${trimmed}%` } }
-            ];
-        }
-
-        // Date range on scanned_at (supports hours, mins, secs)
-        if (startDate || endDate) {
-            const dateFilter = {};
-            if (startDate) {
-                const parsedStart = parseFilterDate(startDate, false);
-                if (parsedStart) dateFilter[Op.gte] = parsedStart;
-            }
-            if (endDate) {
-                const parsedEnd = parseFilterDate(endDate, true);
-                if (parsedEnd) dateFilter[Op.lte] = parsedEnd;
-            }
-            if (Reflect.ownKeys(dateFilter).length > 0) {
-                whereClause.scanned_at = dateFilter;
-            }
-        }
-
-        // Age Bucket filter
-        if (ageBucket && ageBucket !== 'ALL') {
-            const h24 = new Date(now.getTime() - 24 * 60 * 60 * 1000);
-            const d1 = h24;
-            const d3 = new Date(now.getTime() - 3 * 24 * 60 * 60 * 1000);
-            const d7 = new Date(now.getTime() - 7 * 24 * 60 * 60 * 1000);
-            const d15 = new Date(now.getTime() - 15 * 24 * 60 * 60 * 1000);
-            const d30 = new Date(now.getTime() - 30 * 24 * 60 * 60 * 1000);
-            const d60 = new Date(now.getTime() - 60 * 24 * 60 * 60 * 1000);
-            const d120 = new Date(now.getTime() - 120 * 24 * 60 * 60 * 1000);
-
-            if (ageBucket === '<24h' || ageBucket === '0-1') {
-                whereClause.scanned_at = { ...(whereClause.scanned_at || {}), [Op.gte]: h24 };
-            } else if (ageBucket === '1-3') {
-                whereClause.scanned_at = { ...(whereClause.scanned_at || {}), [Op.lt]: d1, [Op.gte]: d3 };
-            } else if (ageBucket === '4-7') {
-                whereClause.scanned_at = { ...(whereClause.scanned_at || {}), [Op.lt]: d3, [Op.gte]: d7 };
-            } else if (ageBucket === '0-7') {
-                whereClause.scanned_at = { ...(whereClause.scanned_at || {}), [Op.gte]: d7 };
-            } else if (ageBucket === '8-15') {
-                whereClause.scanned_at = { ...(whereClause.scanned_at || {}), [Op.lt]: d7, [Op.gte]: d15 };
-            } else if (ageBucket === '16-30') {
-                whereClause.scanned_at = { ...(whereClause.scanned_at || {}), [Op.lt]: d15, [Op.gte]: d30 };
-            } else if (ageBucket === '31-60') {
-                whereClause.scanned_at = { ...(whereClause.scanned_at || {}), [Op.lt]: d30, [Op.gte]: d60 };
-            } else if (ageBucket === '61-120') {
-                whereClause.scanned_at = { ...(whereClause.scanned_at || {}), [Op.lt]: d60, [Op.gte]: d120 };
-            } else if (ageBucket === '120+') {
-                whereClause.scanned_at = { ...(whereClause.scanned_at || {}), [Op.lt]: d120 };
-            } else if (ageBucket === '60+') {
-                whereClause.scanned_at = { ...(whereClause.scanned_at || {}), [Op.lt]: d60 };
-            } else if (ageBucket === '30+' || ageBucket === 'CRITICAL_30_PLUS') {
-                whereClause.scanned_at = { ...(whereClause.scanned_at || {}), [Op.lt]: d30 };
-            }
-        }
-
-        // SLA Status filter (applies to Kanban items)
-        if (slaStatus && slaStatus !== 'ALL') {
-            const h24 = new Date(now.getTime() - 24 * 60 * 60 * 1000);
-            const h48 = new Date(now.getTime() - 48 * 60 * 60 * 1000);
-            const h72 = new Date(now.getTime() - 72 * 60 * 60 * 1000);
-
-            whereClause.process_status = { [Op.in]: ['KANBAN-IN', 'KANBAN_IN', 'KANBAN-RTN', 'KANBAN_RTN'] };
-
-            if (slaStatus === 'NORMAL') {
-                whereClause.scanned_at = { ...(whereClause.scanned_at || {}), [Op.gte]: h24 };
-            } else if (slaStatus === 'ATTENTION') {
-                whereClause.scanned_at = { ...(whereClause.scanned_at || {}), [Op.lt]: h24, [Op.gte]: h48 };
-            } else if (slaStatus === 'WARNING') {
-                whereClause.scanned_at = { ...(whereClause.scanned_at || {}), [Op.lt]: h48, [Op.gte]: h72 };
-            } else if (slaStatus === 'OVERDUE') {
-                whereClause.scanned_at = { ...(whereClause.scanned_at || {}), [Op.lt]: h72 };
-            }
-        }
-
-        // Sorting mapping
-        const allowedSort = ['scanned_at', 'birth_date', 'serial_number', 'model_number', 'pick_status', 'scanned_by'];
-        const safeSortField = allowedSort.includes(sortField) ? sortField : 'scanned_at';
-        const safeSortDir = sortDirection?.toUpperCase() === 'DESC' ? 'DESC' : 'ASC';
-        const orderClause = safeSortField === 'birth_date'
-            ? [[safeSortField, `${safeSortDir} NULLS LAST`]]
-            : [[safeSortField, safeSortDir]];
+        const {
+            whereClause,
+            huWhere,
+            huRequired,
+            compWhere,
+            compRequired,
+            orderClause,
+            now
+        } = buildAgingQueryOptions(req.body || {});
 
         const { count, rows } = await db.put.findAndCountAll({
             where: whereClause,
@@ -367,11 +490,13 @@ exports.getSerialAgingList = asyncHandler(async (req, res) => {
                 {
                     model: db.handling_unit,
                     attributes: ['id', 'hu_id', 'storage_status', 'bin_type_id'],
+                    ...(huWhere ? { where: huWhere, required: huRequired } : {}),
                     include: [{ model: db.bin_type, attributes: ['bin_name', 'name'] }]
                 },
                 {
                     model: db.compartment,
-                    attributes: ['id', 'compartment_number', 'status']
+                    attributes: ['id', 'compartment_number', 'status'],
+                    ...(compWhere ? { where: compWhere, required: compRequired } : {})
                 },
                 {
                     model: db.pick,
@@ -459,114 +584,39 @@ exports.getSerialAgingList = asyncHandler(async (req, res) => {
 exports.getKanbanAgingList = asyncHandler(async (req, res) => {
     try {
         const {
-            search = '',
-            slaStatus = 'ALL', // 'ALL', 'NORMAL', 'ATTENTION', 'WARNING', 'OVERDUE'
-            processStatus = 'ALL', // 'ALL', 'KANBAN-IN', 'KANBAN-RTN'
-            pickStatus = 'ACTIVE', // 'ACTIVE', 'ALL', 'AVAILABLE', 'HOLD', 'PICKED'
-            modelNumber = '',
-            scannedBy = '',
-            startDate = null,
-            endDate = null,
             page = 1,
-            size = 100,
-            sortField = 'scanned_at',
-            sortDirection = 'ASC' // Default oldest first
+            size = 100
         } = req.body || {};
 
-        const pageNum = Math.max(1, parseInt(page, 10));
-        const pageSize = Math.max(1, parseInt(size, 10));
+        const pageNum = Math.max(1, parseInt(page, 10) || 1);
+        const pageSize = Math.max(1, parseInt(size, 10) || 100);
         const offset = (pageNum - 1) * pageSize;
-        const now = new Date();
 
-        const whereClause = {};
-
-        // Base process filter: only Kanban records
-        if (processStatus === 'KANBAN-IN') {
-            whereClause.process_status = { [Op.in]: ['KANBAN-IN', 'KANBAN_IN'] };
-        } else if (processStatus === 'KANBAN-RTN') {
-            whereClause.process_status = { [Op.in]: ['KANBAN-RTN', 'KANBAN_RTN'] };
-        } else {
-            whereClause.process_status = { [Op.in]: ['KANBAN-IN', 'KANBAN_IN', 'KANBAN-RTN', 'KANBAN_RTN'] };
-        }
-
-        // Pick status filter
-        if (pickStatus === 'ACTIVE') {
-            whereClause.pick_status = { [Op.in]: ['AVAILABLE', 'HOLD'] };
-        } else if (pickStatus && pickStatus !== 'ALL') {
-            whereClause.pick_status = pickStatus;
-        }
-
-        // Model Number filter (case-insensitive partial match)
-        if (modelNumber && modelNumber.trim() !== '') {
-            const trimmedModel = modelNumber.trim();
-            whereClause.model_number = { [Op.iLike ? Op.iLike : Op.like]: `%${trimmedModel}%` };
-        }
-
-        // Scanned By filter (operator partial match)
-        if (scannedBy && scannedBy.trim() !== '') {
-            const trimmedScannedBy = scannedBy.trim();
-            whereClause.scanned_by = { [Op.iLike ? Op.iLike : Op.like]: `%${trimmedScannedBy}%` };
-        }
-
-        // Search filter
-        if (search && search.trim() !== '') {
-            const trimmed = search.trim();
-            whereClause[Op.or] = [
-                { serial_number: { [Op.iLike ? Op.iLike : Op.like]: `%${trimmed}%` } },
-                { model_number: { [Op.iLike ? Op.iLike : Op.like]: `%${trimmed}%` } }
-            ];
-        }
-
-        // Date range (supports hours, mins, secs)
-        if (startDate || endDate) {
-            const dateFilter = {};
-            if (startDate) {
-                const parsedStart = parseFilterDate(startDate, false);
-                if (parsedStart) dateFilter[Op.gte] = parsedStart;
-            }
-            if (endDate) {
-                const parsedEnd = parseFilterDate(endDate, true);
-                if (parsedEnd) dateFilter[Op.lte] = parsedEnd;
-            }
-            if (Reflect.ownKeys(dateFilter).length > 0) {
-                whereClause.scanned_at = dateFilter;
-            }
-        }
-
-        // SLA Status cutoff filter
-        if (slaStatus && slaStatus !== 'ALL') {
-            const h24 = new Date(now.getTime() - 24 * 60 * 60 * 1000);
-            const h48 = new Date(now.getTime() - 48 * 60 * 60 * 1000);
-            const h72 = new Date(now.getTime() - 72 * 60 * 60 * 1000);
-
-            if (slaStatus === 'NORMAL') {
-                whereClause.scanned_at = { ...(whereClause.scanned_at || {}), [Op.gte]: h24 };
-            } else if (slaStatus === 'ATTENTION') {
-                whereClause.scanned_at = { ...(whereClause.scanned_at || {}), [Op.lt]: h24, [Op.gte]: h48 };
-            } else if (slaStatus === 'WARNING') {
-                whereClause.scanned_at = { ...(whereClause.scanned_at || {}), [Op.lt]: h48, [Op.gte]: h72 };
-            } else if (slaStatus === 'OVERDUE') {
-                whereClause.scanned_at = { ...(whereClause.scanned_at || {}), [Op.lt]: h72 };
-            }
-        }
-
-        const allowedSort = ['scanned_at', 'birth_date', 'serial_number', 'model_number', 'pick_status', 'scanned_by'];
-        const safeSortField = allowedSort.includes(sortField) ? sortField : 'scanned_at';
-        const safeSortDir = sortDirection?.toUpperCase() === 'DESC' ? 'DESC' : 'ASC';
+        const {
+            whereClause,
+            huWhere,
+            huRequired,
+            compWhere,
+            compRequired,
+            orderClause,
+            now
+        } = buildAgingQueryOptions(req.body || {}, { forceKanban: true });
 
         const { count, rows } = await db.put.findAndCountAll({
             where: whereClause,
             include: [
                 {
                     model: db.handling_unit,
-                    attributes: ['id', 'hu_id', 'storage_status']
+                    attributes: ['id', 'hu_id', 'storage_status'],
+                    ...(huWhere ? { where: huWhere, required: huRequired } : {})
                 },
                 {
                     model: db.compartment,
-                    attributes: ['id', 'compartment_number', 'status']
+                    attributes: ['id', 'compartment_number', 'status'],
+                    ...(compWhere ? { where: compWhere, required: compRequired } : {})
                 }
             ],
-            order: [[safeSortField, safeSortDir]],
+            order: orderClause,
             limit: pageSize,
             offset: offset
         });
@@ -611,150 +661,17 @@ exports.getKanbanAgingList = asyncHandler(async (req, res) => {
     }
 });
 
-function buildAgingWhereAndOrder(body = {}) {
-    const {
-        reportType = 'serial',
-        search = '',
-        ageBucket = 'ALL',
-        slaStatus = 'ALL',
-        processStatus = 'ALL',
-        pickStatus = 'ACTIVE',
-        modelNumber = '',
-        scannedBy = '',
-        startDate = null,
-        endDate = null,
-        sortField = 'scanned_at',
-        sortDirection = 'ASC'
-    } = body;
-
-    const now = new Date();
-    const whereClause = {};
-
-    // Pick status filter
-    if (pickStatus === 'ACTIVE') {
-        whereClause.pick_status = { [Op.in]: ['AVAILABLE', 'HOLD'] };
-    } else if (pickStatus && pickStatus !== 'ALL') {
-        whereClause.pick_status = pickStatus;
-    }
-
-    // Model Number filter (case-insensitive partial match)
-    if (modelNumber && modelNumber.trim() !== '') {
-        const trimmedModel = modelNumber.trim();
-        whereClause.model_number = { [Op.iLike ? Op.iLike : Op.like]: `%${trimmedModel}%` };
-    }
-
-    // Scanned By filter (operator partial match)
-    if (scannedBy && scannedBy.trim() !== '') {
-        const trimmedScannedBy = scannedBy.trim();
-        whereClause.scanned_by = { [Op.iLike ? Op.iLike : Op.like]: `%${trimmedScannedBy}%` };
-    }
-
-    // Search filter
-    if (search && search.trim() !== '') {
-        const trimmed = search.trim();
-        whereClause[Op.or] = [
-            { serial_number: { [Op.iLike ? Op.iLike : Op.like]: `%${trimmed}%` } },
-            { model_number: { [Op.iLike ? Op.iLike : Op.like]: `%${trimmed}%` } }
-        ];
-    }
-
-    // Date range (supports hours, mins, secs)
-    if (startDate || endDate) {
-        const dateFilter = {};
-        if (startDate) {
-            const parsedStart = parseFilterDate(startDate, false);
-            if (parsedStart) dateFilter[Op.gte] = parsedStart;
-        }
-        if (endDate) {
-            const parsedEnd = parseFilterDate(endDate, true);
-            if (parsedEnd) dateFilter[Op.lte] = parsedEnd;
-        }
-        if (Reflect.ownKeys(dateFilter).length > 0) {
-            whereClause.scanned_at = dateFilter;
-        }
-    }
-
-    // Process Status filter
-    if (processStatus === 'KANBAN_ONLY') {
-        whereClause.process_status = { [Op.in]: ['KANBAN-IN', 'KANBAN_IN', 'KANBAN-RTN', 'KANBAN_RTN'] };
-    } else if (processStatus === 'KANBAN-IN') {
-        whereClause.process_status = { [Op.in]: ['KANBAN-IN', 'KANBAN_IN'] };
-    } else if (processStatus === 'KANBAN-RTN') {
-        whereClause.process_status = { [Op.in]: ['KANBAN-RTN', 'KANBAN_RTN'] };
-    } else if (processStatus === 'STANDARD_PUT') {
-        whereClause.process_status = { [Op.notIn]: ['KANBAN-IN', 'KANBAN_IN', 'KANBAN-RTN', 'KANBAN_RTN'] };
-    }
-
-    if (ageBucket && ageBucket !== 'ALL') {
-        const h24 = new Date(now.getTime() - 24 * 60 * 60 * 1000);
-        const d1 = h24;
-        const d3 = new Date(now.getTime() - 3 * 24 * 60 * 60 * 1000);
-        const d7 = new Date(now.getTime() - 7 * 24 * 60 * 60 * 1000);
-        const d15 = new Date(now.getTime() - 15 * 24 * 60 * 60 * 1000);
-        const d30 = new Date(now.getTime() - 30 * 24 * 60 * 60 * 1000);
-        const d60 = new Date(now.getTime() - 60 * 24 * 60 * 60 * 1000);
-        const d120 = new Date(now.getTime() - 120 * 24 * 60 * 60 * 1000);
-
-        if (ageBucket === '<24h' || ageBucket === '0-1') {
-            whereClause.scanned_at = { ...(whereClause.scanned_at || {}), [Op.gte]: h24 };
-        } else if (ageBucket === '1-3') {
-            whereClause.scanned_at = { ...(whereClause.scanned_at || {}), [Op.lt]: d1, [Op.gte]: d3 };
-        } else if (ageBucket === '4-7') {
-            whereClause.scanned_at = { ...(whereClause.scanned_at || {}), [Op.lt]: d3, [Op.gte]: d7 };
-        } else if (ageBucket === '0-7') {
-            whereClause.scanned_at = { ...(whereClause.scanned_at || {}), [Op.gte]: d7 };
-        } else if (ageBucket === '8-15') {
-            whereClause.scanned_at = { ...(whereClause.scanned_at || {}), [Op.lt]: d7, [Op.gte]: d15 };
-        } else if (ageBucket === '16-30') {
-            whereClause.scanned_at = { ...(whereClause.scanned_at || {}), [Op.lt]: d15, [Op.gte]: d30 };
-        } else if (ageBucket === '31-60') {
-            whereClause.scanned_at = { ...(whereClause.scanned_at || {}), [Op.lt]: d30, [Op.gte]: d60 };
-        } else if (ageBucket === '61-120') {
-            whereClause.scanned_at = { ...(whereClause.scanned_at || {}), [Op.lt]: d60, [Op.gte]: d120 };
-        } else if (ageBucket === '120+') {
-            whereClause.scanned_at = { ...(whereClause.scanned_at || {}), [Op.lt]: d120 };
-        } else if (ageBucket === '60+') {
-            whereClause.scanned_at = { ...(whereClause.scanned_at || {}), [Op.lt]: d60 };
-        } else if (ageBucket === '30+' || ageBucket === 'CRITICAL_30_PLUS') {
-            whereClause.scanned_at = { ...(whereClause.scanned_at || {}), [Op.lt]: d30 };
-        }
-    }
-
-    if (slaStatus && slaStatus !== 'ALL') {
-        const h24 = new Date(now.getTime() - 24 * 60 * 60 * 1000);
-        const h48 = new Date(now.getTime() - 48 * 60 * 60 * 1000);
-        const h72 = new Date(now.getTime() - 72 * 60 * 60 * 1000);
-
-        whereClause.process_status = { [Op.in]: ['KANBAN-IN', 'KANBAN_IN', 'KANBAN-RTN', 'KANBAN_RTN'] };
-
-        if (slaStatus === 'NORMAL') {
-            whereClause.scanned_at = { ...(whereClause.scanned_at || {}), [Op.gte]: h24 };
-        } else if (slaStatus === 'ATTENTION') {
-            whereClause.scanned_at = { ...(whereClause.scanned_at || {}), [Op.lt]: h24, [Op.gte]: h48 };
-        } else if (slaStatus === 'WARNING') {
-            whereClause.scanned_at = { ...(whereClause.scanned_at || {}), [Op.lt]: h48, [Op.gte]: h72 };
-        } else if (slaStatus === 'OVERDUE') {
-            whereClause.scanned_at = { ...(whereClause.scanned_at || {}), [Op.lt]: h72 };
-        }
-    }
-
-    const allowedSort = ['scanned_at', 'birth_date', 'serial_number', 'model_number', 'pick_status', 'scanned_by'];
-    const safeSortField = allowedSort.includes(sortField) ? sortField : 'scanned_at';
-    const safeSortDir = sortDirection?.toUpperCase() === 'DESC' ? 'DESC' : 'ASC';
-    const orderClause = safeSortField === 'birth_date'
-        ? [[safeSortField, `${safeSortDir} NULLS LAST`]]
-        : [[safeSortField, safeSortDir]];
-
-    return { whereClause, orderClause, now };
-}
-
-/**
- * POST /api/report/aging/export
- * Fetch all matching records (up to 15,000) for standard styled Excel export
- */
 exports.getAgingExportData = asyncHandler(async (req, res) => {
     try {
-        const { whereClause, orderClause, now } = buildAgingWhereAndOrder(req.body || {});
+        const {
+            whereClause,
+            huWhere,
+            huRequired,
+            compWhere,
+            compRequired,
+            orderClause,
+            now
+        } = buildAgingQueryOptions(req.body || {});
 
         const rows = await db.put.findAll({
             where: whereClause,
@@ -762,11 +679,13 @@ exports.getAgingExportData = asyncHandler(async (req, res) => {
                 {
                     model: db.handling_unit,
                     attributes: ['hu_id', 'storage_status', 'bin_type_id'],
+                    ...(huWhere ? { where: huWhere, required: huRequired } : {}),
                     include: [{ model: db.bin_type, attributes: ['bin_name', 'name'] }]
                 },
                 {
                     model: db.compartment,
-                    attributes: ['compartment_number', 'status']
+                    attributes: ['compartment_number', 'status'],
+                    ...(compWhere ? { where: compWhere, required: compRequired } : {})
                 },
                 {
                     model: db.files,
@@ -848,160 +767,476 @@ exports.getAgingExportData = asyncHandler(async (req, res) => {
     }
 });
 
+const EXPORT_FETCH_BATCH = 5000;
+const XLSX_MAX_ROWS_PER_SHEET = 1000000; // 10 lakh data rows + 1 header row = 1,000,001 (< Excel's 1,048,576 sheet limit)
+const EXPORT_SESSION_TTL_MS = 5 * 60 * 1000;
+const exportSessions = new Map();
+
+function cleanupExpiredExportSessions() {
+    const nowMs = Date.now();
+    for (const [id, entry] of exportSessions.entries()) {
+        if (entry.expiresAt <= nowMs) {
+            exportSessions.delete(id);
+        }
+    }
+    while (exportSessions.size > 200) {
+        const oldestKey = exportSessions.keys().next().value;
+        if (!oldestKey) break;
+        exportSessions.delete(oldestKey);
+    }
+}
+
+const EXPORT_COLUMNS = [
+    { header: '#', key: 'row_num', width: 8 },
+    { header: 'SERIAL NUMBER', key: 'serial_number', width: 22 },
+    { header: 'MODEL NUMBER', key: 'model_number', width: 22 },
+    { header: 'HU ID', key: 'hu_id', width: 13 },
+    { header: 'COMPT', key: 'compt', width: 8 },
+    { header: 'PROCESS', key: 'process', width: 14 },
+    { header: 'PV', key: 'pv', width: 8 },
+    { header: 'BIRTH → IN (DAYS)', key: 'birth_to_in_days', width: 16 },
+    { header: 'IN → OUT (DAYS)', key: 'in_out_days', width: 15 },
+    { header: 'IN → OUT DURATION', key: 'in_out_duration', width: 18 },
+    { header: 'DWELL STATUS', key: 'dwell_status', width: 13 },
+    { header: 'SMT AGE (DAYS)', key: 'smt_age_days', width: 14 },
+    { header: 'SMT BIRTH', key: 'smt_birth', width: 13 },
+    { header: 'INBOUND TIME', key: 'inbound_time', width: 20 },
+    { header: 'OUTBOUND PICK', key: 'outbound_pick', width: 20 },
+    { header: 'STATUS', key: 'status', width: 12 },
+    { header: 'SCANNED BY', key: 'scanned_by', width: 15 }
+];
+
+function pad2(n) {
+    return String(n).padStart(2, '0');
+}
+
+function formatExportDate(d) {
+    if (!d || d === 'N/A') return 'N/A';
+    const dt = d instanceof Date ? d : new Date(d);
+    if (isNaN(dt.getTime())) return 'N/A';
+    return `${pad2(dt.getDate())}-${pad2(dt.getMonth() + 1)}-${dt.getFullYear()}`;
+}
+
+function formatExportDateTime(d) {
+    if (!d || d === 'N/A') return 'N/A';
+    const dt = d instanceof Date ? d : new Date(d);
+    if (isNaN(dt.getTime())) return 'N/A';
+    return `${pad2(dt.getDate())}-${pad2(dt.getMonth() + 1)}-${dt.getFullYear()} ${pad2(dt.getHours())}:${pad2(dt.getMinutes())}:${pad2(dt.getSeconds())}`;
+}
+
+function buildExportFilename(format, now = new Date()) {
+    const stamp = `${now.getFullYear()}${pad2(now.getMonth() + 1)}${pad2(now.getDate())}_${pad2(now.getHours())}${pad2(now.getMinutes())}`;
+    return format === 'xlsx'
+        ? `JBL_Kardex_Inventory_Full_${stamp}.xlsx`
+        : `Kardex_Full_Inventory_Report_${stamp}.csv`;
+}
+
+function formatExportRowValues(r, rowIndex, now) {
+    const scannedAt = r.scanned_at || null;
+    const birthDate = r.birth_date || null;
+    const pickStatus = r.pick_status || 'AVAILABLE';
+    const isPicked = pickStatus === 'PICKED' || Boolean(r.pick_id);
+    const pickTimestamp = isPicked ? (r['pick.scanned_at'] ?? r.pick?.scanned_at ?? null) : null;
+    const parsedPickDate = pickTimestamp ? new Date(pickTimestamp) : null;
+    const validPickDate = parsedPickDate && !isNaN(parsedPickDate.getTime()) ? parsedPickDate : null;
+    const outDate = isPicked ? (validPickDate || now) : now;
+    const inOutAge = scannedAt ? calculateAge(scannedAt, outDate) : { days: 0, hours: 0, minutes: 0 };
+    const birthAge = birthDate ? calculateAge(birthDate, now) : null;
+    const birthToInAge = (birthDate && scannedAt) ? calculateAge(birthDate, new Date(scannedAt)) : null;
+
+    let outboundPick = 'IN KARDEX';
+    if (isPicked) {
+        outboundPick = pickTimestamp ? formatExportDateTime(pickTimestamp) : 'PICKED';
+    }
+
+    const compNum = r['compartment.compartment_number'] ?? r.compartment?.compartment_number;
+
+    return [
+        rowIndex,
+        r.serial_number || 'N/A',
+        r.model_number || 'N/A',
+        r['handling_unit.hu_id'] ?? r.handling_unit?.hu_id ?? 'N/A',
+        compNum !== null && compNum !== undefined ? compNum : 'N/A',
+        r.process_status || 'N/A',
+        r.pv_status || 'PASS',
+        birthToInAge ? birthToInAge.days : 'N/A',
+        inOutAge.days,
+        `${inOutAge.days}d ${inOutAge.hours}h ${inOutAge.minutes}m`,
+        isPicked ? 'PICKED' : 'IN KARDEX',
+        birthAge ? birthAge.days : 'N/A',
+        formatExportDate(birthDate),
+        formatExportDateTime(scannedAt),
+        outboundPick,
+        pickStatus,
+        r.scanned_by || 'SYSTEM'
+    ];
+}
+
 /**
- * POST /api/report/aging/stream
- * Stream massive datasets (1 Lakh to 5 Lakhs+ records) directly into Excel-ready CSV
- * Zero memory impact on server, zero browser freezing, 100% complete data
+ * Streams matching rows in constant O(1) batches using a PostgreSQL server-side cursor
+ * (no OFFSET rescanning, no Sequelize model instantiation overhead).
  */
-exports.streamAgingExport = asyncHandler(async (req, res) => {
-    try {
-        const { whereClause, orderClause, now } = buildAgingWhereAndOrder(req.body || {});
+async function streamAgingRows(queryOptions, isClientConnected, onBatch) {
+    const {
+        whereClause,
+        huWhere,
+        huRequired,
+        compWhere,
+        compRequired,
+        orderClause
+    } = queryOptions;
 
-        const pad = (n) => String(n).padStart(2, '0');
-        const filename = `Kardex_Full_Inventory_Report_${now.getFullYear()}${pad(now.getMonth() + 1)}${pad(now.getDate())}_${pad(now.getHours())}${pad(now.getMinutes())}.csv`;
+    const queryOpts = {
+        attributes: [
+            'id',
+            'serial_number',
+            'model_number',
+            'process_status',
+            'pick_status',
+            'pv_status',
+            'scanned_at',
+            'birth_date',
+            'scanned_by',
+            'pick_id'
+        ],
+        where: whereClause,
+        include: [
+            {
+                model: db.handling_unit,
+                attributes: ['hu_id', 'storage_status'],
+                ...(huWhere ? { where: huWhere, required: huRequired } : {})
+            },
+            {
+                model: db.compartment,
+                attributes: ['compartment_number'],
+                ...(compWhere ? { where: compWhere, required: compRequired } : {})
+            },
+            {
+                model: db.pick,
+                attributes: ['id', 'scanned_at'],
+                required: false
+            }
+        ],
+        order: orderClause
+    };
 
-        res.setHeader('Content-Type', 'text/csv; charset=utf-8');
+    const dialect = db.sequelize.getDialect();
+
+    if (dialect === 'postgres') {
+        db.put._validateIncludedElements(queryOpts);
+        const selectSql = db.sequelize.dialect.queryGenerator
+            .selectQuery('put', queryOpts, db.put)
+            .replace(/;\s*$/, '');
+
+        await db.sequelize.transaction(async (transaction) => {
+            await db.sequelize.query('SET LOCAL TRANSACTION READ ONLY', { transaction });
+            await db.sequelize.query(`DECLARE aging_export_cursor NO SCROLL CURSOR FOR ${selectSql}`, { transaction });
+
+            try {
+                while (isClientConnected()) {
+                    const [rows] = await db.sequelize.query(
+                        `FETCH ${EXPORT_FETCH_BATCH} FROM aging_export_cursor`,
+                        { transaction }
+                    );
+                    if (!rows || rows.length === 0) break;
+                    await onBatch(rows);
+                    if (rows.length < EXPORT_FETCH_BATCH) break;
+                }
+            } finally {
+                await db.sequelize.query('CLOSE aging_export_cursor', { transaction }).catch(() => {});
+            }
+        });
+        return;
+    }
+
+    // Portable fallback for non-PostgreSQL dialects
+    let offset = 0;
+    while (isClientConnected()) {
+        const rows = await db.put.findAll({
+            ...queryOpts,
+            raw: true,
+            limit: EXPORT_FETCH_BATCH,
+            offset
+        });
+        if (!rows || rows.length === 0) break;
+        await onBatch(rows);
+        offset += rows.length;
+        if (rows.length < EXPORT_FETCH_BATCH) break;
+    }
+}
+
+async function executeAgingStreamResponse(req, res, filters = {}, format = 'csv') {
+    const queryOptions = buildAgingQueryOptions(filters);
+    const { now } = queryOptions;
+    const normalizedFormat = format === 'xlsx' ? 'xlsx' : 'csv';
+    const filename = buildExportFilename(normalizedFormat, now);
+
+    // Disable timeouts for large (10L+) streaming downloads
+    if (typeof req.setTimeout === 'function') req.setTimeout(0);
+    if (typeof res.setTimeout === 'function') res.setTimeout(0);
+    if (res.socket && typeof res.socket.setTimeout === 'function') {
+        res.socket.setTimeout(0);
+    }
+
+    let isClientConnected = true;
+    res.on('close', () => {
+        if (!res.writableFinished) {
+            isClientConnected = false;
+        }
+    });
+    res.on('error', () => {
+        isClientConnected = false;
+    });
+
+    if (normalizedFormat === 'xlsx') {
+        res.setHeader('Content-Type', 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet');
         res.setHeader('Content-Disposition', `attachment; filename="${filename}"`);
         res.setHeader('File-Name', encodeURIComponent(filename));
         res.setHeader('X-Accel-Buffering', 'no');
+        res.setHeader('X-No-Compression', '1');
+        res.setHeader('Cache-Control', 'no-store');
+        res.flushHeaders();
 
-        // Write UTF-8 Byte Order Mark so Microsoft Excel automatically decodes characters correctly
-        res.write('\uFEFF');
-
-        // Header Row matching exact Excel columns
-        const headers = [
-            '#',
-            'SERIAL NUMBER',
-            'MODEL NUMBER',
-            'HU ID',
-            'COMPT',
-            'PROCESS',
-            'PV',
-            'BIRTH → IN (DAYS)',
-            'IN → OUT (DAYS)',
-            'IN → OUT DURATION',
-            'DWELL STATUS',
-            'SMT AGE (DAYS)',
-            'SMT BIRTH',
-            'INBOUND TIME',
-            'OUTBOUND PICK',
-            'STATUS',
-            'SCANNED BY'
-        ];
-        res.write(headers.map((h) => `"${h}"`).join(',') + '\r\n');
-
-        const csvEscape = (val) => {
-            if (val === null || val === undefined) return '""';
-            const s = String(val).replace(/"/g, '""');
-            return `"${s}"`;
-        };
-
-        const formatDate = (d) => {
-            if (!d || d === 'N/A') return 'N/A';
-            const dt = new Date(d);
-            if (isNaN(dt.getTime())) return 'N/A';
-            return `${pad(dt.getDate())}/${pad(dt.getMonth() + 1)}/${dt.getFullYear()}`;
-        };
-
-        const formatDateTime = (d) => {
-            if (!d || d === 'N/A') return 'N/A';
-            const dt = new Date(d);
-            if (isNaN(dt.getTime())) return 'N/A';
-            return `${pad(dt.getDate())}/${pad(dt.getMonth() + 1)}/${dt.getFullYear()} ${pad(dt.getHours())}:${pad(dt.getMinutes())}`;
-        };
-
-        const BATCH_SIZE = 2500;
-        let offset = 0;
-        let rowIndex = 1;
-        let isClientConnected = true;
-
-        req.on('close', () => {
-            isClientConnected = false;
+        const workbook = new ExcelJS.stream.xlsx.WorkbookWriter({
+            stream: res,
+            useSharedStrings: false,
+            useStyles: false
         });
 
-        while (isClientConnected) {
-            const rows = await db.put.findAll({
-                where: whereClause,
-                include: [
-                    {
-                        model: db.handling_unit,
-                        attributes: ['hu_id', 'storage_status']
-                    },
-                    {
-                        model: db.compartment,
-                        attributes: ['compartment_number']
-                    },
-                    {
-                        model: db.pick,
-                        attributes: ['id', 'scanned_at']
-                    }
-                ],
-                order: orderClause,
-                limit: BATCH_SIZE,
-                offset: offset
+        const createSheet = (sheetNum) => {
+            const ws = workbook.addWorksheet(`Inventory_${sheetNum}`, {
+                views: [{ state: 'frozen', ySplit: 1 }]
             });
+            ws.columns = EXPORT_COLUMNS;
+            return ws;
+        };
 
-            if (!rows || rows.length === 0) break;
+        let sheetIndex = 1;
+        let sheetRowCount = 0;
+        let rowIndex = 1;
+        let activeSheet = createSheet(sheetIndex);
 
-            let buffer = '';
+        await streamAgingRows(queryOptions, () => isClientConnected, async (rows) => {
             for (const r of rows) {
-                const inDate = r.scanned_at || r.createdAt;
-                const isPicked = r.pick_status === 'PICKED' || Boolean(r.pick_id);
-                const pickTimestamp = isPicked ? (r.pick?.scanned_at || r.updatedAt || null) : null;
-                const outDate = isPicked ? (pickTimestamp || now) : now;
-                const inOutAge = calculateAge(inDate, outDate);
-                const birthAge = r.birth_date ? calculateAge(r.birth_date, now) : null;
-                const birthToInAge = (r.birth_date && r.scanned_at) ? calculateAge(r.birth_date, new Date(r.scanned_at)) : null;
-
-                const birthToInDays = birthToInAge ? birthToInAge.days : 'N/A';
-                const inOutDays = inOutAge.days;
-                const inOutFormatted = `${inOutAge.days}d ${inOutAge.hours}h ${inOutAge.minutes}m`;
-                const dwellStatus = isPicked ? 'PICKED' : 'IN KARDEX';
-                const birthAgeDays = birthAge ? birthAge.days : 'N/A';
-                const smtBirth = formatDate(r.birth_date);
-                const inboundTime = formatDateTime(inDate);
-
-                let outboundPick = 'IN KARDEX';
-                if (isPicked) {
-                    outboundPick = pickTimestamp ? formatDateTime(pickTimestamp) : 'PICKED';
+                if (!isClientConnected) return;
+                if (sheetRowCount >= XLSX_MAX_ROWS_PER_SHEET) {
+                    await activeSheet.commit();
+                    sheetIndex += 1;
+                    sheetRowCount = 0;
+                    activeSheet = createSheet(sheetIndex);
                 }
-
-                const line = [
-                    rowIndex++,
-                    csvEscape(r.serial_number || 'N/A'),
-                    csvEscape(r.model_number || 'N/A'),
-                    csvEscape(r.handling_unit?.hu_id || 'N/A'),
-                    csvEscape(r.compartment?.compartment_number ?? 'N/A'),
-                    csvEscape(r.process_status || 'N/A'),
-                    csvEscape(r.pv_status || 'PASS'),
-                    csvEscape(birthToInDays),
-                    csvEscape(inOutDays),
-                    csvEscape(inOutFormatted),
-                    csvEscape(dwellStatus),
-                    csvEscape(birthAgeDays),
-                    csvEscape(smtBirth),
-                    csvEscape(inboundTime),
-                    csvEscape(outboundPick),
-                    csvEscape(r.pick_status || 'AVAILABLE'),
-                    csvEscape(r.scanned_by || 'SYSTEM')
-                ].join(',');
-
-                buffer += line + '\r\n';
+                activeSheet.addRow(formatExportRowValues(r, rowIndex++, now)).commit();
+                sheetRowCount += 1;
             }
+            if (isClientConnected && res.writableNeedDrain) {
+                await Promise.race([once(res, 'drain'), once(res, 'close')]);
+            }
+        });
 
-            res.write(buffer);
-            offset += rows.length;
-            if (rows.length < BATCH_SIZE) break;
+        if (isClientConnected) {
+            await activeSheet.commit();
+            await workbook.commit();
+        } else if (!res.writableEnded) {
+            res.end();
+        }
+        return;
+    }
+
+    // Ultra-fast UTF-8 BOM CSV stream
+    res.setHeader('Content-Type', 'text/csv; charset=utf-8');
+    res.setHeader('Content-Disposition', `attachment; filename="${filename}"`);
+    res.setHeader('File-Name', encodeURIComponent(filename));
+    res.setHeader('X-Accel-Buffering', 'no');
+    res.setHeader('Cache-Control', 'no-store');
+    res.flushHeaders();
+
+    res.write('\uFEFF');
+    res.write(EXPORT_COLUMNS.map((c) => `"${c.header}"`).join(',') + '\r\n');
+
+    const csvEscape = (val) => {
+        if (val === null || val === undefined) return '""';
+        const s = String(val);
+        if (s.includes('"') || s.includes(',') || s.includes('\n') || s.includes('\r')) {
+            return `"${s.replace(/"/g, '""')}"`;
+        }
+        return `"${s}"`;
+    };
+
+    let rowIndex = 1;
+    await streamAgingRows(queryOptions, () => isClientConnected, async (rows) => {
+        let buffer = '';
+        for (const r of rows) {
+            if (!isClientConnected) return;
+            const vals = formatExportRowValues(r, rowIndex++, now);
+            buffer += vals.map(csvEscape).join(',') + '\r\n';
+        }
+        if (buffer && isClientConnected) {
+            const ok = res.write(buffer);
+            if (typeof res.flush === 'function') res.flush();
+            if (!ok && isClientConnected) {
+                await Promise.race([once(res, 'drain'), once(res, 'close')]);
+            }
+        }
+    });
+
+    if (!res.writableEnded) {
+        res.end();
+    }
+}
+
+/**
+ * POST /api/report/aging/export-session
+ * Creates a short-lived export session so the browser can stream huge files directly to disk via GET.
+ */
+exports.createAgingExportSession = asyncHandler(async (req, res) => {
+    try {
+        cleanupExpiredExportSessions();
+        const body = req.body || {};
+        const format = body.format === 'csv' ? 'csv' : 'xlsx';
+        const downloadId = crypto.randomBytes(24).toString('hex');
+        const userId = req.user?.id || 'ANON';
+
+        exportSessions.set(downloadId, {
+            filters: body,
+            format,
+            userId,
+            expiresAt: Date.now() + EXPORT_SESSION_TTL_MS
+        });
+
+        return res.status(200).json({
+            downloadId,
+            format,
+            fileName: buildExportFilename(format)
+        });
+    } catch (err) {
+        console.error('createAgingExportSession error:', err);
+        return res.status(500).json({ error: err.message || 'Failed to initiate export download.' });
+    }
+});
+
+/**
+ * GET /api/report/aging/download/:downloadId
+ * Streams multi-sheet XLSX or CSV directly to the browser's disk download manager.
+ */
+exports.downloadAgingExportSession = asyncHandler(async (req, res) => {
+    try {
+        cleanupExpiredExportSessions();
+        const { downloadId } = req.params;
+        const session = exportSessions.get(downloadId);
+        const userId = req.user?.id || 'ANON';
+
+        if (!session || session.expiresAt <= Date.now()) {
+            exportSessions.delete(downloadId);
+            return res.status(404).json({ error: 'Export session expired or not found. Please try exporting again.' });
         }
 
-        res.end();
+        if (session.userId !== userId) {
+            return res.status(403).json({ error: 'You are not authorized to download this export.' });
+        }
+
+        // Single-use token: consume immediately before streaming begins
+        exportSessions.delete(downloadId);
+        await executeAgingStreamResponse(req, res, session.filters, session.format);
+    } catch (err) {
+        console.error('downloadAgingExportSession error:', err);
+        if (!res.headersSent) {
+            return res.status(500).json({ error: err.message || 'Export download failed.' });
+        }
+        if (!res.writableEnded) {
+            res.end();
+        }
+    }
+});
+
+/**
+ * POST /api/report/aging/stream
+ * Direct stream endpoint supporting 10 Lakhs+ records in CSV or multi-sheet XLSX
+ */
+exports.streamAgingExport = asyncHandler(async (req, res) => {
+    try {
+        const format = req.body?.format === 'xlsx' ? 'xlsx' : 'csv';
+        await executeAgingStreamResponse(req, res, req.body || {}, format);
     } catch (err) {
         console.error('streamAgingExport error:', err);
         if (!res.headersSent) {
             res.status(500).json({ error: err.message || 'Stream export failed.' });
-        } else {
+        } else if (!res.writableEnded) {
             res.end();
         }
+    }
+});
+
+/**
+ * GET /api/report/aging/bins
+ * Returns all registered Handling Units (Bins) with active/total item counts and unassigned count
+ */
+exports.getAgingBins = asyncHandler(async (req, res) => {
+    try {
+        const [hus, putCounts, unassignedActiveCount, unassignedTotalCount] = await Promise.all([
+            db.handling_unit.findAll({
+                attributes: ['id', 'hu_id', 'hu_status', 'storage_status'],
+                include: [{ model: db.bin_type, attributes: ['bin_name', 'name', 'compartment_count'] }],
+                order: [['hu_id', 'ASC']]
+            }),
+            db.put.findAll({
+                attributes: [
+                    'handling_unit_id',
+                    [db.sequelize.fn('COUNT', db.sequelize.col('id')), 'total_count'],
+                    [
+                        db.sequelize.literal("COUNT(CASE WHEN pick_status IN ('AVAILABLE', 'HOLD') THEN 1 ELSE NULL END)"),
+                        'active_count'
+                    ]
+                ],
+                where: {
+                    handling_unit_id: { [Op.ne]: null }
+                },
+                group: ['handling_unit_id'],
+                raw: true
+            }),
+            db.put.count({
+                where: {
+                    handling_unit_id: { [Op.is]: null },
+                    pick_status: { [Op.in]: ['AVAILABLE', 'HOLD'] }
+                }
+            }),
+            db.put.count({
+                where: {
+                    handling_unit_id: { [Op.is]: null }
+                }
+            })
+        ]);
+
+        const countMap = new Map();
+        putCounts.forEach((row) => {
+            countMap.set(Number(row.handling_unit_id), {
+                active_count: parseInt(row.active_count || 0, 10),
+                total_count: parseInt(row.total_count || 0, 10)
+            });
+        });
+
+        const bins = hus.map((hu) => {
+            const stats = countMap.get(Number(hu.id)) || { active_count: 0, total_count: 0 };
+            return {
+                id: hu.id,
+                hu_id: hu.hu_id,
+                hu_status: hu.hu_status,
+                storage_status: hu.storage_status,
+                bin_name: hu.bin_type?.bin_name || null,
+                bin_type_name: hu.bin_type?.name || null,
+                compartment_count: hu.bin_type?.compartment_count || 30,
+                active_count: stats.active_count,
+                total_count: stats.total_count
+            };
+        });
+
+        return res.status(200).json({
+            bins,
+            unassignedActiveCount: unassignedActiveCount || 0,
+            unassignedTotalCount: unassignedTotalCount || 0
+        });
+    } catch (err) {
+        console.error('getAgingBins error:', err);
+        return res.status(200).json({ bins: [], unassignedActiveCount: 0, unassignedTotalCount: 0 });
     }
 });
 

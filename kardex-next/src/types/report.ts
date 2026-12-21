@@ -127,6 +127,24 @@ export interface KanbanAgingResponse {
   size: number;
 }
 
+export interface BinFilterOption {
+  id: number;
+  hu_id: string;
+  hu_status: 'EMPTY' | 'PARTIALLY_FILLED' | 'FULL';
+  storage_status: 'DRAFT' | 'IN_KARDEX' | 'OUTSIDE_KARDEX';
+  bin_name: string | null;
+  bin_type_name: string | null;
+  compartment_count: number;
+  active_count: number;
+  total_count: number;
+}
+
+export interface AgingBinsResponse {
+  bins: BinFilterOption[];
+  unassignedActiveCount: number;
+  unassignedTotalCount: number;
+}
+
 export interface ExportRecord {
   serial_number: string;
   model_number: string;

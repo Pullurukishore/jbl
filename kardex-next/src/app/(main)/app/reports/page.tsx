@@ -1,8 +1,9 @@
 'use client';
 
-import React, { useState, useEffect, useCallback, useMemo } from 'react';
+import React, { useState, useEffect, useCallback, useMemo, useRef } from 'react';
 import Link from 'next/link';
-import { apiGet, apiPost, apiDownloadFile, downloadBlob } from '@/lib/api';
+import { apiGet, apiPost, getApiBase } from '@/lib/api';
+import { getToken } from '@/lib/auth';
 import { copyToClipboard as copyUtil } from '@/lib/clipboard';
 import { formatIndianDate, formatIndianDateTime } from '@/lib/date';
 import {
@@ -11,7 +12,10 @@ import {
   SerialAgingResponse,
   AgeBucket,
   KanbanSlaStatus,
+  BinFilterOption,
+  AgingBinsResponse,
 } from '@/types/report';
+import { BinFilterCombobox, BinMatchMode } from '@/components/reports/BinFilterCombobox';
 import { Pagination } from '@/components/shared/Pagination';
 import { Loader } from '@/components/shared/Loader';
 import { EmptyState } from '@/components/shared/EmptyState';
@@ -43,6 +47,9 @@ import {
   ArrowDownRight,
   ArrowUpRight,
   User,
+  ChevronDown,
+  FileSpreadsheet,
+  FileText,
 } from 'lucide-react';
 import XLSX from 'xlsx-js-style';
 
@@ -164,6 +171,49 @@ function renderProcessBadge(status?: string | null) {
   );
 }
 
+function formatDateInputValue(date: Date): string {
+  const pad = (n: number) => String(n).padStart(2, '0');
+  return `${date.getFullYear()}-${pad(date.getMonth() + 1)}-${pad(date.getDate())}`;
+}
+
+function formatTimeInputValue(date: Date): string {
+  const pad = (n: number) => String(n).padStart(2, '0');
+  return `${pad(date.getHours())}:${pad(date.getMinutes())}:${pad(date.getSeconds())}`;
+}
+
+function parseLocalDateInput(dateStr: string, timeStr: string, isEnd: boolean): Date | null {
+  if (!dateStr) return null;
+  const dateMatch = dateStr.trim().match(/^(\d{4})-(\d{2})-(\d{2})$/);
+  if (!dateMatch) return null;
+
+  const y = parseInt(dateMatch[1], 10);
+  const m = parseInt(dateMatch[2], 10);
+  const d = parseInt(dateMatch[3], 10);
+  if (y < 1900 || y > 2100 || m < 1 || m > 12 || d < 1 || d > 31) return null;
+
+  let hh = isEnd ? 23 : 0;
+  let mm = isEnd ? 59 : 0;
+  let ss = isEnd ? 59 : 0;
+  const ms = isEnd ? 999 : 0;
+
+  if (timeStr && timeStr.trim() !== '') {
+    const timeMatch = timeStr.trim().match(/^(\d{2}):(\d{2})(?::(\d{2}))?$/);
+    if (!timeMatch) return null;
+    hh = parseInt(timeMatch[1], 10);
+    mm = parseInt(timeMatch[2], 10);
+    ss = timeMatch[3] !== undefined ? parseInt(timeMatch[3], 10) : (isEnd ? 59 : 0);
+    if (hh > 23 || mm > 59 || ss > 59) return null;
+  }
+
+  const parsed = new Date(y, m - 1, d, hh, mm, ss, ms);
+  if (parsed.getFullYear() !== y || parsed.getMonth() !== m - 1 || parsed.getDate() !== d) {
+    return null;
+  }
+  return parsed;
+}
+
+type DatePreset = 'all' | 'today' | 'yesterday' | '7d' | '30d' | 'custom';
+
 export default function ReportsPage() {
   // Stats
   const [stats, setStats] = useState<AgingStats | null>(null);
@@ -177,22 +227,31 @@ export default function ReportsPage() {
   const [pageSize, setPageSize] = useState(100);
   const [totalPages, setTotalPages] = useState(1);
   const [totalItems, setTotalItems] = useState(0);
+  const reqSeqRef = useRef(0);
 
   // Filters
   const [searchQuery, setSearchQuery] = useState('');
   const [debouncedSearch, setDebouncedSearch] = useState('');
   const [modelNumber, setModelNumber] = useState('');
   const [debouncedModel, setDebouncedModel] = useState('');
+  const [binId, setBinId] = useState('');
+  const [debouncedBinId, setDebouncedBinId] = useState('');
+  const [binMatchMode, setBinMatchMode] = useState<BinMatchMode>('partial');
+  const [binsList, setBinsList] = useState<BinFilterOption[]>([]);
+  const [binsLoading, setBinsLoading] = useState(false);
+  const [unassignedTotalCount, setUnassignedTotalCount] = useState(0);
+  const [unassignedActiveCount, setUnassignedActiveCount] = useState(0);
   const [scannedBy, setScannedBy] = useState('');
   const [debouncedScannedBy, setDebouncedScannedBy] = useState('');
   const [operatorsList, setOperatorsList] = useState<string[]>(['Admin']);
-  const [pickStatus, setPickStatus] = useState<string>('ACTIVE'); // 'ACTIVE', 'AVAILABLE', 'HOLD', 'PICKED', 'ALL'
+  const [pickStatus, setPickStatus] = useState<string>('ALL'); // Default: 'ALL' (All Statuses)
   const [processStatus, setProcessStatus] = useState<string>('ALL'); // 'ALL', 'KANBAN_ONLY', 'KANBAN-IN', 'KANBAN-RTN', 'STANDARD_PUT'
   const [ageBucket, setAgeBucket] = useState<AgeBucket>('ALL');
   const [startDate, setStartDate] = useState('');
   const [startTime, setStartTime] = useState('');
   const [endDate, setEndDate] = useState('');
   const [endTime, setEndTime] = useState('');
+  const [datePreset, setDatePreset] = useState<DatePreset>('all');
 
   // Sorting
   const [sortField, setSortField] = useState<string>('scanned_at');
@@ -202,9 +261,36 @@ export default function ReportsPage() {
   const [copiedSerial, setCopiedSerial] = useState<string | null>(null);
   const [copiedModel, setCopiedModel] = useState<string | null>(null);
   const [exporting, setExporting] = useState(false);
+  const [exportFormat, setExportFormat] = useState<'xlsx' | 'csv'>('xlsx');
+  const [exportMenuOpen, setExportMenuOpen] = useState(false);
+  const exportMenuRef = useRef<HTMLDivElement>(null);
+
+  useEffect(() => {
+    const handleOutsideClick = (e: MouseEvent) => {
+      if (exportMenuRef.current && !exportMenuRef.current.contains(e.target as Node)) {
+        setExportMenuOpen(false);
+      }
+    };
+    const handleKeyDown = (e: KeyboardEvent) => {
+      if (e.key === 'Escape') setExportMenuOpen(false);
+    };
+    document.addEventListener('mousedown', handleOutsideClick);
+    document.addEventListener('keydown', handleKeyDown);
+    return () => {
+      document.removeEventListener('mousedown', handleOutsideClick);
+      document.removeEventListener('keydown', handleKeyDown);
+    };
+  }, []);
 
   // Debounce search, model, and operator queries
   useEffect(() => {
+    if (
+      searchQuery === debouncedSearch &&
+      modelNumber === debouncedModel &&
+      scannedBy === debouncedScannedBy
+    ) {
+      return;
+    }
     const timer = setTimeout(() => {
       setDebouncedSearch(searchQuery);
       setDebouncedModel(modelNumber);
@@ -212,7 +298,29 @@ export default function ReportsPage() {
       setPage(1);
     }, 300);
     return () => clearTimeout(timer);
-  }, [searchQuery, modelNumber, scannedBy]);
+  }, [searchQuery, modelNumber, scannedBy, debouncedSearch, debouncedModel, debouncedScannedBy]);
+
+  // Debounce partial bin typing (exact selections update immediately)
+  useEffect(() => {
+    if (binId === debouncedBinId) return;
+    const timer = setTimeout(() => {
+      setDebouncedBinId(binId);
+      setPage(1);
+    }, 300);
+    return () => clearTimeout(timer);
+  }, [binId, debouncedBinId]);
+
+  const handleBinFilterChange = useCallback(
+    (nextBin: string, nextMode: BinMatchMode, immediate = false) => {
+      setBinId(nextBin);
+      setBinMatchMode(nextMode);
+      if (immediate) {
+        setDebouncedBinId(nextBin);
+        setPage(1);
+      }
+    },
+    []
+  );
 
   // Fetch KPI Stats
   const fetchStats = useCallback(async () => {
@@ -243,29 +351,64 @@ export default function ReportsPage() {
     }
   }, []);
 
-  // Computed ISO timestamps for API query (Date + Time)
-  const startDateTime = useMemo(() => {
-    if (!startDate) return '';
-    return `${startDate}T${startTime || '00:00:00'}`;
-  }, [startDate, startTime]);
+  // Fetch All Registered Bins & Item Counts
+  const fetchBins = useCallback(async () => {
+    try {
+      setBinsLoading(true);
+      const res = await apiGet<AgingBinsResponse>('/report/aging/bins');
+      setBinsList(res?.bins || []);
+      setUnassignedTotalCount(res?.unassignedTotalCount || 0);
+      setUnassignedActiveCount(res?.unassignedActiveCount || 0);
+    } catch (err) {
+      console.error('Failed to fetch bins list:', err);
+    } finally {
+      setBinsLoading(false);
+    }
+  }, []);
 
-  const endDateTime = useMemo(() => {
-    if (!endDate) return '';
-    return `${endDate}T${endTime || '23:59:59'}`;
-  }, [endDate, endTime]);
+  // Parsed local Date boundaries (only valid once complete YYYY-MM-DD with year 1900..2100 is entered)
+  const startBoundary = useMemo(
+    () => parseLocalDateInput(startDate, startTime, false),
+    [startDate, startTime]
+  );
 
-  // Fetch Table Data
+  const endBoundary = useMemo(
+    () => parseLocalDateInput(endDate, endTime, true),
+    [endDate, endTime]
+  );
+
+  const startDateIso = useMemo(
+    () => (startBoundary ? startBoundary.toISOString() : null),
+    [startBoundary]
+  );
+
+  const endDateIso = useMemo(
+    () => (endBoundary ? endBoundary.toISOString() : null),
+    [endBoundary]
+  );
+
+  const hasInvalidDateInput = useMemo(() => {
+    if (startDate && !startBoundary) return true;
+    if (endDate && !endBoundary) return true;
+    if (startBoundary && endBoundary && startBoundary.getTime() > endBoundary.getTime()) return true;
+    return false;
+  }, [startDate, startBoundary, endDate, endBoundary]);
+
+  // Fetch Table Data (guarded against race conditions)
   const fetchAgingData = useCallback(
     async (currentPage = page, currentSize = pageSize) => {
+      const seq = ++reqSeqRef.current;
+
+      if (hasInvalidDateInput) {
+        setData([]);
+        setTotalPages(1);
+        setTotalItems(0);
+        setTableLoading(false);
+        return;
+      }
+
       try {
         setTableLoading(true);
-
-        if (startDateTime && endDateTime && new Date(startDateTime) > new Date(endDateTime)) {
-          setData([]);
-          setTotalPages(1);
-          setTotalItems(0);
-          return;
-        }
 
         const res = await apiPost<SerialAgingResponse>('/report/aging/serial', {
           search: debouncedSearch,
@@ -274,34 +417,44 @@ export default function ReportsPage() {
           processStatus,
           pickStatus,
           modelNumber: debouncedModel,
+          binId: debouncedBinId,
+          binMatchMode,
           scannedBy: debouncedScannedBy,
-          startDate: startDateTime || null,
-          endDate: endDateTime || null,
+          startDate: startDateIso,
+          endDate: endDateIso,
           page: currentPage,
           size: currentSize,
           sortField,
           sortDirection,
         });
+
+        if (seq !== reqSeqRef.current) return;
         setData(res.data || []);
         setTotalPages(res.totalPages || 1);
         setTotalItems(res.totalItems || 0);
         setPage(res.page || 1);
       } catch (err) {
+        if (seq !== reqSeqRef.current) return;
         console.error('Failed to fetch aging report data:', err);
         setData([]);
       } finally {
-        setTableLoading(false);
+        if (seq === reqSeqRef.current) {
+          setTableLoading(false);
+        }
       }
     },
     [
       debouncedSearch,
       debouncedModel,
+      debouncedBinId,
+      binMatchMode,
       debouncedScannedBy,
       ageBucket,
       processStatus,
       pickStatus,
-      startDateTime,
-      endDateTime,
+      startDateIso,
+      endDateIso,
+      hasInvalidDateInput,
       sortField,
       sortDirection,
       page,
@@ -312,7 +465,8 @@ export default function ReportsPage() {
   useEffect(() => {
     fetchStats();
     fetchOperators();
-  }, [fetchStats, fetchOperators]);
+    fetchBins();
+  }, [fetchStats, fetchOperators, fetchBins]);
 
   useEffect(() => {
     fetchAgingData(page, pageSize);
@@ -326,17 +480,65 @@ export default function ReportsPage() {
       setStartTime('');
       setEndDate('');
       setEndTime('');
+      setDatePreset('all');
     }
+    setPage(1);
+  };
+
+  // Handle Quick Inbound Date Presets
+  const handleInboundPreset = (preset: Exclude<DatePreset, 'custom'>) => {
+    setDatePreset(preset);
+    if (preset === 'all') {
+      setStartDate('');
+      setStartTime('');
+      setEndDate('');
+      setEndTime('');
+      setPage(1);
+      return;
+    }
+
+    const now = new Date();
+    const todayStr = formatDateInputValue(now);
+
+    if (preset === 'today') {
+      setStartDate(todayStr);
+      setStartTime('00:00:00');
+      setEndDate(todayStr);
+      setEndTime('23:59:59');
+    } else if (preset === 'yesterday') {
+      const yest = new Date(now.getFullYear(), now.getMonth(), now.getDate() - 1);
+      const yestStr = formatDateInputValue(yest);
+      setStartDate(yestStr);
+      setStartTime('00:00:00');
+      setEndDate(yestStr);
+      setEndTime('23:59:59');
+    } else if (preset === '7d') {
+      const start7 = new Date(now.getFullYear(), now.getMonth(), now.getDate() - 6);
+      setStartDate(formatDateInputValue(start7));
+      setStartTime('00:00:00');
+      setEndDate(todayStr);
+      setEndTime('23:59:59');
+    } else if (preset === '30d') {
+      const start30 = new Date(now.getFullYear(), now.getMonth(), now.getDate() - 29);
+      setStartDate(formatDateInputValue(start30));
+      setStartTime('00:00:00');
+      setEndDate(todayStr);
+      setEndTime('23:59:59');
+    }
+
+    setAgeBucket('ALL');
     setPage(1);
   };
 
   // Calculated duration and validity of the selected date/time window
   const dateRangeInfo = useMemo(() => {
     if (!startDate && !endDate) return null;
-    if (startDate && endDate) {
-      const startMs = new Date(startDateTime).getTime();
-      const endMs = new Date(endDateTime).getTime();
-      if (isNaN(startMs) || isNaN(endMs)) return null;
+    if ((startDate && !startBoundary) || (endDate && !endBoundary)) {
+      return { isValid: false, text: 'Enter complete valid date (YYYY-MM-DD)' };
+    }
+    if (startBoundary && endBoundary) {
+      const startMs = startBoundary.getTime();
+      const endMs = endBoundary.getTime();
       if (startMs > endMs) {
         return { isValid: false, text: 'Start date/time cannot be after End date/time' };
       }
@@ -357,14 +559,14 @@ export default function ReportsPage() {
       }
       return { isValid: true, text: `${duration} window` };
     }
-    if (startDate && !endDate) {
+    if (startBoundary && !endBoundary) {
       return { isValid: true, text: `From ${startDate} ${startTime || '00:00:00'} onwards` };
     }
-    if (!startDate && endDate) {
+    if (!startBoundary && endBoundary) {
       return { isValid: true, text: `Up to ${endDate} ${endTime || '23:59:59'}` };
     }
     return null;
-  }, [startDate, startTime, startDateTime, endDate, endTime, endDateTime]);
+  }, [startDate, startTime, startBoundary, endDate, endTime, endBoundary]);
 
   // Reset Filters
   const handleResetFilters = () => {
@@ -372,15 +574,19 @@ export default function ReportsPage() {
     setDebouncedSearch('');
     setModelNumber('');
     setDebouncedModel('');
+    setBinId('');
+    setDebouncedBinId('');
+    setBinMatchMode('partial');
     setScannedBy('');
     setDebouncedScannedBy('');
-    setPickStatus('ACTIVE');
+    setPickStatus('ALL');
     setProcessStatus('ALL');
     setAgeBucket('ALL');
     setStartDate('');
     setStartTime('');
     setEndDate('');
     setEndTime('');
+    setDatePreset('all');
     setSortField('scanned_at');
     setSortDirection('ASC');
     setPage(1);
@@ -391,8 +597,9 @@ export default function ReportsPage() {
     let count = 0;
     if (debouncedSearch) count++;
     if (debouncedModel) count++;
+    if (debouncedBinId) count++;
     if (debouncedScannedBy) count++;
-    if (pickStatus !== 'ACTIVE') count++;
+    if (pickStatus !== 'ALL') count++;
     if (processStatus !== 'ALL') count++;
     if (ageBucket !== 'ALL') count++;
     if (startDate || endDate) count++;
@@ -401,6 +608,7 @@ export default function ReportsPage() {
   }, [
     debouncedSearch,
     debouncedModel,
+    debouncedBinId,
     debouncedScannedBy,
     pickStatus,
     processStatus,
@@ -418,56 +626,95 @@ export default function ReportsPage() {
     setTimeout(() => setCopiedSerial(null), 1800);
   };
 
-  // Excel Export: Multi-Sheet Master Workbook with Executive Summary, Full Data, and Watchlists
-  const handleExportExcel = async () => {
+  const activeExportFilters = useMemo(
+    () => ({
+      search: debouncedSearch,
+      ageBucket,
+      slaStatus: 'ALL',
+      processStatus,
+      pickStatus,
+      modelNumber: debouncedModel,
+      binId: debouncedBinId,
+      binMatchMode,
+      scannedBy: debouncedScannedBy,
+      startDate: startDateIso,
+      endDate: endDateIso,
+      sortField,
+      sortDirection,
+    }),
+    [
+      debouncedSearch,
+      ageBucket,
+      processStatus,
+      pickStatus,
+      debouncedModel,
+      debouncedBinId,
+      binMatchMode,
+      debouncedScannedBy,
+      startDateIso,
+      endDateIso,
+      sortField,
+      sortDirection,
+    ]
+  );
+
+  // Native browser disk-streamed export (handles 10 Lakhs+ records with zero browser RAM buffering)
+  const triggerNativeStreamExport = async (format: 'xlsx' | 'csv') => {
+    const sessionRes = await apiPost<{ downloadId: string; fileName: string }>(
+      '/report/aging/export-session',
+      {
+        ...activeExportFilters,
+        format,
+      }
+    );
+
+    const token = getToken();
+    const baseUrl = `${getApiBase()}/report/aging/download/${encodeURIComponent(sessionRes.downloadId)}`;
+    const downloadUrl = token ? `${baseUrl}?id_token=${encodeURIComponent(token)}` : baseUrl;
+
+    const anchor = document.createElement('a');
+    anchor.href = downloadUrl;
+    anchor.download = sessionRes.fileName;
+    anchor.style.display = 'none';
+    document.body.appendChild(anchor);
+    anchor.click();
+    document.body.removeChild(anchor);
+  };
+
+  // Excel / CSV Export: Styled .xlsx up to 10k rows; cursor-streamed multi-sheet .xlsx or .csv for 10L+ rows
+  const handleExport = async (requestedFormat: 'xlsx' | 'csv' = 'xlsx') => {
     try {
-      if (startDateTime && endDateTime && new Date(startDateTime) > new Date(endDateTime)) {
-        alert('Invalid date range: Start date/time cannot be after End date/time.');
+      if (hasInvalidDateInput) {
+        alert(dateRangeInfo?.text || 'Invalid Inbound Date range.');
+        return;
+      }
+      if (totalItems === 0) {
+        alert('No records found to export for the active filter criteria.');
         return;
       }
 
+      setExportMenuOpen(false);
+      setExportFormat(requestedFormat);
       setExporting(true);
 
-      // For massive datasets (> 10,000 records, e.g. 1 Lakh, 5 Lakhs):
-      // Automatically stream the complete dataset as an Excel-ready file without freezing the browser
-      if (totalItems > 10000) {
-        const { blob, fileName } = await apiDownloadFile('/report/aging/stream', {
-          search: debouncedSearch,
-          ageBucket,
-          slaStatus: 'ALL',
-          processStatus,
-          pickStatus,
-          modelNumber: debouncedModel,
-          scannedBy: debouncedScannedBy,
-          startDate: startDateTime || null,
-          endDate: endDateTime || null,
-          sortField,
-          sortDirection,
-        });
-        const now = new Date();
-        const pad = (n: number) => String(n).padStart(2, '0');
-        const defaultName = `Kardex_Aging_Full_Report_${now.getFullYear()}${pad(now.getMonth() + 1)}${pad(now.getDate())}.csv`;
-        downloadBlob(blob, fileName || defaultName);
+      // For CSV or massive datasets (> 10,000 records, supporting 10 Lakhs+ across sheets):
+      // Stream directly from PostgreSQL cursor to disk without browser RAM spikes
+      if (requestedFormat === 'csv' || totalItems > 10000) {
+        await triggerNativeStreamExport(requestedFormat);
         return;
       }
 
-      const res = await apiPost<{ data: any[]; count: number }>('/report/aging/export', {
-        search: debouncedSearch,
-        ageBucket,
-        slaStatus: 'ALL',
-        processStatus,
-        pickStatus,
-        modelNumber: debouncedModel,
-        scannedBy: debouncedScannedBy,
-        startDate: startDateTime || null,
-        endDate: endDateTime || null,
-        sortField,
-        sortDirection,
-      });
+      const res = await apiPost<{ data: any[]; count: number }>('/report/aging/export', activeExportFilters);
 
       const records = res.data || [];
       if (records.length === 0) {
         alert('No records found to export for the active filter criteria.');
+        return;
+      }
+
+      // Guardrail if table grew past 10k since last refresh: switch seamlessly to multi-sheet stream
+      if (records.length >= 15000) {
+        await triggerNativeStreamExport('xlsx');
         return;
       }
 
@@ -1100,14 +1347,20 @@ export default function ReportsPage() {
 
         .filters-primary-row {
           display: grid;
-          grid-template-columns: 1.8fr 1fr 1fr 1.1fr 1.1fr 1.1fr 1.4fr;
+          grid-template-columns: 1.45fr 1fr 1.35fr 0.95fr 1.1fr 1.1fr 1fr 1.3fr;
           gap: 0.6rem;
           align-items: center;
         }
 
-        @media (max-width: 1300px) {
+        @media (max-width: 1440px) {
           .filters-primary-row {
-            grid-template-columns: repeat(auto-fit, minmax(170px, 1fr));
+            grid-template-columns: repeat(4, minmax(0, 1fr));
+          }
+        }
+
+        @media (max-width: 900px) {
+          .filters-primary-row {
+            grid-template-columns: repeat(auto-fit, minmax(175px, 1fr));
           }
         }
 
@@ -1221,6 +1474,43 @@ export default function ReportsPage() {
           gap: 4px;
         }
 
+        .date-preset-group {
+          display: inline-flex;
+          align-items: center;
+          background: #f1f5f9;
+          border: 1px solid #e2e8f0;
+          border-radius: 7px;
+          padding: 2px;
+          gap: 2px;
+          height: 32px;
+          box-sizing: border-box;
+        }
+
+        .date-preset-btn {
+          border: none;
+          background: transparent;
+          color: #64748b;
+          font-size: 0.7rem;
+          font-weight: 700;
+          padding: 0 8px;
+          height: 26px;
+          border-radius: 5px;
+          cursor: pointer;
+          transition: all 0.15s ease;
+          white-space: nowrap;
+        }
+
+        .date-preset-btn:hover {
+          color: #0f172a;
+          background: rgba(255, 255, 255, 0.75);
+        }
+
+        .date-preset-btn.active {
+          background: #2563eb;
+          color: #ffffff;
+          box-shadow: 0 1px 3px rgba(37, 99, 235, 0.28);
+        }
+
         .datetime-filter-container {
           display: flex;
           align-items: center;
@@ -1237,7 +1527,11 @@ export default function ReportsPage() {
           height: 32px;
           box-sizing: border-box;
           transition: all 0.15s ease;
-          overflow: hidden;
+        }
+
+        .datetime-slot.invalid {
+          border-color: #f43f5e;
+          box-shadow: 0 0 0 2px rgba(244, 63, 94, 0.12);
         }
 
         .datetime-slot:focus-within {
@@ -1256,6 +1550,8 @@ export default function ReportsPage() {
           display: flex;
           align-items: center;
           border-right: 1px solid #e2e8f0;
+          border-top-left-radius: 6px;
+          border-bottom-left-radius: 6px;
           user-select: none;
         }
 
@@ -1271,8 +1567,8 @@ export default function ReportsPage() {
           cursor: pointer;
           color-scheme: light;
           font-variant-numeric: tabular-nums;
-          width: 118px;
-          min-width: 110px;
+          width: 132px;
+          min-width: 126px;
         }
 
         .dt-time-divider {
@@ -1282,6 +1578,8 @@ export default function ReportsPage() {
           border-left: 1px solid #e2e8f0;
           background: #fafafa;
           height: 100%;
+          border-top-right-radius: 6px;
+          border-bottom-right-radius: 6px;
         }
 
         .dt-time-input {
@@ -1296,8 +1594,8 @@ export default function ReportsPage() {
           cursor: pointer;
           color-scheme: light;
           font-variant-numeric: tabular-nums;
-          width: 92px;
-          min-width: 88px;
+          width: 118px;
+          min-width: 112px;
         }
 
         .dt-now-btn {
@@ -1313,6 +1611,8 @@ export default function ReportsPage() {
           transition: all 0.15s ease;
           display: flex;
           align-items: center;
+          border-top-right-radius: 6px;
+          border-bottom-right-radius: 6px;
           white-space: nowrap;
         }
 
@@ -1446,6 +1746,87 @@ export default function ReportsPage() {
           cursor: not-allowed;
         }
 
+        .export-split-wrapper {
+          position: relative;
+          display: inline-flex;
+          align-items: stretch;
+        }
+
+        .export-main-btn {
+          border-top-right-radius: 0;
+          border-bottom-right-radius: 0;
+          border-right: 1px solid rgba(255, 255, 255, 0.25);
+        }
+
+        .export-toggle-btn {
+          background: #2563eb;
+          color: #ffffff;
+          border: none;
+          padding: 0 9px;
+          border-top-right-radius: 8px;
+          border-bottom-right-radius: 8px;
+          display: inline-flex;
+          align-items: center;
+          justify-content: center;
+          cursor: pointer;
+          transition: all 0.18s ease;
+          box-shadow: 0 1px 3px rgba(37, 99, 235, 0.2);
+        }
+
+        .export-toggle-btn:hover:not(:disabled) {
+          background: #1d4ed8;
+        }
+
+        .export-toggle-btn:disabled {
+          opacity: 0.65;
+          cursor: not-allowed;
+        }
+
+        .export-dropdown-menu {
+          position: absolute;
+          top: calc(100% + 6px);
+          right: 0;
+          width: 270px;
+          background: #ffffff;
+          border: 1px solid #cbd5e1;
+          border-radius: 10px;
+          box-shadow: 0 12px 28px rgba(15, 23, 42, 0.15), 0 2px 6px rgba(15, 23, 42, 0.06);
+          padding: 5px;
+          z-index: 70;
+        }
+
+        .export-menu-item {
+          width: 100%;
+          display: flex;
+          align-items: flex-start;
+          gap: 9px;
+          padding: 8px 10px;
+          border: none;
+          background: transparent;
+          border-radius: 7px;
+          cursor: pointer;
+          text-align: left;
+          transition: background 0.14s ease;
+        }
+
+        .export-menu-item:hover:not(:disabled) {
+          background: #f1f5f9;
+        }
+
+        .export-menu-item-title {
+          font-size: 0.78rem;
+          font-weight: 700;
+          color: #0f172a;
+          line-height: 1.2;
+        }
+
+        .export-menu-item-desc {
+          font-size: 0.69rem;
+          color: #64748b;
+          margin-top: 2px;
+          line-height: 1.25;
+        }
+
         .btn-outline-action {
           background: #ffffff;
           color: #475569;
@@ -1467,23 +1848,32 @@ export default function ReportsPage() {
           color: #0f172a;
         }
 
-        .btn-reset-filters {
-          background: #fef2f2;
-          color: #dc2626;
-          border: 1px solid #fecaca;
-          padding: 6px 11px;
-          border-radius: 7px;
-          font-size: 0.775rem;
-          font-weight: 600;
+        .loc-filter-btn {
           display: inline-flex;
           align-items: center;
-          gap: 0.35rem;
+          justify-content: center;
+          width: 20px;
+          height: 20px;
+          border-radius: 4px;
+          border: 1px solid transparent;
+          background: transparent;
+          color: #94a3b8;
           cursor: pointer;
+          padding: 0;
           transition: all 0.15s ease;
+          flex-shrink: 0;
         }
 
-        .btn-reset-filters:hover {
-          background: #fee2e2;
+        .loc-filter-btn:hover {
+          background: #eff6ff;
+          border-color: #bfdbfe;
+          color: #2563eb;
+        }
+
+        .loc-filter-btn.active {
+          background: #2563eb;
+          border-color: #2563eb;
+          color: #ffffff;
         }
 
         /* High-Density Modern Data Table */
@@ -1902,6 +2292,7 @@ export default function ReportsPage() {
             className="btn-outline-action"
             onClick={() => {
               fetchStats();
+              fetchBins();
               fetchAgingData(page, pageSize);
             }}
             title="Refresh statistics and records"
@@ -1909,17 +2300,75 @@ export default function ReportsPage() {
             <RefreshCw size={13} className={tableLoading ? 'spin' : ''} /> Refresh
           </button>
 
-          <button
-            className="btn-brand-solid"
-            onClick={handleExportExcel}
-            disabled={exporting || tableLoading}
-            title={totalItems > 10000 ? `Stream complete report (${totalItems.toLocaleString()} records) for Excel` : 'Download detailed Excel (.xlsx) report'}
-          >
-            <Download size={13} />
-            {exporting
-              ? (totalItems > 10000 ? 'Streaming Full Report...' : 'Generating Excel...')
-              : (totalItems > 10000 ? `Export All (${totalItems.toLocaleString()} records)` : 'Export Excel (.xlsx)')}
-          </button>
+          <div className="export-split-wrapper" ref={exportMenuRef}>
+            <button
+              type="button"
+              className="btn-brand-solid export-main-btn"
+              onClick={() => handleExport('xlsx')}
+              disabled={exporting || tableLoading}
+              title={
+                totalItems > 10000
+                  ? `Stream multi-sheet Excel (.xlsx) report (${totalItems.toLocaleString()} records, supports 10L+ across sheets)`
+                  : 'Download styled Excel (.xlsx) report'
+              }
+            >
+              <Download size={13} />
+              {exporting
+                ? (exportFormat === 'csv'
+                    ? 'Starting CSV Stream...'
+                    : (totalItems > 10000 ? 'Starting Excel (.xlsx) Stream...' : 'Generating Excel...'))
+                : (totalItems > 10000
+                    ? `Export Excel (${totalItems.toLocaleString()})`
+                    : 'Export Excel (.xlsx)')}
+            </button>
+            <button
+              type="button"
+              className="export-toggle-btn"
+              onClick={() => setExportMenuOpen((prev) => !prev)}
+              disabled={exporting || tableLoading}
+              title="Choose Excel (.xlsx) or Fast CSV (.csv) format"
+              aria-label="Export format options"
+              aria-expanded={exportMenuOpen}
+            >
+              <ChevronDown size={14} />
+            </button>
+
+            {exportMenuOpen && (
+              <div className="export-dropdown-menu" role="menu">
+                <button
+                  type="button"
+                  className="export-menu-item"
+                  onClick={() => handleExport('xlsx')}
+                  role="menuitem"
+                >
+                  <FileSpreadsheet size={16} color="#15803d" style={{ marginTop: 2, flexShrink: 0 }} />
+                  <div>
+                    <div className="export-menu-item-title">Excel Workbook (.xlsx)</div>
+                    <div className="export-menu-item-desc">
+                      {totalItems > 10000
+                        ? `Multi-sheet stream (10L rows/sheet) for all ${totalItems.toLocaleString()} records`
+                        : 'Styled Excel sheet with color badges & AutoFilter'}
+                    </div>
+                  </div>
+                </button>
+
+                <button
+                  type="button"
+                  className="export-menu-item"
+                  onClick={() => handleExport('csv')}
+                  role="menuitem"
+                >
+                  <FileText size={16} color="#2563eb" style={{ marginTop: 2, flexShrink: 0 }} />
+                  <div>
+                    <div className="export-menu-item-title">Fast CSV Stream (.csv)</div>
+                    <div className="export-menu-item-desc">
+                      Excel-ready UTF-8 CSV stream — fastest download for 10L+ records
+                    </div>
+                  </div>
+                </button>
+              </div>
+            )}
+          </div>
         </div>
       </div>
 
@@ -1933,11 +2382,15 @@ export default function ReportsPage() {
               : ''
           }`}
           onClick={() => {
-            setPickStatus('ACTIVE');
-            setProcessStatus('ALL');
+            if (pickStatus === 'ACTIVE' && processStatus === 'ALL') {
+              setPickStatus('ALL');
+            } else {
+              setPickStatus('ACTIVE');
+              setProcessStatus('ALL');
+            }
             setPage(1);
           }}
-          title="Click to show all active stock in Kardex"
+          title="Click to filter active stock in Kardex (click again for All Statuses)"
         >
           <div className="kpi-icon-box">
             <Package size={17} />
@@ -1955,7 +2408,7 @@ export default function ReportsPage() {
         <div
           className={`kpi-card kpi-card-emerald ${pickStatus === 'AVAILABLE' ? 'active' : ''}`}
           onClick={() => {
-            setPickStatus((prev) => (prev === 'AVAILABLE' ? 'ACTIVE' : 'AVAILABLE'));
+            setPickStatus((prev) => (prev === 'AVAILABLE' ? 'ALL' : 'AVAILABLE'));
             setPage(1);
           }}
           title="Click to filter by Available stock"
@@ -1974,7 +2427,7 @@ export default function ReportsPage() {
         <div
           className={`kpi-card kpi-card-amber ${pickStatus === 'HOLD' ? 'active' : ''}`}
           onClick={() => {
-            setPickStatus((prev) => (prev === 'HOLD' ? 'ACTIVE' : 'HOLD'));
+            setPickStatus((prev) => (prev === 'HOLD' ? 'ALL' : 'HOLD'));
             setPage(1);
           }}
           title="Click to filter by Hold / QA stock"
@@ -1993,7 +2446,7 @@ export default function ReportsPage() {
         <div
           className={`kpi-card kpi-card-slate ${pickStatus === 'PICKED' ? 'active' : ''}`}
           onClick={() => {
-            setPickStatus((prev) => (prev === 'PICKED' ? 'ACTIVE' : 'PICKED'));
+            setPickStatus((prev) => (prev === 'PICKED' ? 'ALL' : 'PICKED'));
             setPage(1);
           }}
           title="Click to filter by Picked orders"
@@ -2017,7 +2470,7 @@ export default function ReportsPage() {
             const isKanban = processStatus === 'KANBAN_ONLY' || processStatus === 'KANBAN-IN';
             if (isKanban) {
               setProcessStatus('ALL');
-              setPickStatus('ACTIVE');
+              setPickStatus('ALL');
             } else {
               setProcessStatus('KANBAN_ONLY');
               setPickStatus('ACTIVE');
@@ -2087,6 +2540,17 @@ export default function ReportsPage() {
             )}
           </div>
 
+          {/* Searchable Bin / Handling Unit Filter */}
+          <BinFilterCombobox
+            bins={binsList}
+            unassignedTotalCount={unassignedTotalCount}
+            unassignedActiveCount={unassignedActiveCount}
+            value={binId}
+            matchMode={binMatchMode}
+            onChange={handleBinFilterChange}
+            loading={binsLoading}
+          />
+
           {/* Scanned By Filter Dropdown */}
           <select
             className="filter-select"
@@ -2120,11 +2584,11 @@ export default function ReportsPage() {
             }}
             title="Filter by Kardex pick/stock status"
           >
+            <option value="ALL">All Statuses</option>
             <option value="ACTIVE">In Stock (Available + Hold)</option>
             <option value="AVAILABLE">Available Only</option>
             <option value="HOLD">Hold Only</option>
             <option value="PICKED">Picked Only</option>
-            <option value="ALL">All Statuses</option>
           </select>
 
           {/* MES & KANBAN IN Duration Filter */}
@@ -2195,20 +2659,42 @@ export default function ReportsPage() {
               <span>Inbound Date:</span>
             </span>
 
+            {/* Quick Inbound Date Presets */}
+            <div className="date-preset-group" role="group" aria-label="Inbound Date Quick Presets">
+              {[
+                { key: 'all' as const, label: 'All' },
+                { key: 'today' as const, label: 'Today' },
+                { key: 'yesterday' as const, label: 'Yesterday' },
+                { key: '7d' as const, label: '7D' },
+                { key: '30d' as const, label: '30D' },
+              ].map((preset) => (
+                <button
+                  key={preset.key}
+                  type="button"
+                  className={`date-preset-btn ${datePreset === preset.key ? 'active' : ''}`}
+                  onClick={() => handleInboundPreset(preset.key)}
+                >
+                  {preset.label}
+                </button>
+              ))}
+            </div>
+
             {/* Segmented Clean Date & Time Range Controls */}
             <div className="datetime-filter-container">
               {/* FROM BLOCK */}
-              <div className="datetime-slot">
+              <div className={`datetime-slot ${startDate && !startBoundary ? 'invalid' : ''}`}>
                 <span className="datetime-slot-tag">FROM</span>
                 <input
                   type="date"
                   className="dt-date-input"
                   value={startDate}
+                  max={endDate || undefined}
                   onChange={(e) => {
                     const val = e.target.value;
                     setStartDate(val);
                     if (val && !startTime) setStartTime('00:00:00');
                     if (!val) setStartTime('');
+                    setDatePreset(val || endDate ? 'custom' : 'all');
                     setAgeBucket('ALL');
                     setPage(1);
                   }}
@@ -2221,7 +2707,12 @@ export default function ReportsPage() {
                     className="dt-time-input"
                     value={startTime}
                     onChange={(e) => {
-                      setStartTime(e.target.value);
+                      const nextTime = e.target.value;
+                      setStartTime(nextTime);
+                      if (nextTime && !startDate) {
+                        setStartDate(formatDateInputValue(new Date()));
+                      }
+                      setDatePreset('custom');
                       setAgeBucket('ALL');
                       setPage(1);
                     }}
@@ -2233,17 +2724,23 @@ export default function ReportsPage() {
               <span className="datetime-range-arrow">→</span>
 
               {/* TO BLOCK */}
-              <div className="datetime-slot">
+              <div
+                className={`datetime-slot ${
+                  (endDate && !endBoundary) || (dateRangeInfo && !dateRangeInfo.isValid) ? 'invalid' : ''
+                }`}
+              >
                 <span className="datetime-slot-tag">TO</span>
                 <input
                   type="date"
                   className="dt-date-input"
                   value={endDate}
+                  min={startDate || undefined}
                   onChange={(e) => {
                     const val = e.target.value;
                     setEndDate(val);
                     if (val && !endTime) setEndTime('23:59:59');
                     if (!val) setEndTime('');
+                    setDatePreset(startDate || val ? 'custom' : 'all');
                     setAgeBucket('ALL');
                     setPage(1);
                   }}
@@ -2256,7 +2753,12 @@ export default function ReportsPage() {
                     className="dt-time-input"
                     value={endTime}
                     onChange={(e) => {
-                      setEndTime(e.target.value);
+                      const nextTime = e.target.value;
+                      setEndTime(nextTime);
+                      if (nextTime && !endDate) {
+                        setEndDate(formatDateInputValue(new Date()));
+                      }
+                      setDatePreset('custom');
                       setAgeBucket('ALL');
                       setPage(1);
                     }}
@@ -2268,15 +2770,15 @@ export default function ReportsPage() {
                   className="dt-now-btn"
                   onClick={() => {
                     const now = new Date();
-                    const pad = (n: number) => String(n).padStart(2, '0');
-                    const todayStr = `${now.getFullYear()}-${pad(now.getMonth() + 1)}-${pad(now.getDate())}`;
-                    const nowTimeStr = `${pad(now.getHours())}:${pad(now.getMinutes())}:${pad(now.getSeconds())}`;
+                    const todayStr = formatDateInputValue(now);
+                    const nowTimeStr = formatTimeInputValue(now);
                     setEndDate(todayStr);
                     setEndTime(nowTimeStr);
                     if (!startDate) {
                       setStartDate(todayStr);
                       setStartTime('00:00:00');
                     }
+                    setDatePreset('custom');
                     setAgeBucket('ALL');
                     setPage(1);
                   }}
@@ -2290,13 +2792,7 @@ export default function ReportsPage() {
                 <button
                   type="button"
                   className="dt-clear-btn"
-                  onClick={() => {
-                    setStartDate('');
-                    setStartTime('');
-                    setEndDate('');
-                    setEndTime('');
-                    setPage(1);
-                  }}
+                  onClick={() => handleInboundPreset('all')}
                   title="Clear Inbound Date Filter"
                 >
                   <X size={12} />
@@ -2341,8 +2837,12 @@ export default function ReportsPage() {
         ) : data.length === 0 ? (
           <div style={{ padding: '2rem 1rem' }}>
             <EmptyState
-              title="No records found"
-              description="No serial numbers match the selected criteria. Try adjusting your search query, bucket, or clearing active filters."
+              title={hasInvalidDateInput ? 'Invalid Inbound Date range' : 'No records found'}
+              description={
+                hasInvalidDateInput
+                  ? dateRangeInfo?.text || 'Please enter a valid Inbound Date range where Start is before End.'
+                  : 'No serial numbers match the selected criteria. Try adjusting your search query, bin filter, inbound date, or clearing active filters.'
+              }
               action={
                 <button className="btn-outline-action" onClick={handleResetFilters} style={{ marginTop: '0.5rem' }}>
                   <RotateCcw size={12} /> Clear All Filters
@@ -2559,9 +3059,49 @@ export default function ReportsPage() {
                                 #{String(row.compartment_number).padStart(2, '0')}
                               </span>
                             )}
+                            <button
+                              type="button"
+                              className={`loc-filter-btn ${
+                                binMatchMode === 'exact' &&
+                                debouncedBinId.trim().toUpperCase() === row.hu_id.toUpperCase()
+                                  ? 'active'
+                                  : ''
+                              }`}
+                              onClick={() => {
+                                const isSame =
+                                  binMatchMode === 'exact' &&
+                                  debouncedBinId.trim().toUpperCase() === row.hu_id!.toUpperCase();
+                                handleBinFilterChange(isSame ? '' : row.hu_id!, isSame ? 'partial' : 'exact', true);
+                              }}
+                              title={
+                                binMatchMode === 'exact' &&
+                                debouncedBinId.trim().toUpperCase() === row.hu_id.toUpperCase()
+                                  ? `Clear ${row.hu_id} filter`
+                                  : `Filter report by ${row.hu_id}`
+                              }
+                            >
+                              <Filter size={11} />
+                            </button>
                           </div>
                         ) : (
-                          <span className="unassigned-chip">Unassigned</span>
+                          <div className="location-container">
+                            <span className="unassigned-chip">Unassigned</span>
+                            <button
+                              type="button"
+                              className={`loc-filter-btn ${debouncedBinId === '__UNASSIGNED__' ? 'active' : ''}`}
+                              onClick={() => {
+                                const isSame = debouncedBinId === '__UNASSIGNED__';
+                                handleBinFilterChange(isSame ? '' : '__UNASSIGNED__', 'exact', true);
+                              }}
+                              title={
+                                debouncedBinId === '__UNASSIGNED__'
+                                  ? 'Clear Unassigned filter'
+                                  : 'Filter Unassigned records'
+                              }
+                            >
+                              <Filter size={11} />
+                            </button>
+                          </div>
                         )}
                       </td>
 
