@@ -139,6 +139,7 @@ export default function PickWorkstationPage() {
   const [selectModelInput, setSelectModelInput] = useState('');
   const [resolvedSelectModel, setResolvedSelectModel] = useState<string | null>(null);
   const [selectTargetQty, setSelectTargetQty] = useState<number>(1);
+  const [selectTargetInput, setSelectTargetInput] = useState<string>('1');
   const [isLoadingInventory, setIsLoadingInventory] = useState(false);
   const [inventoryList, setInventoryList] = useState<AvailableInventoryItem[]>([]);
   const [selectedSerialNumbers, setSelectedSerialNumbers] = useState<string[]>([]);
@@ -165,6 +166,7 @@ export default function PickWorkstationPage() {
   const selectModelInputRef = useRef<HTMLInputElement>(null);
   const logsEndRef = useRef<HTMLDivElement>(null);
   const autoCheckTimeoutRef = useRef<NodeJS.Timeout | null>(null);
+  const selectTargetQtyRef = useRef<number>(1);
 
   useEffect(() => {
     if (!authLoading && !canPick) {
@@ -210,7 +212,9 @@ export default function PickWorkstationPage() {
 
     setSelectModelInput('');
     setResolvedSelectModel(null);
+    selectTargetQtyRef.current = 1;
     setSelectTargetQty(1);
+    setSelectTargetInput('1');
     setInventoryList([]);
     setSelectedSerialNumbers([]);
     setInventorySearch('');
@@ -719,10 +723,16 @@ export default function PickWorkstationPage() {
 
       if (res?.data && res.data.length > 0) {
         setInventoryList(res.data);
-        setSelectTargetQty((prev) => Math.min(Math.max(1, prev), res.data.length));
+        const maxAllowed = Math.min(MAX_PICK_QUANTITY, res.data.length);
+        const clampedTarget = Math.min(Math.max(1, selectTargetQtyRef.current), maxAllowed);
+        selectTargetQtyRef.current = clampedTarget;
+        setSelectTargetQty(clampedTarget);
+        setSelectTargetInput(String(clampedTarget));
       } else {
         setInventoryList([]);
+        selectTargetQtyRef.current = 1;
         setSelectTargetQty(1);
+        setSelectTargetInput('1');
       }
     } catch {
       setInventoryList([]);
@@ -739,15 +749,33 @@ export default function PickWorkstationPage() {
     }, 400);
   };
 
+  const maxSelectTargetQty = Math.min(MAX_PICK_QUANTITY, Math.max(1, inventoryList.length));
+
+  const updateSelectTargetQty = (rawNext: number) => {
+    const nextTarget = Math.max(1, Math.min(maxSelectTargetQty, rawNext));
+    selectTargetQtyRef.current = nextTarget;
+    setSelectTargetQty(nextTarget);
+    setSelectTargetInput(String(nextTarget));
+    setSelectedSerialNumbers((prev) => (prev.length > nextTarget ? prev.slice(0, nextTarget) : prev));
+  };
+
   const handleToggleSelectSerial = (serial: string) => {
+    if (isProcessing) return;
+    if (selectedSerialNumbers.includes(serial)) {
+      setSelectedSerialNumbers((prev) => prev.filter((s) => s !== serial));
+      return;
+    }
+    if (selectedSerialNumbers.length >= selectTargetQty) {
+      return;
+    }
     setSelectedSerialNumbers((prev) =>
-      prev.includes(serial) ? prev.filter((s) => s !== serial) : [...prev, serial]
+      prev.includes(serial) || prev.length >= selectTargetQty ? prev : [...prev, serial]
     );
   };
 
   const handleSelectFirstN = () => {
-    const filtered = filteredInventory;
-    const toSelect = filtered.slice(0, selectTargetQty).map((item) => item.serial_number);
+    if (isProcessing) return;
+    const toSelect = filteredInventory.slice(0, selectTargetQty).map((item) => item.serial_number);
     setSelectedSerialNumbers(toSelect);
   };
 
@@ -1218,6 +1246,15 @@ export default function PickWorkstationPage() {
         .inventory-row.selected {
           background: #fffbeb;
           border-left: 3px solid #d97706;
+        }
+
+        .inventory-row.limit-disabled {
+          opacity: 0.5;
+          cursor: not-allowed;
+        }
+
+        .inventory-row.limit-disabled:hover {
+          background: transparent;
         }
 
         /* Primary Pick Button */
@@ -2543,36 +2580,55 @@ export default function PickWorkstationPage() {
 
                   <div className="d-flex align-items-center gap-2">
                     <span style={{ fontSize: '12px', fontWeight: 600 }}>Target:</span>
-                    <div className="stepper-box" style={{ width: '120px', height: '34px' }}>
+                    <div className="stepper-box" style={{ width: '142px', height: '34px' }}>
                       <button
                         type="button"
                         className="stepper-btn"
-                        onClick={() => setSelectTargetQty((q) => Math.max(1, q - 1))}
+                        onClick={() => updateSelectTargetQty(selectTargetQty - 1)}
                         disabled={isProcessing || selectTargetQty <= 1}
                         title="Decrease Target"
                       >
                         <Minus size={12} />
                       </button>
                       <input
-                        type="number"
-                        min="1"
-                        max={inventoryList.length || 1}
+                        type="text"
+                        inputMode="numeric"
+                        pattern="[0-9]*"
                         className="stepper-input"
-                        value={selectTargetQty}
+                        value={selectTargetInput}
                         onChange={(e) => {
-                          const val = Number(e.target.value) || 1;
-                          const maxStock = Math.max(1, inventoryList.length);
-                          setSelectTargetQty(Math.max(1, Math.min(maxStock, val)));
+                          const rawVal = e.target.value;
+                          if (rawVal === '') {
+                            setSelectTargetInput('');
+                            return;
+                          }
+                          if (!/^\d*$/.test(rawVal)) return;
+                          const parsed = parseInt(rawVal, 10);
+                          if (!isNaN(parsed) && parsed >= 1) {
+                            updateSelectTargetQty(parsed);
+                          } else {
+                            setSelectTargetInput(rawVal);
+                          }
                         }}
+                        onBlur={() => {
+                          const parsed = parseInt(selectTargetInput, 10);
+                          updateSelectTargetQty(isNaN(parsed) || parsed < 1 ? 1 : parsed);
+                        }}
+                        onFocus={(e) => e.target.select()}
                         disabled={isProcessing}
                         style={{ fontSize: '13px' }}
+                        title={`Enter target quantity (1 to ${maxSelectTargetQty.toLocaleString()})`}
                       />
                       <button
                         type="button"
                         className="stepper-btn"
-                        onClick={() => setSelectTargetQty((q) => Math.min(inventoryList.length || 1, q + 1))}
-                        disabled={isProcessing || selectTargetQty >= inventoryList.length}
-                        title={selectTargetQty >= inventoryList.length ? 'Maximum available stock reached' : 'Increase Target'}
+                        onClick={() => updateSelectTargetQty(selectTargetQty + 1)}
+                        disabled={isProcessing || selectTargetQty >= maxSelectTargetQty}
+                        title={
+                          selectTargetQty >= maxSelectTargetQty
+                            ? `Maximum target reached (${maxSelectTargetQty.toLocaleString()})`
+                            : 'Increase Target'
+                        }
                       >
                         <Plus size={12} />
                       </button>
@@ -2583,11 +2639,13 @@ export default function PickWorkstationPage() {
                         type="button"
                         className="btn btn-sm btn-outline-secondary py-0 px-2"
                         style={{ height: '34px', fontSize: '11.5px', fontWeight: 600, borderRadius: '6px', whiteSpace: 'nowrap' }}
-                        onClick={() => setSelectTargetQty(inventoryList.length)}
-                        disabled={isProcessing || selectTargetQty === inventoryList.length}
-                        title="Pick all available units"
+                        onClick={() => updateSelectTargetQty(maxSelectTargetQty)}
+                        disabled={isProcessing || selectTargetQty === maxSelectTargetQty}
+                        title={`Pick up to ${maxSelectTargetQty.toLocaleString()} units`}
                       >
-                        All ({inventoryList.length})
+                        {inventoryList.length > MAX_PICK_QUANTITY
+                          ? `Max (${MAX_PICK_QUANTITY.toLocaleString()})`
+                          : `All (${inventoryList.length})`}
                       </button>
                     )}
                   </div>
@@ -2599,9 +2657,24 @@ export default function PickWorkstationPage() {
                 <div className="p-2 rounded bg-light border d-flex flex-column gap-2">
                   {/* Toolbar */}
                   <div className="d-flex align-items-center justify-content-between flex-wrap gap-2">
-                    <span className="badge bg-primary text-white">
-                      Selected: {selectedSerialNumbers.length} / {selectTargetQty}
-                    </span>
+                    <div className="d-flex align-items-center gap-2 flex-wrap">
+                      <span
+                        className={`badge ${
+                          selectedSerialNumbers.length >= selectTargetQty ? 'bg-success' : 'bg-primary'
+                        } text-white`}
+                      >
+                        Selected: {selectedSerialNumbers.length} / {selectTargetQty}
+                      </span>
+
+                      {selectedSerialNumbers.length >= selectTargetQty && (
+                        <span
+                          className="text-success fw-semibold"
+                          style={{ fontSize: '11px' }}
+                        >
+                          Target reached — uncheck one or increase Target to pick more
+                        </span>
+                      )}
+                    </div>
 
                     <div className="d-flex align-items-center gap-1">
                       <button
@@ -2643,13 +2716,21 @@ export default function PickWorkstationPage() {
                     {filteredInventory.map((item) => {
                       const isSelected = selectedSerialNumbers.includes(item.serial_number);
                       const isHold = item.pick_status === 'HOLD';
+                      const isLockedAtLimit = !isSelected && selectedSerialNumbers.length >= selectTargetQty;
                       return (
                         <div
                           key={item.serial_number}
-                          className={`inventory-row ${isSelected ? 'selected' : ''} ${isHold ? 'border-danger-subtle' : ''}`}
+                          className={`inventory-row ${isSelected ? 'selected' : ''} ${
+                            isLockedAtLimit ? 'limit-disabled' : ''
+                          } ${isHold ? 'border-danger-subtle' : ''}`}
                           onClick={() => handleToggleSelectSerial(item.serial_number)}
+                          title={
+                            isLockedAtLimit
+                              ? `Target limit reached (${selectTargetQty}). Uncheck a serial or increase Target.`
+                              : undefined
+                          }
                         >
-                          <div className="text-primary flex-shrink-0">
+                          <div className={`${isLockedAtLimit ? 'text-secondary' : 'text-primary'} flex-shrink-0`}>
                             {isSelected ? <CheckSquare size={16} /> : <Square size={16} />}
                           </div>
 
