@@ -51,6 +51,10 @@ interface BinPickScanPanelProps {
   onBackToPlan: () => void;
   onProcessingChange?: (processing: boolean) => void;
   otherOpenedBinSerials?: string[];
+  openedBinIds?: string[];
+  onSwitchToBinHuId?: (
+    rawBinInput: string
+  ) => { handled: boolean; message?: string };
   onFindAndPickInOtherBin?: (
     rawSerial: string,
     fromSubmit: boolean
@@ -87,6 +91,8 @@ export const BinPickScanPanel: React.FC<BinPickScanPanelProps> = ({
   onBackToPlan,
   onProcessingChange,
   otherOpenedBinSerials = [],
+  openedBinIds = [],
+  onSwitchToBinHuId,
   onFindAndPickInOtherBin,
   pendingAutoPick = null,
   onConsumeAutoPick,
@@ -304,6 +310,27 @@ export const BinPickScanPanel: React.FC<BinPickScanPanelProps> = ({
       setValidationError('');
       setLogs([]);
 
+      // Allow scanning an opened Bin ID directly inside the scanner to open its layout
+      if (onSwitchToBinHuId && openedBinIds.length > 1) {
+        const compactInput = clean.toUpperCase().replace(/[^A-Z0-9]/g, '');
+        const matchesBin = openedBinIds.some((id) => {
+          const idUpper = id.toUpperCase();
+          return (
+            idUpper === clean.toUpperCase() ||
+            idUpper.replace(/[^A-Z0-9]/g, '') === compactInput
+          );
+        });
+        if (matchesBin) {
+          const switchRes = onSwitchToBinHuId(clean);
+          if (switchRes.handled) {
+            setMismatchError('');
+            setScanInput('');
+            setTimeout(() => scanInputRef.current?.focus(), 80);
+            return;
+          }
+        }
+      }
+
       // Strictly only allow picking from the allocated targets (`pickableQueue`) in any order
       if (remainingNeededCount > 0) {
         const matched = pickableQueue.find(
@@ -379,6 +406,8 @@ export const BinPickScanPanel: React.FC<BinPickScanPanelProps> = ({
       totalTargetCount,
       otherModelItems,
       huId,
+      openedBinIds,
+      onSwitchToBinHuId,
       onFindAndPickInOtherBin,
       startPickValidation,
     ]
@@ -439,9 +468,33 @@ export const BinPickScanPanel: React.FC<BinPickScanPanelProps> = ({
       const snLower = sn.toLowerCase();
       return snLower !== lower && snLower.startsWith(lower);
     });
-    const isPrefixOfAnyKnown = allKnownSerials.some((sn) =>
-      sn.toLowerCase().startsWith(lower)
-    );
+
+    // 0. If scanned text matches an opened Bin ID directly, switch layout to that bin immediately
+    if (onSwitchToBinHuId && openedBinIds.length > 1 && !hasLongerPrefix) {
+      const compactInput = clean.toUpperCase().replace(/[^A-Z0-9]/g, '');
+      const matchesBin = openedBinIds.some((id) => {
+        const idUpper = id.toUpperCase();
+        return (
+          idUpper === clean.toUpperCase() ||
+          idUpper.replace(/[^A-Z0-9]/g, '') === compactInput
+        );
+      });
+      if (matchesBin) {
+        autoScanTimerRef.current = setTimeout(() => {
+          const switchRes = onSwitchToBinHuId(clean);
+          if (switchRes.handled) {
+            setMismatchError('');
+            setScanInput('');
+            setTimeout(() => scanInputRef.current?.focus(), 80);
+          }
+        }, 60);
+        return;
+      }
+    }
+
+    const isPrefixOfAnyKnown =
+      allKnownSerials.some((sn) => sn.toLowerCase().startsWith(lower)) ||
+      openedBinIds.some((id) => id.toLowerCase().startsWith(lower));
 
     // 1. Auto-verify & pick immediately once scanned serial matches one of the active bin's allocated targets
     const exactMatch =
@@ -740,7 +793,7 @@ export const BinPickScanPanel: React.FC<BinPickScanPanelProps> = ({
             {activeTarget ? (
               <div className="bg-white rounded border" style={{ userSelect: 'none', padding: '6px 10px' }}>
                 <div className="text-muted" style={{ fontSize: '10px', fontWeight: 700 }}>
-                  SELECTED TARGET SERIAL TO SCAN
+                  HIGHLIGHTED SLOT #{activeTarget.compartment_number} (YOU CAN SCAN ANY TARGET)
                 </div>
                 <div className="font-monospace fw-bold text-dark text-truncate" style={{ fontSize: '13px' }}>
                   {activeTarget.serial_number}
@@ -777,8 +830,8 @@ export const BinPickScanPanel: React.FC<BinPickScanPanelProps> = ({
                 type="text"
                 className="scanner-input"
                 placeholder={
-                  activeTarget
-                    ? `Scan ${activeTarget.serial_number}...`
+                  totalOpenedBins > 1
+                    ? `Scan target serial or Bin ID...`
                     : `Scan any of the ${remainingNeededCount} target serials...`
                 }
                 value={scanInput}

@@ -267,7 +267,7 @@ export const CompartmentGrid: React.FC<CompartmentGridProps> = ({
                 boxShadow: '0 0 8px rgba(250, 204, 21, 0.65)',
               }}
             >
-              {enforceOrder && fifoRank ? `FIFO #${fifoRank}` : isPickTarget ? 'SELECTED' : 'PICK'}
+              {enforceOrder && fifoRank ? `FIFO #${fifoRank}` : 'PICK'}
             </span>
           )}
 
@@ -481,7 +481,7 @@ export const CompartmentGrid: React.FC<CompartmentGridProps> = ({
                 boxShadow: '0 0 10px rgba(250, 204, 21, 0.7)',
               }}
             >
-              {isPickTarget ? 'SCAN NOW' : 'PICK NOW'}
+              PICK NOW
             </span>
           )}
 
@@ -2139,7 +2139,7 @@ export const CompartmentGrid: React.FC<CompartmentGridProps> = ({
                           #{comp.compartment_number < 10 ? `0${comp.compartment_number}` : comp.compartment_number}
                         </span>
                         <span className="beacon-tag">
-                          {isPickTarget ? 'SCAN' : enforceOrder && fifoRank ? `F${fifoRank}` : 'PICK'}
+                          {enforceOrder && fifoRank ? `F${fifoRank}` : 'PICK'}
                         </span>
                       </div>
                     ) : (
@@ -2180,11 +2180,7 @@ export const CompartmentGrid: React.FC<CompartmentGridProps> = ({
                       </span>
                     </div>
 
-                    {isTargetSlot || isPickTarget ? (
-                      <div className={`unit-pick-beacon-pill ${isPickTarget ? 'is-active' : ''}`}>
-                        <span>{isPickTarget ? 'SCAN NOW' : 'PICK'}</span>
-                      </div>
-                    ) : (
+                    {!(isTargetSlot || isPickTarget) && (
                       <div
                         className="unit-pass-pill"
                         style={
@@ -2202,13 +2198,9 @@ export const CompartmentGrid: React.FC<CompartmentGridProps> = ({
                   {isTargetSlot || isPickTarget ? (
                     <div className={`pocket-footer-target-beacon ${isPickTarget ? 'is-active' : ''}`}>
                       <span>
-                        {isPickTarget
-                          ? enforceOrder && fifoRank
-                            ? `FIFO#${fifoRank}`
-                            : 'SELECTED'
-                          : enforceOrder && fifoRank
-                            ? `FIFO #${fifoRank}`
-                            : 'PICK NOW'}
+                        {enforceOrder && fifoRank
+                          ? `FIFO #${fifoRank}`
+                          : 'PICK NOW'}
                       </span>
                     </div>
                   ) : (

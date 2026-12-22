@@ -111,6 +111,8 @@ export const PickBinLayoutWorkspace: React.FC<PickBinLayoutWorkspaceProps> = ({
   const [isScanProcessing, setIsScanProcessing] = useState(false);
   const [autoSwitchOnScan, setAutoSwitchOnScan] = useState(true);
   const [switchBanner, setSwitchBanner] = useState<string | null>(null);
+  const [binScanQuery, setBinScanQuery] = useState('');
+  const [binScanError, setBinScanError] = useState<string | null>(null);
   const [pendingAutoPick, setPendingAutoPick] = useState<{
     huId: string;
     serialNumber: string;
@@ -684,6 +686,84 @@ export const PickBinLayoutWorkspace: React.FC<PickBinLayoutWorkspaceProps> = ({
     setPendingAutoPick(null);
   }, []);
 
+  const openedBinIds = useMemo(() => bins.map((b) => b.huId), [bins]);
+
+  const resolveOpenedBinMatch = useCallback(
+    (rawInput: string, allowUniqueSuffix = false) => {
+      const clean = rawInput.trim();
+      if (!clean) return null;
+      const upper = clean.toUpperCase();
+      const compact = upper.replace(/[^A-Z0-9]/g, '');
+
+      const exact = bins.find((b) => {
+        const bUpper = b.huId.toUpperCase();
+        const bCompact = bUpper.replace(/[^A-Z0-9]/g, '');
+        return bUpper === upper || bCompact === compact;
+      });
+      if (exact) return exact;
+
+      if (!allowUniqueSuffix || clean.length < 2) return null;
+      const strippedQuery = clean.replace(/^0+/, '');
+      const suffixMatches = bins.filter((b) => {
+        const bUpper = b.huId.toUpperCase();
+        const bNumeric = bUpper.replace(/^.*?(\d+)$/, '$1').replace(/^0+/, '');
+        return (
+          bUpper.endsWith(upper) ||
+          (strippedQuery.length > 0 && bNumeric === strippedQuery)
+        );
+      });
+      return suffixMatches.length === 1 ? suffixMatches[0] : null;
+    },
+    [bins]
+  );
+
+  const openMatchedBinByScan = useCallback(
+    (rawInput: string, allowUniqueSuffix = false): { handled: boolean; message?: string } => {
+      if (bins.length <= 1 || isScanProcessing) return { handled: false };
+      const matched = resolveOpenedBinMatch(rawInput, allowUniqueSuffix);
+      if (!matched) {
+        return { handled: false };
+      }
+      const st = computedByBin[matched.huId];
+      const pickedCount = st?.completedHistory.length ?? 0;
+      const totalCount =
+        st?.totalTargetCount ??
+        (matched.allocatedSerials?.length || matched.requestedQty || 0);
+      setSelectedActiveHuId(matched.huId);
+      setBinScanError(null);
+      setBinScanQuery('');
+      setSwitchBanner(
+        matched.huId === activeHuId
+          ? `Bin ${matched.huId} is already open (${pickedCount}/${totalCount} picked)`
+          : `Switched to Bin ${matched.huId} (${pickedCount}/${totalCount} picked)`
+      );
+      return { handled: true };
+    },
+    [bins.length, isScanProcessing, resolveOpenedBinMatch, computedByBin, activeHuId]
+  );
+
+  const handleBinScanInputChange = (val: string) => {
+    setBinScanQuery(val);
+    if (binScanError) setBinScanError(null);
+    if (isScanProcessing || !val.trim()) return;
+    // Auto-open immediately when barcode/input matches an exact opened Bin ID
+    const exactMatch = resolveOpenedBinMatch(val, false);
+    if (exactMatch) {
+      openMatchedBinByScan(val, false);
+    }
+  };
+
+  const handleBinScanSubmit = (e: React.FormEvent) => {
+    e.preventDefault();
+    if (isScanProcessing) return;
+    const clean = binScanQuery.trim();
+    if (!clean) return;
+    const res = openMatchedBinByScan(clean, true);
+    if (!res.handled) {
+      setBinScanError(`Bin "${clean}" is not in these ${bins.length} opened bins.`);
+    }
+  };
+
   if (authLoading || loading) {
     return (
       <Loader
@@ -763,6 +843,61 @@ export const PickBinLayoutWorkspace: React.FC<PickBinLayoutWorkspaceProps> = ({
           justify-content: space-between;
           gap: 10px;
           flex-wrap: wrap;
+        }
+
+        .bin-quick-scan-form {
+          display: inline-flex;
+          align-items: center;
+          gap: 4px;
+          background: #f8fafc;
+          border: 1.5px solid #cbd5e1;
+          border-radius: 7px;
+          padding: 2px 4px 2px 8px;
+          transition: border-color 0.14s ease, box-shadow 0.14s ease;
+        }
+
+        .bin-quick-scan-form:focus-within {
+          border-color: #d97706;
+          background: #ffffff;
+          box-shadow: 0 0 0 2px rgba(217, 119, 6, 0.15);
+        }
+
+        .bin-quick-scan-input {
+          border: none;
+          outline: none;
+          background: transparent;
+          width: 158px;
+          font-family: ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace;
+          font-size: 12px;
+          font-weight: 700;
+          color: #0f172a;
+        }
+
+        .bin-quick-scan-input::placeholder {
+          font-family: inherit;
+          font-weight: 500;
+          color: #94a3b8;
+        }
+
+        .bin-quick-scan-btn {
+          border: none;
+          background: #d97706;
+          color: #ffffff;
+          font-size: 11px;
+          font-weight: 700;
+          padding: 3px 9px;
+          border-radius: 5px;
+          cursor: pointer;
+          transition: background 0.14s ease;
+        }
+
+        .bin-quick-scan-btn:hover:not(:disabled) {
+          background: #b45309;
+        }
+
+        .bin-quick-scan-btn:disabled {
+          opacity: 0.5;
+          cursor: not-allowed;
         }
 
         .batch-tabs-grid {
@@ -1066,6 +1201,32 @@ export const PickBinLayoutWorkspace: React.FC<PickBinLayoutWorkspaceProps> = ({
 
             <div className="d-flex align-items-center gap-3 flex-wrap">
               {bins.length > 1 && (
+                <form
+                  onSubmit={handleBinScanSubmit}
+                  className="bin-quick-scan-form"
+                  title="Scan or enter a Bin ID (e.g. BIN-00504 or 504) to open its layout immediately"
+                >
+                  <Barcode size={14} className="text-warning flex-shrink-0" />
+                  <input
+                    type="text"
+                    className="bin-quick-scan-input"
+                    placeholder="Scan / Enter Bin ID..."
+                    value={binScanQuery}
+                    onChange={(e) => handleBinScanInputChange(e.target.value)}
+                    disabled={isScanProcessing}
+                    aria-label="Scan or enter Bin ID to open"
+                  />
+                  <button
+                    type="submit"
+                    className="bin-quick-scan-btn"
+                    disabled={isScanProcessing || !binScanQuery.trim()}
+                  >
+                    Open
+                  </button>
+                </form>
+              )}
+
+              {bins.length > 1 && (
                 <button
                   type="button"
                   className={`auto-switch-pill ${autoSwitchOnScan ? 'enabled' : ''}`}
@@ -1168,6 +1329,32 @@ export const PickBinLayoutWorkspace: React.FC<PickBinLayoutWorkspaceProps> = ({
               );
             })}
           </div>
+
+          {binScanError && (
+            <div
+              className="px-2 py-1 rounded border d-flex align-items-center justify-content-between gap-2"
+              style={{
+                background: '#fef2f2',
+                borderColor: '#fecaca',
+                color: '#991b1b',
+                fontSize: '11.5px',
+                fontWeight: 600,
+              }}
+            >
+              <span className="d-inline-flex align-items-center gap-2">
+                <AlertCircle size={13} />
+                {binScanError}
+              </span>
+              <button
+                type="button"
+                className="btn btn-sm btn-link p-0 text-danger"
+                onClick={() => setBinScanError(null)}
+                aria-label="Dismiss bin scan error"
+              >
+                <X size={13} />
+              </button>
+            </div>
+          )}
 
           {switchBanner && (
             <div
@@ -1453,6 +1640,12 @@ export const PickBinLayoutWorkspace: React.FC<PickBinLayoutWorkspaceProps> = ({
               onBackToPlan={() => void navigateBackToPlan()}
               onProcessingChange={setIsScanProcessing}
               otherOpenedBinSerials={otherOpenedBinSerials}
+              openedBinIds={bins.length > 1 ? openedBinIds : undefined}
+              onSwitchToBinHuId={
+                bins.length > 1
+                  ? (raw) => openMatchedBinByScan(raw, false)
+                  : undefined
+              }
               onFindAndPickInOtherBin={
                 bins.length > 1 ? handleFindAndPickInOtherBin : undefined
               }
