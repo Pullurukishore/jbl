@@ -138,6 +138,8 @@ function buildAgingQueryOptions(body = {}, { forceKanban = false } = {}) {
     let huRequired = false;
     let compWhere = null;
     let compRequired = false;
+    let pickWhere = null;
+    let pickRequired = false;
 
     // 1. Pick Status filter
     if (pickStatus === 'ACTIVE') {
@@ -230,7 +232,10 @@ function buildAgingQueryOptions(body = {}, { forceKanban = false } = {}) {
         ];
     }
 
-    // 7. Inbound Date range on scanned_at
+    // 7. Automatic Date range filter:
+    //    - PICKED / KANBAN-OUT -> Outbound Pick time (pick.scanned_at)
+    //    - In-stock / Inbound process -> Inbound PUT time (put.scanned_at)
+    //    - ALL statuses & ALL / Any Kanban -> either Inbound OR Outbound Pick time in range
     if (startDate || endDate) {
         const dateFilter = {};
         if (startDate) {
@@ -242,7 +247,24 @@ function buildAgingQueryOptions(body = {}, { forceKanban = false } = {}) {
             if (parsedEnd) dateFilter[Op.lte] = parsedEnd;
         }
         if (Reflect.ownKeys(dateFilter).length > 0) {
-            andClauses.push({ scanned_at: dateFilter });
+            const isOutboundOnly = pickStatus === 'PICKED' || processStatus === 'KANBAN-OUT';
+            const isInboundOnly =
+                ['ACTIVE', 'AVAILABLE', 'HOLD'].includes(pickStatus) ||
+                ['KANBAN-IN', 'KANBAN-RTN', 'STANDARD_PUT'].includes(processStatus);
+
+            if (isOutboundOnly) {
+                pickWhere = { scanned_at: dateFilter };
+                pickRequired = true;
+            } else if (isInboundOnly || forceKanban) {
+                andClauses.push({ scanned_at: dateFilter });
+            } else {
+                andClauses.push({
+                    [Op.or]: [
+                        { scanned_at: dateFilter },
+                        db.sequelize.where(db.sequelize.col('pick.scanned_at'), dateFilter)
+                    ]
+                });
+            }
         }
     }
 
@@ -317,19 +339,29 @@ function buildAgingQueryOptions(body = {}, { forceKanban = false } = {}) {
         }
     }
 
-    if (andClauses.length === 1) {
+    if (andClauses.length === 1 && andClauses[0].scanned_at) {
         whereClause.scanned_at = andClauses[0].scanned_at;
-    } else if (andClauses.length > 1) {
+    } else if (andClauses.length > 0) {
         whereClause[Op.and] = andClauses;
     }
 
     // 10. Sorting mapping
-    const allowedSort = ['scanned_at', 'birth_date', 'serial_number', 'model_number', 'pick_status', 'scanned_by'];
+    const allowedSort = ['scanned_at', 'pick_scanned_at', 'birth_date', 'serial_number', 'model_number', 'pick_status', 'scanned_by'];
     const safeSortField = allowedSort.includes(sortField) ? sortField : 'scanned_at';
     const safeSortDir = sortDirection?.toUpperCase() === 'DESC' ? 'DESC' : 'ASC';
-    const orderClause = safeSortField === 'birth_date'
-        ? [[safeSortField, `${safeSortDir} NULLS LAST`]]
-        : [[safeSortField, safeSortDir]];
+    const isPostgres = dialect === 'postgres';
+    let orderClause;
+    if (safeSortField === 'pick_scanned_at') {
+        orderClause = isPostgres
+            ? [[db.pick, 'scanned_at', `${safeSortDir} NULLS LAST`]]
+            : [[db.pick, 'scanned_at', safeSortDir]];
+    } else if (safeSortField === 'birth_date') {
+        orderClause = isPostgres
+            ? [[safeSortField, `${safeSortDir} NULLS LAST`]]
+            : [[safeSortField, safeSortDir]];
+    } else {
+        orderClause = [[safeSortField, safeSortDir]];
+    }
 
     return {
         whereClause,
@@ -337,6 +369,8 @@ function buildAgingQueryOptions(body = {}, { forceKanban = false } = {}) {
         huRequired,
         compWhere,
         compRequired,
+        pickWhere,
+        pickRequired,
         orderClause,
         now
     };
@@ -528,6 +562,8 @@ exports.getSerialAgingList = asyncHandler(async (req, res) => {
             huRequired,
             compWhere,
             compRequired,
+            pickWhere,
+            pickRequired,
             orderClause,
             now
         } = buildAgingQueryOptions(req.body || {});
@@ -550,7 +586,7 @@ exports.getSerialAgingList = asyncHandler(async (req, res) => {
                     {
                         model: db.pick,
                         attributes: ['id', 'scanned_at'],
-                        required: false
+                        ...(pickWhere ? { where: pickWhere, required: pickRequired } : { required: false })
                     }
                 ],
                 order: orderClause
@@ -647,6 +683,8 @@ exports.getKanbanAgingList = asyncHandler(async (req, res) => {
             huRequired,
             compWhere,
             compRequired,
+            pickWhere,
+            pickRequired,
             orderClause,
             now
         } = buildAgingQueryOptions(req.body || {}, { forceKanban: true });
@@ -664,6 +702,11 @@ exports.getKanbanAgingList = asyncHandler(async (req, res) => {
                         model: db.compartment,
                         attributes: ['id', 'compartment_number', 'status'],
                         ...(compWhere ? { where: compWhere, required: compRequired } : {})
+                    },
+                    {
+                        model: db.pick,
+                        attributes: ['id', 'scanned_at'],
+                        ...(pickWhere ? { where: pickWhere, required: pickRequired } : { required: false })
                     }
                 ],
                 order: orderClause
@@ -720,6 +763,8 @@ exports.getAgingExportData = asyncHandler(async (req, res) => {
             huRequired,
             compWhere,
             compRequired,
+            pickWhere,
+            pickRequired,
             orderClause,
             now
         } = buildAgingQueryOptions(req.body || {});
@@ -750,7 +795,8 @@ exports.getAgingExportData = asyncHandler(async (req, res) => {
                 },
                 {
                     model: db.pick,
-                    attributes: ['id', 'scanned_at']
+                    attributes: ['id', 'scanned_at'],
+                    ...(pickWhere ? { where: pickWhere, required: pickRequired } : { required: false })
                 }
             ],
             order: orderClause,
@@ -934,6 +980,8 @@ async function streamAgingRows(queryOptions, isClientConnected, onBatch) {
         huRequired,
         compWhere,
         compRequired,
+        pickWhere,
+        pickRequired,
         orderClause
     } = queryOptions;
 
@@ -965,7 +1013,7 @@ async function streamAgingRows(queryOptions, isClientConnected, onBatch) {
             {
                 model: db.pick,
                 attributes: ['id', 'scanned_at'],
-                required: false
+                ...(pickWhere ? { where: pickWhere, required: pickRequired } : { required: false })
             }
         ],
         order: orderClause

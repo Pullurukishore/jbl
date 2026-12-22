@@ -223,6 +223,7 @@ export default function ReportsPage() {
   // Table Data
   const [data, setData] = useState<SerialAgingItem[]>([]);
   const [tableLoading, setTableLoading] = useState(true);
+  const [tableError, setTableError] = useState<string | null>(null);
   const [page, setPage] = useState(1);
   const [pageSize, setPageSize] = useState(100);
   const [totalPages, setTotalPages] = useState(1);
@@ -245,7 +246,7 @@ export default function ReportsPage() {
   const [debouncedScannedBy, setDebouncedScannedBy] = useState('');
   const [operatorsList, setOperatorsList] = useState<string[]>(['Admin']);
   const [pickStatus, setPickStatus] = useState<string>('ALL'); // Default: 'ALL' (All Statuses)
-  const [processStatus, setProcessStatus] = useState<string>('ALL'); // 'ALL', 'KANBAN_ONLY', 'KANBAN-IN', 'KANBAN-RTN', 'STANDARD_PUT'
+  const [processStatus, setProcessStatus] = useState<string>('ALL'); // 'ALL', 'KANBAN_ONLY', 'KANBAN-IN', 'KANBAN-RTN', 'KANBAN-OUT', 'STANDARD_PUT'
   const [ageBucket, setAgeBucket] = useState<AgeBucket>('ALL');
   const [startDate, setStartDate] = useState('');
   const [startTime, setStartTime] = useState('');
@@ -401,6 +402,7 @@ export default function ReportsPage() {
 
       if (hasInvalidDateInput) {
         setData([]);
+        setTableError(null);
         setTotalPages(1);
         setTotalItems(0);
         setTableLoading(false);
@@ -409,6 +411,7 @@ export default function ReportsPage() {
 
       try {
         setTableLoading(true);
+        setTableError(null);
 
         const res = await apiPost<SerialAgingResponse>('/report/aging/serial', {
           search: debouncedSearch,
@@ -438,6 +441,12 @@ export default function ReportsPage() {
         if (seq !== reqSeqRef.current) return;
         console.error('Failed to fetch aging report data:', err);
         setData([]);
+        setTotalItems(0);
+        setTableError(
+          err instanceof Error && err.message
+            ? err.message
+            : 'Failed to load inventory report records. Please try again.'
+        );
       } finally {
         if (seq === reqSeqRef.current) {
           setTableLoading(false);
@@ -569,6 +578,77 @@ export default function ReportsPage() {
     return null;
   }, [startDate, startTime, startBoundary, endDate, endTime, endBoundary]);
 
+  // Keep Pick Status, Process & Sort mutually compatible
+  const handlePickStatusSelect = useCallback(
+    (nextPick: string) => {
+      setPickStatus(nextPick);
+      if (nextPick === 'PICKED') {
+        if (
+          processStatus === 'KANBAN-IN' ||
+          processStatus === 'KANBAN-RTN' ||
+          processStatus === 'STANDARD_PUT'
+        ) {
+          setProcessStatus('ALL');
+        }
+        setAgeBucket('ALL');
+        if (sortField === 'scanned_at' && sortDirection === 'ASC') {
+          setSortField('pick_scanned_at');
+          setSortDirection('DESC');
+        }
+      } else if (nextPick === 'ACTIVE' || nextPick === 'AVAILABLE' || nextPick === 'HOLD') {
+        if (processStatus === 'KANBAN-OUT') {
+          setProcessStatus('ALL');
+        }
+        if (sortField === 'pick_scanned_at') {
+          setSortField('scanned_at');
+          setSortDirection('ASC');
+        }
+      } else if (nextPick === 'ALL' && processStatus !== 'KANBAN-OUT') {
+        if (sortField === 'pick_scanned_at') {
+          setSortField('scanned_at');
+          setSortDirection('ASC');
+        }
+      }
+      setPage(1);
+    },
+    [processStatus, sortField, sortDirection]
+  );
+
+  const handleProcessStatusSelect = useCallback(
+    (nextProcess: string) => {
+      setProcessStatus(nextProcess);
+      if (nextProcess === 'KANBAN-OUT') {
+        if (pickStatus === 'ACTIVE' || pickStatus === 'AVAILABLE' || pickStatus === 'HOLD') {
+          setPickStatus('PICKED');
+        }
+        setAgeBucket('ALL');
+        if (sortField === 'scanned_at' && sortDirection === 'ASC') {
+          setSortField('pick_scanned_at');
+          setSortDirection('DESC');
+        }
+      } else if (
+        nextProcess === 'KANBAN-IN' ||
+        nextProcess === 'KANBAN-RTN' ||
+        nextProcess === 'STANDARD_PUT'
+      ) {
+        if (pickStatus === 'PICKED') {
+          setPickStatus('ALL');
+        }
+        if (sortField === 'pick_scanned_at') {
+          setSortField('scanned_at');
+          setSortDirection('ASC');
+        }
+      } else if (nextProcess === 'ALL' && pickStatus !== 'PICKED') {
+        if (sortField === 'pick_scanned_at') {
+          setSortField('scanned_at');
+          setSortDirection('ASC');
+        }
+      }
+      setPage(1);
+    },
+    [pickStatus, sortField, sortDirection]
+  );
+
   // Reset Filters
   const handleResetFilters = () => {
     setSearchQuery('');
@@ -588,6 +668,7 @@ export default function ReportsPage() {
     setEndDate('');
     setEndTime('');
     setDatePreset('all');
+    setTableError(null);
     setSortField('scanned_at');
     setSortDirection('ASC');
     setPage(1);
@@ -2384,12 +2465,16 @@ export default function ReportsPage() {
           }`}
           onClick={() => {
             if (pickStatus === 'ACTIVE' && processStatus === 'ALL') {
-              setPickStatus('ALL');
+              handlePickStatusSelect('ALL');
             } else {
-              setPickStatus('ACTIVE');
               setProcessStatus('ALL');
+              setPickStatus('ACTIVE');
+              if (sortField === 'pick_scanned_at') {
+                setSortField('scanned_at');
+                setSortDirection('ASC');
+              }
+              setPage(1);
             }
-            setPage(1);
           }}
           title="Click to filter active stock in Kardex (click again for All Statuses)"
         >
@@ -2409,8 +2494,7 @@ export default function ReportsPage() {
         <div
           className={`kpi-card kpi-card-emerald ${pickStatus === 'AVAILABLE' ? 'active' : ''}`}
           onClick={() => {
-            setPickStatus((prev) => (prev === 'AVAILABLE' ? 'ALL' : 'AVAILABLE'));
-            setPage(1);
+            handlePickStatusSelect(pickStatus === 'AVAILABLE' ? 'ALL' : 'AVAILABLE');
           }}
           title="Click to filter by Available stock"
         >
@@ -2428,8 +2512,7 @@ export default function ReportsPage() {
         <div
           className={`kpi-card kpi-card-amber ${pickStatus === 'HOLD' ? 'active' : ''}`}
           onClick={() => {
-            setPickStatus((prev) => (prev === 'HOLD' ? 'ALL' : 'HOLD'));
-            setPage(1);
+            handlePickStatusSelect(pickStatus === 'HOLD' ? 'ALL' : 'HOLD');
           }}
           title="Click to filter by Hold / QA stock"
         >
@@ -2447,8 +2530,7 @@ export default function ReportsPage() {
         <div
           className={`kpi-card kpi-card-slate ${pickStatus === 'PICKED' ? 'active' : ''}`}
           onClick={() => {
-            setPickStatus((prev) => (prev === 'PICKED' ? 'ALL' : 'PICKED'));
-            setPage(1);
+            handlePickStatusSelect(pickStatus === 'PICKED' ? 'ALL' : 'PICKED');
           }}
           title="Click to filter by Picked orders"
         >
@@ -2470,13 +2552,17 @@ export default function ReportsPage() {
               : ''
           }`}
           onClick={() => {
-            const isKanban = processStatus === 'KANBAN_ONLY' || processStatus === 'KANBAN-IN';
+            const isKanban = (processStatus === 'KANBAN_ONLY' || processStatus === 'KANBAN-IN') && pickStatus !== 'PICKED';
             if (isKanban) {
               setProcessStatus('ALL');
               setPickStatus('ALL');
             } else {
               setProcessStatus('KANBAN_ONLY');
               setPickStatus('ACTIVE');
+              if (sortField === 'pick_scanned_at') {
+                setSortField('scanned_at');
+                setSortDirection('ASC');
+              }
             }
             setPage(1);
           }}
@@ -2581,10 +2667,7 @@ export default function ReportsPage() {
           <select
             className="filter-select"
             value={pickStatus}
-            onChange={(e) => {
-              setPickStatus(e.target.value);
-              setPage(1);
-            }}
+            onChange={(e) => handlePickStatusSelect(e.target.value)}
             title="Filter by Kardex pick/stock status"
           >
             <option value="ALL">All Statuses</option>
@@ -2618,13 +2701,10 @@ export default function ReportsPage() {
           <select
             className="filter-select"
             value={processStatus}
-            onChange={(e) => {
-              setProcessStatus(e.target.value);
-              setPage(1);
-            }}
-            title="Filter by inbound process type"
+            onChange={(e) => handleProcessStatusSelect(e.target.value)}
+            title="Filter by process flow (Kanban-In, Kanban-Out, Returns, Standard PUT)"
           >
-            <option value="ALL">All Inbound Processes</option>
+            <option value="ALL">All Processes</option>
             <option value="KANBAN-IN">KANBAN-IN</option>
             <option value="KANBAN-RTN">KANBAN-RTN (Returns)</option>
             <option value="KANBAN-OUT">KANBAN-OUT (Picked)</option>
@@ -2646,6 +2726,8 @@ export default function ReportsPage() {
           >
             <option value="scanned_at:ASC">FIFO Priority (Oldest Inbound First)</option>
             <option value="scanned_at:DESC">Newest Inbound First</option>
+            <option value="pick_scanned_at:DESC">Newest Outbound Pick First</option>
+            <option value="pick_scanned_at:ASC">Oldest Outbound Pick First</option>
             <option value="birth_date:ASC">Oldest PCB (SMT Birth Date)</option>
             <option value="birth_date:DESC">Newest PCB (SMT Birth Date)</option>
             <option value="serial_number:ASC">Serial Number (A → Z)</option>
@@ -2658,13 +2740,13 @@ export default function ReportsPage() {
         {/* Row 2: Timeline Filter, Active Counter & Reset */}
         <div className="filters-secondary-row">
           <div className="date-section">
-            <span className="filter-label">
+            <span className="filter-label" title="Automatically filters by Pick date for Picked / KANBAN-OUT, Inbound date for In-Stock / KANBAN-IN, or either date when All is selected">
               <Calendar size={13} />
-              <span>Inbound Date:</span>
+              <span>Date:</span>
             </span>
 
-            {/* Quick Inbound Date Presets */}
-            <div className="date-preset-group" role="group" aria-label="Inbound Date Quick Presets">
+            {/* Quick Date Presets */}
+            <div className="date-preset-group" role="group" aria-label="Date Quick Presets">
               {[
                 { key: 'all' as const, label: 'All' },
                 { key: 'today' as const, label: 'Today' },
@@ -2838,14 +2920,30 @@ export default function ReportsPage() {
           <div style={{ padding: '3.5rem 0' }}>
             <Loader message="Loading aging records..." />
           </div>
+        ) : tableError ? (
+          <div style={{ padding: '2rem 1rem' }}>
+            <EmptyState
+              title="Failed to load report records"
+              description={tableError}
+              action={
+                <button
+                  className="btn-outline-action"
+                  onClick={() => fetchAgingData(page, pageSize)}
+                  style={{ marginTop: '0.5rem' }}
+                >
+                  <RefreshCw size={12} /> Retry
+                </button>
+              }
+            />
+          </div>
         ) : data.length === 0 ? (
           <div style={{ padding: '2rem 1rem' }}>
             <EmptyState
-              title={hasInvalidDateInput ? 'Invalid Inbound Date range' : 'No records found'}
+              title={hasInvalidDateInput ? 'Invalid Date range' : 'No records found'}
               description={
                 hasInvalidDateInput
-                  ? dateRangeInfo?.text || 'Please enter a valid Inbound Date range where Start is before End.'
-                  : 'No serial numbers match the selected criteria. Try adjusting your search query, bin filter, inbound date, or clearing active filters.'
+                  ? dateRangeInfo?.text || 'Please enter a valid date range where Start is before End.'
+                  : 'No serial numbers match the selected criteria. Try adjusting your search query, bin filter, date range, or clearing active filters.'
               }
               action={
                 <button className="btn-outline-action" onClick={handleResetFilters} style={{ marginTop: '0.5rem' }}>
@@ -2923,8 +3021,20 @@ export default function ReportsPage() {
                     IN Date & Time {sortField === 'scanned_at' && (sortDirection === 'ASC' ? '↑' : '↓')}
                   </th>
                   {/* OUT Date & Time */}
-                  <th className="text-center" title="Outbound Pick Date & Time">
-                    OUT Date & Time
+                  <th
+                    className="sortable-th text-center"
+                    onClick={() => {
+                      if (sortField === 'pick_scanned_at') {
+                        setSortDirection(sortDirection === 'ASC' ? 'DESC' : 'ASC');
+                      } else {
+                        setSortField('pick_scanned_at');
+                        setSortDirection('DESC');
+                      }
+                      setPage(1);
+                    }}
+                    title="Outbound Pick Date & Time"
+                  >
+                    OUT Date & Time {sortField === 'pick_scanned_at' && (sortDirection === 'ASC' ? '↑' : '↓')}
                   </th>
                   {/* 1. Birth to Kanban IN */}
                   <th title="Pre-Storage Dwell: Birth to Kanban IN">Birth → IN</th>
