@@ -32,6 +32,7 @@ import {
   ChevronDown,
   ChevronUp,
   ArrowUpDown,
+  Copy,
 } from 'lucide-react';
 
 interface AvailableInventoryItem {
@@ -132,6 +133,7 @@ export default function PickWorkstationPage() {
   const [binSortBy, setBinSortBy] = useState<'FIFO' | 'QTY_DESC' | 'QTY_ASC' | 'HU_ASC'>('FIFO');
   const [binStatusFilter, setBinStatusFilter] = useState<'ALL' | 'UNPICKED' | 'SELECTED' | 'PICKED'>('ALL');
   const [expandedBinHuIds, setExpandedBinHuIds] = useState<string[]>([]);
+  const [copiedKey, setCopiedKey] = useState<string | null>(null);
 
   // ==========================================
   // MODE 2: Select Specific Serials from Inventory
@@ -167,12 +169,19 @@ export default function PickWorkstationPage() {
   const logsEndRef = useRef<HTMLDivElement>(null);
   const autoCheckTimeoutRef = useRef<NodeJS.Timeout | null>(null);
   const selectTargetQtyRef = useRef<number>(1);
+  const copyTimerRef = useRef<NodeJS.Timeout | null>(null);
 
   useEffect(() => {
     if (!authLoading && !canPick) {
       router.replace('/error/403');
     }
   }, [authLoading, canPick, router]);
+
+  useEffect(() => {
+    return () => {
+      if (copyTimerRef.current) clearTimeout(copyTimerRef.current);
+    };
+  }, []);
 
   useEffect(() => {
     if (pickMode === 'quick') {
@@ -209,6 +218,7 @@ export default function PickWorkstationPage() {
     setBinSortBy('FIFO');
     setBinStatusFilter('ALL');
     setExpandedBinHuIds([]);
+    setCopiedKey(null);
 
     setSelectModelInput('');
     setResolvedSelectModel(null);
@@ -642,6 +652,78 @@ export default function PickWorkstationPage() {
       return;
     }
     executeBinPick(planSelectionSummary.selectedBin);
+  };
+
+  // Copy Bin ID, Qty, and Serial Numbers & Slots (with secure-context + HTTP LAN fallback)
+  const copyTextToClipboard = async (text: string, key: string) => {
+    let copied = false;
+    try {
+      if (typeof navigator !== 'undefined' && navigator.clipboard && window.isSecureContext) {
+        await navigator.clipboard.writeText(text);
+        copied = true;
+      }
+    } catch {
+      copied = false;
+    }
+
+    if (!copied && typeof document !== 'undefined') {
+      const textarea = document.createElement('textarea');
+      textarea.value = text;
+      textarea.setAttribute('readonly', '');
+      textarea.style.position = 'fixed';
+      textarea.style.top = '-9999px';
+      textarea.style.left = '-9999px';
+      document.body.appendChild(textarea);
+      textarea.select();
+      try {
+        copied = document.execCommand('copy');
+      } catch {
+        copied = false;
+      }
+      document.body.removeChild(textarea);
+    }
+
+    if (copied) {
+      setCopiedKey(key);
+      if (copyTimerRef.current) clearTimeout(copyTimerRef.current);
+      copyTimerRef.current = setTimeout(() => setCopiedKey(null), 1800);
+    } else {
+      setErrorMsg('Clipboard copy failed in this browser.');
+    }
+  };
+
+  const formatBinSupplyRow = (bin: PickPlanBin) => {
+    const cleanCell = (val: string) => val.replace(/[\t\r\n]+/g, ' ').trim();
+    const binLabel = cleanCell(bin.hu_id === 'NO_BIN' ? 'Outside' : bin.hu_id);
+    const serialsText = bin.items
+      .map((it) => {
+        const slotTag = it.compartment_number ? `#${it.compartment_number}` : 'D';
+        const statusTag =
+          it.pick_status === 'HOLD'
+            ? ' (HOLD)'
+            : it.process_status?.toUpperCase().includes('RTN')
+            ? ' (RTN)'
+            : '';
+        return cleanCell(`${slotTag} ${it.serial_number}${statusTag}`);
+      })
+      .join(', ');
+    return `${binLabel}\t${bin.qty}\t${serialsText}`;
+  };
+
+  const handleCopyBinName = (rawHuId: string, scopeKey?: string) => {
+    const label = rawHuId === 'NO_BIN' ? 'Outside' : rawHuId;
+    void copyTextToClipboard(label, scopeKey || `bin:${rawHuId}`);
+  };
+
+  const handleCopyBinRow = (bin: PickPlanBin) => {
+    void copyTextToClipboard(formatBinSupplyRow(bin), `row:${bin.hu_id}`);
+  };
+
+  const handleCopyAllBins = () => {
+    if (filteredPlanBins.length === 0) return;
+    const header = 'Bin ID\tQty\tSerial Numbers & Slots';
+    const body = filteredPlanBins.map(formatBinSupplyRow).join('\n');
+    void copyTextToClipboard(`${header}\n${body}`, 'table:all');
   };
 
   // Mode 1: Finish Session Early ("Take Half Only")
@@ -1658,6 +1740,95 @@ export default function PickWorkstationPage() {
           transform: none;
         }
 
+        .btn-copy-table {
+          height: 28px;
+          padding: 0 10px;
+          border-radius: 6px;
+          font-size: 11.5px;
+          font-weight: 700;
+          display: inline-flex;
+          align-items: center;
+          gap: 5px;
+          background: #ffffff;
+          color: #334155;
+          border: 1px solid #cbd5e1;
+          cursor: pointer;
+          transition: all 0.14s ease;
+        }
+
+        .btn-copy-table:hover:not(:disabled) {
+          background: #f8fafc;
+          border-color: #94a3b8;
+          color: #0f172a;
+        }
+
+        .btn-copy-table.copied {
+          background: #dcfce7;
+          border-color: #86efac;
+          color: #166534;
+        }
+
+        .btn-copy-table:disabled {
+          opacity: 0.5;
+          cursor: not-allowed;
+        }
+
+        .btn-row-copy {
+          width: 30px;
+          height: 30px;
+          padding: 0;
+          border-radius: 7px;
+          display: inline-flex;
+          align-items: center;
+          justify-content: center;
+          background: #f8fafc;
+          color: #475569;
+          border: 1.5px solid #cbd5e1;
+          cursor: pointer;
+          transition: all 0.14s ease;
+          flex-shrink: 0;
+        }
+
+        .btn-row-copy:hover {
+          background: #eff6ff;
+          border-color: #93c5fd;
+          color: #1d4ed8;
+        }
+
+        .btn-row-copy.copied {
+          background: #dcfce7;
+          border-color: #86efac;
+          color: #15803d;
+        }
+
+        .btn-inline-copy {
+          width: 22px;
+          height: 22px;
+          padding: 0;
+          border-radius: 5px;
+          display: inline-flex;
+          align-items: center;
+          justify-content: center;
+          background: transparent;
+          color: #64748b;
+          border: 1px solid transparent;
+          cursor: pointer;
+          transition: all 0.12s ease;
+          flex-shrink: 0;
+        }
+
+        .btn-inline-copy:hover {
+          background: #eff6ff;
+          border-color: #bfdbfe;
+          color: #1d4ed8;
+        }
+
+        .btn-inline-copy.copied {
+          background: #dcfce7;
+          border-color: #86efac;
+          color: #15803d;
+        }
+
         .bin-bottom-action-bar.is-sticky {
           position: sticky;
           bottom: 8px;
@@ -2011,9 +2182,26 @@ export default function PickWorkstationPage() {
                       </strong>
                     </div>
 
-                    <span className="badge bg-secondary-subtle text-secondary border" style={{ fontSize: '11px' }}>
-                      {Object.keys(pickedBins).length} / {pickPlan.bins.length} Bins Picked
-                    </span>
+                    <div className="d-flex align-items-center gap-2 flex-wrap">
+                      <button
+                        type="button"
+                        className={`btn-copy-table ${copiedKey === 'table:all' ? 'copied' : ''}`}
+                        onClick={handleCopyAllBins}
+                        disabled={filteredPlanBins.length === 0}
+                        title={`Copy Bin ID, Qty & Serial Numbers for ${filteredPlanBins.length} displayed bin(s) (Excel/TSV format)`}
+                      >
+                        {copiedKey === 'table:all' ? <Check size={13} /> : <Copy size={13} />}
+                        <span>
+                          {copiedKey === 'table:all'
+                            ? `Copied ${filteredPlanBins.length} Bin${filteredPlanBins.length > 1 ? 's' : ''}!`
+                            : `Copy Table (${filteredPlanBins.length})`}
+                        </span>
+                      </button>
+
+                      <span className="badge bg-secondary-subtle text-secondary border" style={{ fontSize: '11px' }}>
+                        {Object.keys(pickedBins).length} / {pickPlan.bins.length} Bins Picked
+                      </span>
+                    </div>
                   </div>
 
                   {/* Multi-Bin Search, Sort & Manual Selection Toolbar */}
@@ -2136,11 +2324,11 @@ export default function PickWorkstationPage() {
                             <th style={{ width: '36px', textAlign: 'center' }} title="Select one bin to pick">
                               Sel
                             </th>
-                            <th style={{ width: '155px' }}>Bin ID</th>
+                            <th style={{ width: '176px' }}>Bin ID</th>
                             <th style={{ width: '58px', textAlign: 'center' }}>Qty</th>
                             <th>Serial Numbers &amp; Slots</th>
                             <th style={{ width: '100px', textAlign: 'center' }}>Status</th>
-                            <th style={{ width: '138px', textAlign: 'right' }}>Pick Action</th>
+                            <th style={{ width: '170px', textAlign: 'right' }}>Pick Action</th>
                           </tr>
                         </thead>
                         <tbody>
@@ -2206,6 +2394,18 @@ export default function PickWorkstationPage() {
                                       <span className="fw-bold font-monospace text-dark" style={{ fontSize: '12px' }}>
                                         {bin.hu_id === 'NO_BIN' ? 'Outside' : bin.hu_id}
                                       </span>
+                                      <button
+                                        type="button"
+                                        className={`btn-inline-copy ${copiedKey === `bin:${bin.hu_id}` ? 'copied' : ''}`}
+                                        onClick={(e) => {
+                                          e.stopPropagation();
+                                          handleCopyBinName(bin.hu_id);
+                                        }}
+                                        title={`Copy Bin ID (${bin.hu_id === 'NO_BIN' ? 'Outside' : bin.hu_id})`}
+                                        aria-label={`Copy Bin ID ${bin.hu_id === 'NO_BIN' ? 'Outside' : bin.hu_id}`}
+                                      >
+                                        {copiedKey === `bin:${bin.hu_id}` ? <Check size={11} /> : <Copy size={11} />}
+                                      </button>
                                     </div>
                                     {(holdCount > 0 || rtnCount > 0) && (
                                       <div className="d-flex align-items-center gap-1 flex-wrap">
@@ -2343,58 +2543,73 @@ export default function PickWorkstationPage() {
 
                                 {/* Action */}
                                 <td style={{ textAlign: 'right', whiteSpace: 'nowrap' }}>
-                                  {isPicked && pickedData?.pickId ? (
+                                  <div className="d-inline-flex align-items-center justify-content-end gap-1">
                                     <button
                                       type="button"
-                                      className="btn-row-pick picked"
+                                      className={`btn-row-copy ${copiedKey === `row:${bin.hu_id}` ? 'copied' : ''}`}
                                       onClick={(e) => {
                                         e.stopPropagation();
-                                        handleDownloadFileById(pickedData.pickId);
+                                        handleCopyBinRow(bin);
                                       }}
-                                      disabled={isDownloading}
-                                      title={`Download generated pick file (${pickedData.fileName})`}
+                                      title={`Copy Bin ID, Qty & all ${bin.items.length} Serial(s) for ${bin.hu_id === 'NO_BIN' ? 'Outside' : bin.hu_id}`}
+                                      aria-label={`Copy ${bin.hu_id} supply details`}
                                     >
-                                      <Download size={12} />
-                                      <span>Pick File</span>
+                                      {copiedKey === `row:${bin.hu_id}` ? <Check size={13} /> : <Copy size={13} />}
                                     </button>
-                                  ) : isCurrentlyPicking ? (
-                                    <button
-                                      type="button"
-                                      className="btn-row-pick picking"
-                                      disabled={true}
-                                    >
-                                      <Loader2 size={12} className="spin-animation" />
-                                      <span>Picking...</span>
-                                    </button>
-                                  ) : isSelected ? (
-                                    <button
-                                      type="button"
-                                      className="btn-row-pick checked"
-                                      onClick={(e) => {
-                                        e.stopPropagation();
-                                        executeBinPick(bin);
-                                      }}
-                                      disabled={isProcessing}
-                                      title={`Pick checked bin ${bin.hu_id} (${bin.qty} units) → Generate File`}
-                                    >
-                                      <PackageMinus size={12} />
-                                      <span>{`Pick (${bin.qty})`}</span>
-                                    </button>
-                                  ) : (
-                                    <button
-                                      type="button"
-                                      className={`btn-row-pick unchecked ${planSelectionSummary.selectedBin ? 'dimmed-unselected' : ''}`}
-                                      onClick={(e) => {
-                                        e.stopPropagation();
-                                        executeBinPick(bin);
-                                      }}
-                                      disabled={isProcessing}
-                                      title={`Pick ${bin.hu_id} (${bin.qty} units)`}
-                                    >
-                                      <PackageMinus size={12} />
-                                      <span>{`Pick (${bin.qty})`}</span>
-                                    </button>
-                                  )}
+
+                                    {isPicked && pickedData?.pickId ? (
+                                      <button
+                                        type="button"
+                                        className="btn-row-pick picked"
+                                        onClick={(e) => {
+                                          e.stopPropagation();
+                                          handleDownloadFileById(pickedData.pickId);
+                                        }}
+                                        disabled={isDownloading}
+                                        title={`Download generated pick file (${pickedData.fileName})`}
+                                      >
+                                        <Download size={12} />
+                                        <span>Pick File</span>
+                                      </button>
+                                    ) : isCurrentlyPicking ? (
+                                      <button
+                                        type="button"
+                                        className="btn-row-pick picking"
+                                        disabled={true}
+                                      >
+                                        <Loader2 size={12} className="spin-animation" />
+                                        <span>Picking...</span>
+                                      </button>
+                                    ) : isSelected ? (
+                                      <button
+                                        type="button"
+                                        className="btn-row-pick checked"
+                                        onClick={(e) => {
+                                          e.stopPropagation();
+                                          executeBinPick(bin);
+                                        }}
+                                        disabled={isProcessing}
+                                        title={`Pick checked bin ${bin.hu_id} (${bin.qty} units) → Generate File`}
+                                      >
+                                        <PackageMinus size={12} />
+                                        <span>{`Pick (${bin.qty})`}</span>
+                                      </button>
+                                    ) : (
+                                      <button
+                                        type="button"
+                                        className={`btn-row-pick unchecked ${planSelectionSummary.selectedBin ? 'dimmed-unselected' : ''}`}
+                                        onClick={(e) => {
+                                          e.stopPropagation();
+                                          executeBinPick(bin);
+                                        }}
+                                        disabled={isProcessing}
+                                        title={`Pick ${bin.hu_id} (${bin.qty} units)`}
+                                      >
+                                        <PackageMinus size={12} />
+                                        <span>{`Pick (${bin.qty})`}</span>
+                                      </button>
+                                    )}
+                                  </div>
                                 </td>
                               </tr>
                             );
@@ -2800,6 +3015,20 @@ export default function PickWorkstationPage() {
                             <span>
                               {item.handling_unit?.hu_id || 'Bin'} (Slot #{item.compartment?.compartment_number || '-'})
                             </span>
+                            {item.handling_unit?.hu_id && (
+                              <button
+                                type="button"
+                                className={`btn-inline-copy ${copiedKey === `m2-bin:${item.serial_number}` ? 'copied' : ''}`}
+                                onClick={(e) => {
+                                  e.stopPropagation();
+                                  handleCopyBinName(item.handling_unit!.hu_id!, `m2-bin:${item.serial_number}`);
+                                }}
+                                title={`Copy Bin ID (${item.handling_unit.hu_id})`}
+                                aria-label={`Copy Bin ID ${item.handling_unit.hu_id}`}
+                              >
+                                {copiedKey === `m2-bin:${item.serial_number}` ? <Check size={11} /> : <Copy size={11} />}
+                              </button>
+                            )}
                           </div>
                         </div>
                       );
