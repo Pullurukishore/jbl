@@ -2010,39 +2010,90 @@ export default function LogDetailPage({ params, searchParams }: LogDetailPagePro
                   className="btn-file-download"
                   onClick={handleDownloadPo}
                   disabled={downloadingPo}
-                  title="Download Source PO File"
+                  title={`Download Source PO File${put?.put_po_file?.name ? `: ${put.put_po_file.name}` : ''}`}
                 >
                   <Download size={12} />
                   <span>PO File ({put?.put_po_file?.name || 'Download'})</span>
                 </button>
-              ) : null}
+              ) : (
+                <span
+                  style={{
+                    fontSize: '0.75rem',
+                    fontWeight: 600,
+                    color: '#64748b',
+                    background: '#f8fafc',
+                    border: '1px solid #e2e8f0',
+                    borderRadius: '6px',
+                    padding: '4px 9px',
+                  }}
+                >
+                  PO File: None
+                </span>
+              )}
 
               {/* PUT Order File */}
-              {put?.id ? (
+              {put?.put_text_file?.name || put?.text_file_id ? (
                 <button
                   type="button"
                   className="btn-file-download"
                   onClick={handleDownloadPut}
                   disabled={downloadingPut}
-                  title="Download Kardex PUT Order File (.txt)"
+                  title={`Download Kardex PUT Order File${put?.put_text_file?.name ? `: ${put.put_text_file.name}` : ' (.txt)'}`}
                 >
                   <Download size={12} />
-                  <span>{putDownloaded ? 'PUT File (Ready)' : 'Download PUT File'}</span>
+                  <span>
+                    PUT File (
+                    {put?.put_text_file?.name || (putDownloaded ? 'Ready' : 'Download')}
+                    )
+                  </span>
                 </button>
+              ) : put?.id ? (
+                <span
+                  style={{
+                    fontSize: '0.75rem',
+                    fontWeight: 600,
+                    color: '#64748b',
+                    background: '#f8fafc',
+                    border: '1px solid #e2e8f0',
+                    borderRadius: '6px',
+                    padding: '4px 9px',
+                  }}
+                >
+                  PUT File: Not generated
+                </span>
               ) : null}
 
               {/* PICK Order File */}
-              {put?.pick_id && put?.pick?.pick_text_file?.name ? (
+              {put?.pick_id && (put?.pick?.pick_text_file?.name || put?.pick?.text_file_id) ? (
                 <button
                   type="button"
                   className="btn-file-download"
                   onClick={handleDownloadPick}
                   disabled={downloadingPick}
-                  title="Download Kardex PICK Order File (.txt)"
+                  title={`Download Kardex PICK Order File${put?.pick?.pick_text_file?.name ? `: ${put.pick.pick_text_file.name}` : ' (.txt)'}`}
                 >
                   <Download size={12} />
-                  <span>{pickDownloaded ? 'PICK File (Ready)' : 'Download PICK File'}</span>
+                  <span>
+                    PICK File (
+                    {put?.pick?.pick_text_file?.name || (pickDownloaded ? 'Ready' : 'Download')}
+                    )
+                  </span>
                 </button>
+              ) : put?.pick_id ? (
+                <span
+                  style={{
+                    fontSize: '0.75rem',
+                    fontWeight: 600,
+                    color: '#64748b',
+                    background: '#f8fafc',
+                    border: '1px solid #e2e8f0',
+                    borderRadius: '6px',
+                    padding: '4px 9px',
+                  }}
+                  title="Picked directly without generating a PICK text file"
+                >
+                  PICK File: No file (Direct pick #{put.pick_id})
+                </span>
               ) : null}
             </div>
           </div>

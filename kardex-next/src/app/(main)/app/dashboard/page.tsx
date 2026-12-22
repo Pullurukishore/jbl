@@ -11,7 +11,7 @@ import { DateRangePicker } from '@/components/shared/DateRangePicker';
 import { Pagination } from '@/components/shared/Pagination';
 import { Loader } from '@/components/shared/Loader';
 import { EmptyState } from '@/components/shared/EmptyState';
-import { apiPost, apiDownloadFile, downloadBlob } from '@/lib/api';
+import { apiPost } from '@/lib/api';
 import { copyToClipboard } from '@/lib/clipboard';
 import { formatIndianDate, formatIndianDateTime } from '@/lib/date';
 import { useAuth } from '@/context/AuthContext';
@@ -21,8 +21,6 @@ import {
   Calendar,
   Clock,
   Search,
-  FileText,
-  Download,
   PackagePlus,
   PackageMinus,
   PackageSearch,
@@ -37,19 +35,6 @@ import {
   Eye,
   ExternalLink,
 } from 'lucide-react';
-
-function formatFileName(name?: string, maxLen = 22): string {
-  if (!name) return '-';
-  if (name.length <= maxLen) return name;
-  const extIndex = name.lastIndexOf('.');
-  const ext = extIndex !== -1 ? name.slice(extIndex) : '';
-  const base = extIndex !== -1 ? name.slice(0, extIndex) : name;
-  const charsToShow = maxLen - ext.length - 3;
-  if (charsToShow <= 3) return name.slice(0, Math.max(1, maxLen - 3)) + '...';
-  const front = Math.ceil(charsToShow / 2);
-  const back = Math.floor(charsToShow / 2);
-  return `${base.slice(0, front)}...${base.slice(-back)}${ext}`;
-}
 
 function renderProcessStatusBadge(status?: string | null) {
   if (!status) return <span className="text-muted">-</span>;
@@ -177,7 +162,6 @@ export default function DashboardPage() {
   const searchInputRef = React.useRef<HTMLInputElement>(null);
   const reqSeqRef = React.useRef(0);
   const [copiedSerial, setCopiedSerial] = useState<string | null>(null);
-  const [copiedPo, setCopiedPo] = useState<string | null>(null);
   const [copiedModel, setCopiedModel] = useState<string | null>(null);
   const [page, setPage] = useState(1);
   const [pageSize, setPageSize] = useState(100);
@@ -272,26 +256,6 @@ export default function DashboardPage() {
       const trimmed = search.trim();
       setDebouncedSearch(trimmed);
       fetchPuts(1, pageSize, trimmed);
-    }
-  };
-
-  const handleDownloadPutFile = async (putId: number) => {
-    try {
-      const { blob, fileName } = await apiDownloadFile('/put/download-text-file', { id: putId });
-      downloadBlob(blob, fileName);
-      fetchPuts(page);
-    } catch (err: any) {
-      alert(err.message || 'Error downloading PUT file');
-    }
-  };
-
-
-  const handleDownloadPoFile = async (poFileId: number) => {
-    try {
-      const { blob, fileName } = await apiDownloadFile('/file/download', { id: poFileId });
-      downloadBlob(blob, fileName);
-    } catch (err: any) {
-      alert(err.message || 'Error downloading PO file');
     }
   };
 
@@ -1017,8 +981,6 @@ export default function DashboardPage() {
                   <th className="text-center">OUT Date & Time</th>
                   <th className="text-center">Pick Status</th>
                   <th>Scanned By</th>
-                  <th>PO File</th>
-                  <th>PUT File</th>
                 </tr>
               </thead>
               <tbody>
@@ -1161,70 +1123,6 @@ export default function DashboardPage() {
                       {row.user_first_name
                         ? `${row.user_first_name} ${row.user_last_name || ''}`
                         : (row.scanned_by || 'SYSTEM')}
-                    </td>
-                    <td>
-                      {row.put_po_file?.name ? (
-                        <div className="d-flex align-items-center justify-content-between gap-1" style={{ maxWidth: '175px' }}>
-                          {row.po_file_id || row.put_po_file.id ? (
-                            <button
-                              className="btn btn-link p-0 text-dark fw-semibold d-inline-flex align-items-center text-decoration-none text-start text-truncate"
-                              style={{ fontSize: '13px' }}
-                              onClick={() => handleDownloadPoFile((row.po_file_id || row.put_po_file?.id)!)}
-                              title={`Click to download: ${row.put_po_file.name}`}
-                            >
-                              <FileText size={14} className="me-1 flex-shrink-0 text-secondary" />
-                              <span className="text-truncate">{formatFileName(row.put_po_file.name, 18)}</span>
-                            </button>
-                          ) : (
-                            <span
-                              className="d-inline-flex align-items-center text-dark fw-semibold text-truncate"
-                              style={{ fontSize: '13px' }}
-                              title={row.put_po_file.name}
-                            >
-                              <FileText size={14} className="me-1 flex-shrink-0 text-secondary" />
-                              <span className="text-truncate">{formatFileName(row.put_po_file.name, 18)}</span>
-                            </span>
-                          )}
-
-                          <button
-                            type="button"
-                            className="btn btn-sm p-1 border-0 text-muted flex-shrink-0 ms-1"
-                            onClick={(e) => {
-                              e.stopPropagation();
-                              if (row.put_po_file?.name) {
-                                copyToClipboard(row.put_po_file.name);
-                                setCopiedPo(row.put_po_file.name);
-                                setTimeout(() => setCopiedPo(null), 1500);
-                              }
-                            }}
-                            title={copiedPo === row.put_po_file.name ? 'Copied PO!' : 'Copy full PO name'}
-                            style={{ lineHeight: 1 }}
-                          >
-                            {copiedPo === row.put_po_file.name ? (
-                              <Check size={14} className="text-success" />
-                            ) : (
-                              <Copy size={13} className="text-secondary" />
-                            )}
-                          </button>
-                        </div>
-                      ) : (
-                        '-'
-                      )}
-                    </td>
-                    <td>
-                      {row.put_text_file?.name ? (
-                        <button
-                          className="btn btn-link p-0 text-primary fw-bold d-inline-flex align-items-center text-decoration-none"
-                          style={{ fontSize: '13px', whiteSpace: 'nowrap' }}
-                          onClick={() => handleDownloadPutFile(row.id)}
-                          title={`Download: ${row.put_text_file.name}`}
-                        >
-                          <FileText size={14} className="me-1 flex-shrink-0" />
-                          <span>{formatFileName(row.put_text_file.name, 22)}</span>
-                        </button>
-                      ) : (
-                        '-'
-                      )}
                     </td>
                   </tr>
                 ))}
