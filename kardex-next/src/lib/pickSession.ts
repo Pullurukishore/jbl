@@ -3,6 +3,24 @@ import { Compartment } from '@/types/hu';
 export const MAX_OPEN_LAYOUT_BINS = 10;
 const PICK_SESSION_STORAGE_KEY = 'kardex_pick_workstation_session_v1';
 
+export interface AvailableInventoryItem {
+  id: number;
+  serial_number: string;
+  model_number: string;
+  birth_date?: string | null;
+  process_status?: string | null;
+  pick_status?: string | null;
+  compartment_id?: number | null;
+  handling_unit_id?: number | null;
+  compartment?: {
+    compartment_number?: number | null;
+  } | null;
+  handling_unit?: {
+    hu_id?: string | null;
+    storage_status?: string | null;
+  } | null;
+}
+
 export interface PickPlanItem {
   id: number;
   serial_number: string;
@@ -50,17 +68,89 @@ export interface BatchBinAllocation {
 }
 
 export interface SavedPickWorkstationSession {
+  pickMode?: 'quick' | 'select';
   barcodeInput: string;
   detectedModel: string | null;
   availableStock: number | null;
   quantity: number;
+  selectModelInput?: string;
+  resolvedSelectModel?: string | null;
+  selectTargetQty?: number;
+  inventoryList?: AvailableInventoryItem[];
+  selectedSerialNumbers?: string[];
   pickPlan: PickPlanResponse;
   pickedBins: Record<string, PickedBinRecord>;
   partialPickedSerialsByBin: Record<string, string[]>;
-  completedBinFiles: { fileName: string; pickId: number; lineCount: number; huId: string }[];
   selectedBinHuIds: string[];
   batchAllocations?: Record<string, BatchBinAllocation>;
   updatedAt: number;
+}
+
+/**
+ * Groups an ordered list of inventory rows into a bin-wise PickPlanResponse,
+ * sorting items inside each bin by compartment slot number ascending.
+ */
+export function buildPickPlanFromItems(
+  candidates: AvailableInventoryItem[],
+  modelNum: string,
+  requestedQuantity: number,
+  totalAvailable: number
+): PickPlanResponse {
+  const binMap = new Map<string, PickPlanBin>();
+
+  for (const item of candidates) {
+    const huId =
+      item.handling_unit?.hu_id ||
+      (item.handling_unit_id ? `HU-${item.handling_unit_id}` : 'Standalone');
+
+    if (!binMap.has(huId)) {
+      binMap.set(huId, {
+        hu_id: huId,
+        handling_unit_id: item.handling_unit_id ?? null,
+        storage_status: item.handling_unit?.storage_status || 'IN_KARDEX',
+        qty: 0,
+        serials: [],
+        compartments: [],
+        items: [],
+      });
+    }
+
+    const binEntry = binMap.get(huId)!;
+    binEntry.qty += 1;
+    binEntry.serials.push(item.serial_number);
+    const compNum = item.compartment?.compartment_number ?? null;
+    if (compNum !== null) binEntry.compartments.push(compNum);
+
+    binEntry.items.push({
+      id: item.id,
+      serial_number: item.serial_number,
+      model_number: item.model_number || modelNum,
+      compartment_number: compNum,
+      compartment_id: item.compartment_id ?? null,
+      birth_date: item.birth_date ?? null,
+      process_status: item.process_status ?? null,
+      pick_status: item.pick_status || 'AVAILABLE',
+    });
+  }
+
+  const bins = Array.from(binMap.values()).map((b) => ({
+    ...b,
+    items: [...b.items].sort((a, c) => {
+      const sa = a.compartment_number ?? Number.MAX_SAFE_INTEGER;
+      const sc = c.compartment_number ?? Number.MAX_SAFE_INTEGER;
+      if (sa !== sc) return sa - sc;
+      return a.serial_number.localeCompare(c.serial_number);
+    }),
+  }));
+
+  return {
+    resolvedModelNumber: modelNum,
+    requestedQuantity,
+    totalAvailable,
+    allocatedQuantity: candidates.length,
+    bins,
+    totalBins: bins.length,
+  };
 }
 
 export interface PickQueueItem {

@@ -285,15 +285,6 @@ export default function DashboardPage() {
     }
   };
 
-  const handleDownloadPickFile = async (pickId: number) => {
-    try {
-      const { blob, fileName } = await apiDownloadFile('/pick/download-text-file', { id: pickId });
-      downloadBlob(blob, fileName);
-      fetchPuts(page);
-    } catch (err: any) {
-      alert(err.message || 'Error downloading PICK file');
-    }
-  };
 
   const handleDownloadPoFile = async (poFileId: number) => {
     try {
@@ -1028,7 +1019,6 @@ export default function DashboardPage() {
                   <th>Scanned By</th>
                   <th>PO File</th>
                   <th>PUT File</th>
-                  <th>Pick File</th>
                 </tr>
               </thead>
               <tbody>
@@ -1231,21 +1221,6 @@ export default function DashboardPage() {
                         >
                           <FileText size={14} className="me-1 flex-shrink-0" />
                           <span>{formatFileName(row.put_text_file.name, 22)}</span>
-                        </button>
-                      ) : (
-                        '-'
-                      )}
-                    </td>
-                    <td>
-                      {row.pick?.pick_text_file?.name ? (
-                        <button
-                          className="btn btn-link p-0 text-info fw-bold d-inline-flex align-items-center text-decoration-none"
-                          style={{ fontSize: '13px', whiteSpace: 'nowrap' }}
-                          onClick={() => row.pick_id && handleDownloadPickFile(row.pick_id)}
-                          title={`Download: ${row.pick.pick_text_file.name}`}
-                        >
-                          <FileText size={14} className="me-1 flex-shrink-0" />
-                          <span>{formatFileName(row.pick.pick_text_file.name, 22)}</span>
                         </button>
                       ) : (
                         '-'

@@ -781,7 +781,7 @@ export const PickBinLayoutWorkspace: React.FC<PickBinLayoutWorkspaceProps> = ({
         .workspace-split-row {
           display: flex;
           gap: 12px;
-          align-items: flex-start;
+          align-items: stretch;
           flex: 1;
         }
 
@@ -1227,7 +1227,7 @@ export const PickBinLayoutWorkspace: React.FC<PickBinLayoutWorkspaceProps> = ({
               </div>
             </div>
 
-            <div style={{ display: 'flex', flexDirection: 'column' }}>
+            <div style={{ display: 'flex', flexDirection: 'column', flex: 1 }}>
               <CompartmentGrid
                 compartments={activeBinState.compartments}
                 selectedCompartment={activeTarget?.compartment_number ?? null}

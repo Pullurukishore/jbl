@@ -317,9 +317,11 @@ export const CompartmentGrid: React.FC<CompartmentGridProps> = ({
                   fontSize: '9.5px',
                   fontWeight: 800,
                   color: isPickedInPickMode ? '#a7f3d0' : '#fbbf24',
-                  whiteSpace: 'nowrap',
-                  overflow: 'hidden',
-                  textOverflow: 'ellipsis',
+                  whiteSpace: 'normal',
+                  overflowWrap: 'anywhere',
+                  wordBreak: 'break-all',
+                  lineHeight: 1.15,
+                  minWidth: 0,
                 }}
               >
                 ✓ {displaySerial || 'PICKED PART'}
@@ -335,8 +337,7 @@ export const CompartmentGrid: React.FC<CompartmentGridProps> = ({
                   borderRadius: '2px',
                   padding: '0.5px 3px',
                   whiteSpace: 'nowrap',
-                  overflow: 'hidden',
-                  textOverflow: 'ellipsis',
+                  flexShrink: 0,
                 }}
               >
                 {displayModel || 'PICKED'}
@@ -352,9 +353,11 @@ export const CompartmentGrid: React.FC<CompartmentGridProps> = ({
                   fontSize: isTargetSlot || isPickTarget ? '10.5px' : '9.5px',
                   fontWeight: isTargetSlot || isPickTarget ? 900 : 800,
                   color: isDimmedNonTarget ? '#94a3b8' : '#ffffff',
-                  whiteSpace: 'nowrap',
-                  overflow: 'hidden',
-                  textOverflow: 'ellipsis',
+                  whiteSpace: 'normal',
+                  overflowWrap: 'anywhere',
+                  wordBreak: 'break-all',
+                  lineHeight: 1.15,
+                  minWidth: 0,
                 }}
               >
                 {displaySerial || 'SEATED PART'}
@@ -385,8 +388,7 @@ export const CompartmentGrid: React.FC<CompartmentGridProps> = ({
                     borderRadius: '2px',
                     padding: '0.5px 3px',
                     whiteSpace: 'nowrap',
-                    overflow: 'hidden',
-                    textOverflow: 'ellipsis',
+                    flexShrink: 0,
                   }}
                   title={displayModel}
                 >
@@ -672,25 +674,25 @@ export const CompartmentGrid: React.FC<CompartmentGridProps> = ({
           background: #040711;
           border: 1.5px solid #1a2234;
           border-radius: 10px;
-          padding: 8px 5px;
+          padding: 10px 6px;
           box-shadow: inset 0 6px 18px rgba(0, 0, 0, 0.85);
           display: grid;
           grid-template-columns: repeat(15, minmax(0, 1fr));
-          grid-template-rows: repeat(2, minmax(145px, 168px));
-          column-gap: 3.5px;
-          row-gap: 8px;
+          grid-template-rows: repeat(2, minmax(185px, 1fr));
+          column-gap: 4px;
+          row-gap: 10px;
           width: 100%;
           min-width: 0;
-          flex: 0 0 auto;
-          align-content: start;
+          flex: 1 1 auto;
+          align-content: stretch;
         }
 
         /* Individual Physical Socket Pocket */
         .socket-pocket {
           border-radius: 6px;
           height: 100%;
-          min-height: 145px;
-          padding: 5px 2px;
+          min-height: 185px;
+          padding: 6px 3px;
           display: flex;
           flex-direction: column;
           justify-content: space-between;
@@ -754,12 +756,12 @@ export const CompartmentGrid: React.FC<CompartmentGridProps> = ({
 
         .slot-badge-occupied {
           font-family: ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace;
-          font-size: 8.5px;
+          font-size: 9px;
           font-weight: 800;
           color: #34d399;
           background: rgba(6, 78, 59, 0.7);
           border: 1px solid rgba(16, 185, 129, 0.4);
-          padding: 1px 3px;
+          padding: 1.5px 4px;
           border-radius: 3px;
           letter-spacing: 0.1px;
         }
@@ -777,7 +779,7 @@ export const CompartmentGrid: React.FC<CompartmentGridProps> = ({
           background: linear-gradient(180deg, rgba(6, 78, 59, 0.45) 0%, rgba(4, 40, 30, 0.5) 100%);
           border: 1px solid rgba(16, 185, 129, 0.35);
           border-radius: 6px;
-          padding: 6px 2px;
+          padding: 7px 3px;
           margin: 3px 0;
           position: relative;
           flex: 1;
@@ -785,7 +787,7 @@ export const CompartmentGrid: React.FC<CompartmentGridProps> = ({
           flex-direction: column;
           justify-content: space-evenly;
           align-items: center;
-          gap: 3px;
+          gap: 4px;
           overflow: hidden;
           min-width: 0;
           box-shadow: inset 0 1px 3px rgba(110, 231, 183, 0.08);
@@ -801,13 +803,13 @@ export const CompartmentGrid: React.FC<CompartmentGridProps> = ({
 
         .unit-field-label {
           font-family: ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace;
-          font-size: 6.5px;
+          font-size: 7px;
           font-weight: 800;
           color: #6ee7b7;
           letter-spacing: 0.5px;
           text-transform: uppercase;
           line-height: 1;
-          margin-bottom: 1.5px;
+          margin-bottom: 2px;
           opacity: 0.85;
         }
 
@@ -827,9 +829,9 @@ export const CompartmentGrid: React.FC<CompartmentGridProps> = ({
           border: 1px solid rgba(16, 185, 129, 0.45);
           color: #34d399;
           font-family: ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace;
-          font-size: 7px;
+          font-size: 7.5px;
           font-weight: 800;
-          padding: 1.5px 4px;
+          padding: 2px 5px;
           border-radius: 3px;
           letter-spacing: 0.3px;
           line-height: 1;
@@ -837,17 +839,18 @@ export const CompartmentGrid: React.FC<CompartmentGridProps> = ({
 
         .serial-code-text {
           font-family: ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace;
-          font-size: 9px;
+          font-size: 9.5px;
           font-weight: 800;
           color: #ffffff;
           letter-spacing: -0.2px;
-          white-space: nowrap;
-          overflow: hidden;
-          text-overflow: ellipsis;
+          white-space: normal;
+          overflow-wrap: anywhere;
+          word-break: break-all;
           line-height: 1.2;
           text-align: center;
           display: block;
           width: 100%;
+          padding: 0 1px;
         }
 
         .material-code-text {
@@ -855,10 +858,10 @@ export const CompartmentGrid: React.FC<CompartmentGridProps> = ({
           font-size: 8px;
           font-weight: 800;
           color: #fbbf24;
-          letter-spacing: -0.15px;
-          white-space: nowrap;
-          overflow: hidden;
-          text-overflow: ellipsis;
+          letter-spacing: -0.2px;
+          white-space: normal;
+          overflow-wrap: anywhere;
+          word-break: break-all;
           line-height: 1.15;
           text-align: center;
           display: inline-block;
@@ -875,9 +878,9 @@ export const CompartmentGrid: React.FC<CompartmentGridProps> = ({
           align-items: center;
           justify-content: space-between;
           border-top: 1px solid rgba(16, 185, 129, 0.25);
-          padding-top: 2px;
+          padding-top: 3px;
           font-family: ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace;
-          font-size: 7px;
+          font-size: 7.5px;
           line-height: 1;
           gap: 1px;
           white-space: nowrap;
@@ -910,12 +913,12 @@ export const CompartmentGrid: React.FC<CompartmentGridProps> = ({
 
         .slot-badge-picked {
           font-family: ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace;
-          font-size: 8.5px;
+          font-size: 9px;
           font-weight: 800;
           color: #fbbf24;
           background: rgba(120, 53, 15, 0.7);
           border: 1px solid rgba(245, 158, 11, 0.4);
-          padding: 1px 3px;
+          padding: 1.5px 4px;
           border-radius: 3px;
           letter-spacing: 0.1px;
         }
@@ -932,7 +935,7 @@ export const CompartmentGrid: React.FC<CompartmentGridProps> = ({
           background: linear-gradient(180deg, rgba(120, 53, 15, 0.45) 0%, rgba(69, 26, 3, 0.45) 100%);
           border: 1px solid rgba(245, 158, 11, 0.35);
           border-radius: 6px;
-          padding: 6px 2px;
+          padding: 7px 3px;
           margin: 3px 0;
           position: relative;
           flex: 1;
@@ -940,7 +943,7 @@ export const CompartmentGrid: React.FC<CompartmentGridProps> = ({
           flex-direction: column;
           justify-content: space-evenly;
           align-items: center;
-          gap: 3px;
+          gap: 4px;
           overflow: hidden;
           min-width: 0;
           box-shadow: inset 0 1px 3px rgba(251, 191, 36, 0.08);
@@ -948,13 +951,13 @@ export const CompartmentGrid: React.FC<CompartmentGridProps> = ({
 
         .unit-field-label-picked {
           font-family: ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace;
-          font-size: 6.5px;
+          font-size: 7px;
           font-weight: 800;
           color: #fde68a;
           letter-spacing: 0.5px;
           text-transform: uppercase;
           line-height: 1;
-          margin-bottom: 1.5px;
+          margin-bottom: 2px;
           opacity: 0.85;
         }
 
@@ -974,9 +977,9 @@ export const CompartmentGrid: React.FC<CompartmentGridProps> = ({
           border: 1px solid rgba(245, 158, 11, 0.45);
           color: #fbbf24;
           font-family: ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace;
-          font-size: 7px;
+          font-size: 7.5px;
           font-weight: 800;
-          padding: 1.5px 4px;
+          padding: 2px 5px;
           border-radius: 3px;
           letter-spacing: 0.3px;
           line-height: 1;
@@ -984,17 +987,18 @@ export const CompartmentGrid: React.FC<CompartmentGridProps> = ({
 
         .serial-code-text-picked {
           font-family: ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace;
-          font-size: 9px;
+          font-size: 9.5px;
           font-weight: 800;
           color: #ffffff;
           letter-spacing: -0.2px;
-          white-space: nowrap;
-          overflow: hidden;
-          text-overflow: ellipsis;
+          white-space: normal;
+          overflow-wrap: anywhere;
+          word-break: break-all;
           line-height: 1.2;
           text-align: center;
           display: block;
           width: 100%;
+          padding: 0 1px;
         }
 
         .material-code-text-picked {
@@ -1002,10 +1006,10 @@ export const CompartmentGrid: React.FC<CompartmentGridProps> = ({
           font-size: 8px;
           font-weight: 800;
           color: #fbbf24;
-          letter-spacing: -0.15px;
-          white-space: nowrap;
-          overflow: hidden;
-          text-overflow: ellipsis;
+          letter-spacing: -0.2px;
+          white-space: normal;
+          overflow-wrap: anywhere;
+          word-break: break-all;
           line-height: 1.15;
           text-align: center;
           display: inline-block;
@@ -1021,9 +1025,9 @@ export const CompartmentGrid: React.FC<CompartmentGridProps> = ({
           align-items: center;
           justify-content: space-between;
           border-top: 1px solid rgba(245, 158, 11, 0.25);
-          padding-top: 2px;
+          padding-top: 3px;
           font-family: ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace;
-          font-size: 7px;
+          font-size: 7.5px;
           line-height: 1;
           gap: 1px;
           white-space: nowrap;
@@ -1065,18 +1069,18 @@ export const CompartmentGrid: React.FC<CompartmentGridProps> = ({
 
         .slot-badge-target {
           font-family: ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace;
-          font-size: 8.5px;
+          font-size: 9px;
           font-weight: 800;
           color: #93c5fd;
           background: rgba(30, 58, 138, 0.7);
           border: 1px solid rgba(59, 130, 246, 0.5);
-          padding: 1px 3px;
+          padding: 1.5px 4px;
           border-radius: 3px;
         }
 
         .target-indicator-text {
           font-family: ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace;
-          font-size: 8px;
+          font-size: 8.5px;
           font-weight: 800;
           color: #60a5fa;
           display: flex;
@@ -1089,14 +1093,14 @@ export const CompartmentGrid: React.FC<CompartmentGridProps> = ({
           flex-direction: column;
           align-items: center;
           justify-content: center;
-          padding: 4px 0;
-          gap: 3px;
+          padding: 6px 0;
+          gap: 4px;
           flex: 1;
         }
 
         .scan-icon-circle {
-          width: 24px;
-          height: 24px;
+          width: 28px;
+          height: 28px;
           border-radius: 50%;
           background: rgba(59, 130, 246, 0.2);
           border: 1px solid rgba(59, 130, 246, 0.4);
@@ -1114,7 +1118,7 @@ export const CompartmentGrid: React.FC<CompartmentGridProps> = ({
         }
 
         .scan-action-title {
-          font-size: 9px;
+          font-size: 9.5px;
           font-weight: 700;
           color: #bfdbfe;
         }
@@ -1124,9 +1128,9 @@ export const CompartmentGrid: React.FC<CompartmentGridProps> = ({
           align-items: center;
           justify-content: space-between;
           border-top: 1px solid rgba(59, 130, 246, 0.3);
-          padding-top: 2px;
+          padding-top: 3px;
           font-family: ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace;
-          font-size: 7px;
+          font-size: 7.5px;
           color: #93c5fd;
           font-weight: 700;
           line-height: 1;
@@ -1151,12 +1155,12 @@ export const CompartmentGrid: React.FC<CompartmentGridProps> = ({
 
         .slot-badge-empty {
           font-family: ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace;
-          font-size: 8.5px;
+          font-size: 9px;
           font-weight: 700;
           color: #64748b;
           background: #0f172a;
           border: 1px solid #1e293b;
-          padding: 1px 3px;
+          padding: 1.5px 4px;
           border-radius: 3px;
         }
 
@@ -1165,14 +1169,14 @@ export const CompartmentGrid: React.FC<CompartmentGridProps> = ({
           flex-direction: column;
           align-items: center;
           justify-content: center;
-          padding: 4px 0;
-          gap: 2px;
+          padding: 6px 0;
+          gap: 3px;
           flex: 1;
         }
 
         .guide-crosshair {
           color: #334155;
-          font-size: 16px;
+          font-size: 18px;
           transition: all 0.2s ease;
         }
 
@@ -1182,7 +1186,7 @@ export const CompartmentGrid: React.FC<CompartmentGridProps> = ({
         }
 
         .empty-slot-text {
-          font-size: 9px;
+          font-size: 9.5px;
           font-weight: 600;
           color: #475569;
           transition: color 0.2s ease;
@@ -1197,9 +1201,9 @@ export const CompartmentGrid: React.FC<CompartmentGridProps> = ({
           align-items: center;
           justify-content: space-between;
           border-top: 1px solid #1e293b;
-          padding-top: 2px;
+          padding-top: 3px;
           font-family: ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace;
-          font-size: 7px;
+          font-size: 7.5px;
           color: #64748b;
           font-weight: 600;
           line-height: 1;
@@ -1393,15 +1397,15 @@ export const CompartmentGrid: React.FC<CompartmentGridProps> = ({
           background: linear-gradient(180deg, rgba(28, 13, 2, 0.88) 0%, rgba(18, 9, 2, 0.94) 100%);
           border: 1.5px solid rgba(253, 224, 71, 0.85);
           border-radius: 6px;
-          padding: 5px 2px;
-          margin: 2px 0;
+          padding: 7px 3px;
+          margin: 3px 0;
           position: relative;
           flex: 1;
           display: flex;
           flex-direction: column;
           justify-content: space-evenly;
           align-items: center;
-          gap: 2px;
+          gap: 4px;
           overflow: hidden;
           min-width: 0;
           box-shadow: inset 0 0 10px rgba(250, 204, 21, 0.18);
@@ -1415,9 +1419,9 @@ export const CompartmentGrid: React.FC<CompartmentGridProps> = ({
           background: linear-gradient(90deg, #fde047 0%, #facc15 100%);
           color: #090d16;
           font-family: ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace;
-          font-size: 8.5px;
+          font-size: 9px;
           font-weight: 900;
-          padding: 2.5px 4px;
+          padding: 3px 4px;
           border-radius: 3px;
           letter-spacing: 0.5px;
           line-height: 1;
@@ -1437,7 +1441,7 @@ export const CompartmentGrid: React.FC<CompartmentGridProps> = ({
           background: #facc15;
           color: #090d16;
           border-radius: 3px;
-          padding: 2px 3px;
+          padding: 3px 3px;
           font-family: ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace;
           font-size: 7.5px;
           font-weight: 900;
@@ -1727,9 +1731,10 @@ export const CompartmentGrid: React.FC<CompartmentGridProps> = ({
           font-size: 11px;
           font-weight: 800;
           color: #ffffff;
-          white-space: nowrap;
-          overflow: hidden;
-          text-overflow: ellipsis;
+          white-space: normal;
+          overflow-wrap: anywhere;
+          word-break: break-all;
+          line-height: 1.15;
         }
 
         .v-model-text {

@@ -544,7 +544,7 @@ export const ViewLogsModal: React.FC<ViewLogsModalProps> = ({
                   </div>
 
                   {/* PICK File Download Button */}
-                  {effectivePickId ? (
+                  {effectivePickId && put?.pick?.pick_text_file?.name ? (
                     <button
                       type="button"
                       className={`download-btn ${

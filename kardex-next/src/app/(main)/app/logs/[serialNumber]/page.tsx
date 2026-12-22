@@ -2032,7 +2032,7 @@ export default function LogDetailPage({ params, searchParams }: LogDetailPagePro
               ) : null}
 
               {/* PICK Order File */}
-              {put?.pick_id ? (
+              {put?.pick_id && put?.pick?.pick_text_file?.name ? (
                 <button
                   type="button"
                   className="btn-file-download"
