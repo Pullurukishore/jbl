@@ -1,0 +1,305 @@
+import { Compartment } from '@/types/hu';
+
+export const MAX_OPEN_LAYOUT_BINS = 10;
+const PICK_SESSION_STORAGE_KEY = 'kardex_pick_workstation_session_v1';
+
+export interface PickPlanItem {
+  id: number;
+  serial_number: string;
+  model_number: string;
+  compartment_number: number | null;
+  compartment_id?: number | null;
+  birth_date?: string | null;
+  process_status?: string | null;
+  pick_status?: string | null;
+}
+
+export interface PickPlanBin {
+  hu_id: string;
+  handling_unit_id: number | null;
+  storage_status?: string;
+  qty: number;
+  serials: string[];
+  compartments: number[];
+  items: PickPlanItem[];
+}
+
+export interface PickPlanResponse {
+  resolvedModelNumber: string;
+  requestedQuantity: number;
+  totalAvailable: number;
+  allocatedQuantity: number;
+  bins: PickPlanBin[];
+  totalBins: number;
+  message?: string;
+}
+
+export interface PickedBinRecord {
+  fileName?: string | null;
+  pickId?: number | null;
+  lineCount: number;
+  pickedSerials: string[];
+  pickedAt: string;
+}
+
+export interface BatchBinAllocation {
+  huId: string;
+  serials: string[];
+  qty: number;
+  fifoRank?: number;
+}
+
+export interface SavedPickWorkstationSession {
+  barcodeInput: string;
+  detectedModel: string | null;
+  availableStock: number | null;
+  quantity: number;
+  pickPlan: PickPlanResponse;
+  pickedBins: Record<string, PickedBinRecord>;
+  partialPickedSerialsByBin: Record<string, string[]>;
+  completedBinFiles: { fileName: string; pickId: number; lineCount: number; huId: string }[];
+  selectedBinHuIds: string[];
+  batchAllocations?: Record<string, BatchBinAllocation>;
+  updatedAt: number;
+}
+
+export interface PickQueueItem {
+  compartment_number: number;
+  serial_number: string;
+  model_number: string;
+  birth_date?: string | null;
+  scanned_at?: string | null;
+  pick_status?: string | null;
+  fifoRank: number;
+}
+
+export interface CompletedPickRecord {
+  compartment_number: number;
+  serial_number: string;
+  model_number: string;
+  pickedAt: string;
+}
+
+interface CompartmentPutDetails {
+  serial_number?: string;
+  model_number?: string;
+  birth_date?: string | null;
+  scanned_at?: string | null;
+  pick_status?: string | null;
+}
+
+export function isLayoutBinId(huId: string | null | undefined): boolean {
+  if (!huId) return false;
+  const trimmed = huId.trim();
+  return trimmed.length > 0 && trimmed !== 'NO_BIN' && trimmed !== 'Standalone';
+}
+
+export function getTimeSortValue(item: Compartment): number {
+  const putDetails = item.put as CompartmentPutDetails | undefined;
+  const rawDate = putDetails?.birth_date || putDetails?.scanned_at || item.allocated_at;
+  if (!rawDate) return Number.MAX_SAFE_INTEGER;
+  const ts = new Date(rawDate).getTime();
+  return Number.isNaN(ts) ? Number.MAX_SAFE_INTEGER : ts;
+}
+
+/**
+ * Classifies bin compartments into eligible FIFO-sorted units, hold items, and non-matching models.
+ */
+export function classifyCompartments(
+  rawCompartments: Compartment[],
+  justPickedSlots: Record<number, { serial_number: string; model_number?: string }>,
+  modelFilter: string,
+  showAllModels: boolean
+) {
+  const sortedBySlot = [...rawCompartments].sort(
+    (a, b) => a.compartment_number - b.compartment_number
+  );
+
+  const occupied = sortedBySlot.filter((c) => {
+    const putDetails = c.put as CompartmentPutDetails | undefined;
+    if (justPickedSlots[c.compartment_number]) return false;
+    return c.status === 'OCCUPIED' && putDetails?.pick_status !== 'PICKED';
+  });
+
+  const normalizedFilter = modelFilter.toUpperCase();
+  const matching: Compartment[] = [];
+  const nonMatching: Compartment[] = [];
+
+  for (const c of occupied) {
+    if (!normalizedFilter || showAllModels) {
+      matching.push(c);
+    } else {
+      const putDetails = c.put as CompartmentPutDetails | undefined;
+      const mod = (putDetails?.model_number || c.material_name || '').toUpperCase();
+      if (mod === normalizedFilter) {
+        matching.push(c);
+      } else {
+        nonMatching.push(c);
+      }
+    }
+  }
+
+  const sorted = [...matching].sort((a, b) => {
+    const ta = getTimeSortValue(a);
+    const tb = getTimeSortValue(b);
+    if (ta !== tb) return ta - tb;
+    return a.compartment_number - b.compartment_number;
+  });
+
+  const availableList: PickQueueItem[] = [];
+  const holdList: PickQueueItem[] = [];
+  const otherList: PickQueueItem[] = [];
+  let rankCounter = 1;
+
+  for (const comp of sorted) {
+    const putDetails = comp.put as CompartmentPutDetails | undefined;
+    const serial = comp.serial_number || putDetails?.serial_number || '';
+    if (!serial) continue;
+
+    const model = putDetails?.model_number || comp.material_name || modelFilter || 'MODEL';
+    const pickStatus = putDetails?.pick_status || 'AVAILABLE';
+
+    if (pickStatus === 'HOLD') {
+      holdList.push({
+        compartment_number: comp.compartment_number,
+        serial_number: serial,
+        model_number: model,
+        birth_date: putDetails?.birth_date || null,
+        scanned_at: putDetails?.scanned_at || null,
+        pick_status: pickStatus,
+        fifoRank: 0,
+      });
+    } else {
+      availableList.push({
+        compartment_number: comp.compartment_number,
+        serial_number: serial,
+        model_number: model,
+        birth_date: putDetails?.birth_date || null,
+        scanned_at: putDetails?.scanned_at || null,
+        pick_status: pickStatus,
+        fifoRank: rankCounter++,
+      });
+    }
+  }
+
+  for (const comp of nonMatching) {
+    const putDetails = comp.put as CompartmentPutDetails | undefined;
+    const serial = comp.serial_number || putDetails?.serial_number || '';
+    if (!serial) continue;
+    otherList.push({
+      compartment_number: comp.compartment_number,
+      serial_number: serial,
+      model_number: putDetails?.model_number || comp.material_name || 'OTHER',
+      birth_date: putDetails?.birth_date || null,
+      scanned_at: putDetails?.scanned_at || null,
+      pick_status: putDetails?.pick_status || 'AVAILABLE',
+      fifoRank: 0,
+    });
+  }
+
+  return {
+    allEligibleItems: availableList,
+    holdItems: holdList,
+    otherModelItems: otherList,
+    totalOccupiedCount: occupied.length,
+    otherModelCount: nonMatching.length,
+  };
+}
+
+export function savePickWorkstationSession(session: SavedPickWorkstationSession): void {
+  if (typeof window === 'undefined') return;
+  try {
+    window.sessionStorage.setItem(PICK_SESSION_STORAGE_KEY, JSON.stringify(session));
+  } catch {
+    // Ignore storage quota errors
+  }
+}
+
+export function loadPickWorkstationSession(): SavedPickWorkstationSession | null {
+  if (typeof window === 'undefined') return null;
+  try {
+    const raw = window.sessionStorage.getItem(PICK_SESSION_STORAGE_KEY);
+    if (!raw) return null;
+    const parsed = JSON.parse(raw) as SavedPickWorkstationSession;
+    if (!parsed || !parsed.pickPlan || !Array.isArray(parsed.pickPlan.bins)) {
+      return null;
+    }
+    return parsed;
+  } catch {
+    return null;
+  }
+}
+
+export function clearPickWorkstationSession(): void {
+  if (typeof window === 'undefined') return;
+  try {
+    window.sessionStorage.removeItem(PICK_SESSION_STORAGE_KEY);
+  } catch {
+    // Ignore storage errors
+  }
+}
+
+/**
+ * Persists a single serial pick completed in a bin layout screen back into the saved
+ * Pick Workstation session so partial/full progress is preserved on return.
+ */
+export function recordLayoutSerialPickInSession(
+  huId: string,
+  serialNumber: string,
+  pickId?: number | null
+): void {
+  const session = loadPickWorkstationSession();
+  if (!session) return;
+
+  const targetBin = session.pickPlan.bins.find((b) => b.hu_id === huId);
+  if (!targetBin) return;
+
+  const existingPicked = session.partialPickedSerialsByBin?.[huId] || [];
+  const nextPickedSet = new Set(existingPicked.map((s) => s.toUpperCase()));
+  nextPickedSet.add(serialNumber.toUpperCase());
+
+  const mergedSerials = Array.from(
+    new Set([...existingPicked, serialNumber])
+  );
+
+  const nextPartialMap: Record<string, string[]> = {
+    ...(session.partialPickedSerialsByBin || {}),
+    [huId]: mergedSerials,
+  };
+
+  const nextPickedBins: Record<string, PickedBinRecord> = {
+    ...(session.pickedBins || {}),
+  };
+
+  const pickablePlanSerials = targetBin.items
+    .filter((item) => item.pick_status !== 'HOLD')
+    .map((item) => item.serial_number.toUpperCase());
+  const expectedTargetSerials =
+    pickablePlanSerials.length > 0
+      ? pickablePlanSerials
+      : targetBin.serials.map((s) => s.toUpperCase());
+
+  const allTargetsPicked =
+    expectedTargetSerials.length > 0 &&
+    expectedTargetSerials.every((s) => nextPickedSet.has(s));
+
+  let nextSelectedIds = session.selectedBinHuIds || [];
+  if (allTargetsPicked) {
+    nextPickedBins[huId] = {
+      fileName: null,
+      pickId: pickId ?? nextPickedBins[huId]?.pickId ?? null,
+      lineCount: mergedSerials.length,
+      pickedSerials: mergedSerials,
+      pickedAt: new Date().toLocaleTimeString(),
+    };
+    nextSelectedIds = nextSelectedIds.filter((id) => id !== huId);
+  }
+
+  savePickWorkstationSession({
+    ...session,
+    partialPickedSerialsByBin: nextPartialMap,
+    pickedBins: nextPickedBins,
+    selectedBinHuIds: nextSelectedIds,
+    updatedAt: Date.now(),
+  });
+}

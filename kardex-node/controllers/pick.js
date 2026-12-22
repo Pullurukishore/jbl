@@ -8,6 +8,37 @@ const { getPVStatusCheck, getWipBySerialNumber, updateBoardHistory } = require('
 const moment = require('moment');
 const { safeOrder } = require('../utils/sqlSecurity');
 
+const HARD_MAX_PICK_QUANTITY = 10000;
+const MAX_PICK_SETTING_KEY = 'MAX_PICK_QUANTITY';
+
+function getDefaultMaxPickQuantity() {
+    const envVal = parseInt(process.env.MAX_PICK_QUANTITY, 10);
+    if (!Number.isInteger(envVal) || envVal < 1) return HARD_MAX_PICK_QUANTITY;
+    return Math.min(HARD_MAX_PICK_QUANTITY, envVal);
+}
+
+async function getEffectiveMaxPickQuantity() {
+    const fallback = getDefaultMaxPickQuantity();
+    try {
+        if (db.app_setting) {
+            const row = await db.app_setting.findOne({ where: { key: MAX_PICK_SETTING_KEY } });
+            if (row && row.value != null) {
+                const parsed = parseInt(String(row.value).trim(), 10);
+                if (Number.isInteger(parsed) && parsed >= 1 && parsed <= HARD_MAX_PICK_QUANTITY) {
+                    return {
+                        maxQuantity: parsed,
+                        updatedBy: row.updated_by || null,
+                        updatedAt: row.updated_at || null,
+                    };
+                }
+            }
+        }
+    } catch (err) {
+        console.warn('Failed to read MAX_PICK_QUANTITY setting, using default:', err.message);
+    }
+    return { maxQuantity: fallback, updatedBy: null, updatedAt: null };
+}
+
 function safeWriteSSE(res, data) {
     if (res && !res.writableEnded && !res.destroyed) {
         try {
@@ -20,7 +51,10 @@ function safeWriteSSE(res, data) {
 
 exports.createPick = asyncHandler(async (req, res) => {
     const startTime = moment().format('MM/DD/YYYY hh:mm:ss A');
-    const progressTimeline = ['FETCH_DETAILS', 'CHECK_QTY', 'CHECK_STATUS', 'FILE_GENERATED'];
+    const skipFile = req.body?.skipFile === true || req.body?.skipFile === 'true' || req.query?.skipFile === 'true';
+    const targetHuId = String(req.body?.huId ?? req.query?.huId ?? '').trim();
+    const targetCompartmentNumber = req.body?.compartmentNumber != null ? parseInt(req.body.compartmentNumber, 10) : null;
+    const progressTimeline = ['FETCH_DETAILS', 'CHECK_QTY', 'CHECK_STATUS', skipFile ? 'PICK_COMPLETED' : 'FILE_GENERATED'];
     let activeProgressStep = 0;
     const process_id = uuid4();
     const { modelNumber: rawModelParam, qty } = req.params;
@@ -86,7 +120,7 @@ exports.createPick = asyncHandler(async (req, res) => {
             return res.end();
         }
 
-        const maxPickLimit = parseInt(process.env.MAX_PICK_QUANTITY, 10) || 10000;
+        const { maxQuantity: maxPickLimit } = await getEffectiveMaxPickQuantity();
         if (quantity > maxPickLimit) {
             logs.push(await createAndSendLog({
                 entity_number: resolvedModelNumber,
@@ -128,7 +162,10 @@ exports.createPick = asyncHandler(async (req, res) => {
                     serial_number: { [Op.in]: manualSerialList },
                     pick_id: null
                 },
-                include: [{ model: db.handling_unit }]
+                include: [
+                    { model: db.handling_unit },
+                    { model: db.compartment, required: false }
+                ]
             }) || [];
 
             if (candidates.length < manualSerialList.length) {
@@ -147,6 +184,48 @@ exports.createPick = asyncHandler(async (req, res) => {
                     process_id
                 }, res));
                 return res.end();
+            }
+
+            if (targetHuId) {
+                const wrongBin = candidates.find(
+                    (c) => (c.handling_unit?.hu_id || '').toLowerCase() !== targetHuId.toLowerCase()
+                );
+                if (wrongBin) {
+                    logs.push(await createAndSendLog({
+                        entity_number: wrongBin.serial_number || resolvedModelNumber,
+                        activity: 'FETCH_DETAILS',
+                        status: 'FAILED',
+                        message: `Serial ${wrongBin.serial_number} is seated in "${wrongBin.handling_unit?.hu_id || 'Unassigned'}", not Bin ${targetHuId}.`,
+                        logged_by: req.user?.id,
+                        log_type: 'PICK_PROCESS',
+                        user_first_name: req.user?.first_name,
+                        user_last_name: req.user?.last_name,
+                        user_id: req.user?.user_id,
+                        process_id
+                    }, res));
+                    return res.end();
+                }
+            }
+
+            if (targetCompartmentNumber !== null && !isNaN(targetCompartmentNumber)) {
+                const wrongSlot = candidates.find(
+                    (c) => c.compartment?.compartment_number !== targetCompartmentNumber
+                );
+                if (wrongSlot) {
+                    logs.push(await createAndSendLog({
+                        entity_number: wrongSlot.serial_number || resolvedModelNumber,
+                        activity: 'FETCH_DETAILS',
+                        status: 'FAILED',
+                        message: `Serial ${wrongSlot.serial_number} is not currently seated in compartment #${targetCompartmentNumber}.`,
+                        logged_by: req.user?.id,
+                        log_type: 'PICK_PROCESS',
+                        user_first_name: req.user?.first_name,
+                        user_last_name: req.user?.last_name,
+                        user_id: req.user?.user_id,
+                        process_id
+                    }, res));
+                    return res.end();
+                }
             }
         } else {
             // Mode A: FIFO Auto-Selection
@@ -381,65 +460,78 @@ exports.createPick = asyncHandler(async (req, res) => {
         }, res));
         activeProgressStep++;
 
-        // Signal FILE_GENERATED in-progress to frontend immediately
+        const finalActivity = skipFile ? 'PICK_COMPLETED' : 'FILE_GENERATED';
+        const pickedCompartmentNumbers = updatedEntries
+            .map(pt => pt.compartment?.compartment_number)
+            .filter((n) => typeof n === 'number');
+
         safeWriteSSE(res, {
             entity_number: resolvedModelNumber,
-            activity: 'FILE_GENERATED',
+            activity: finalActivity,
             status: 'IN_PROGRESS',
-            message: `Generating pick order text file for ${updatedEntries.length} line items...`,
+            message: skipFile
+                ? `Finalizing pick & updating compartment status for ${updatedEntries.length} item(s)...`
+                : `Generating pick order text file for ${updatedEntries.length} line items...`,
             completed: false,
             process_id
         });
 
-        // Calculate 2-digit sequential order run for this model (e.g. SA005157-PICK-01)
-        const existingPickCount = await db.files.count({
-            where: {
-                name: { [Op.like]: `PICK_${resolvedModelNumber}_%` }
+        let genFileName = null;
+        let newFile = null;
+
+        if (!skipFile) {
+            // Calculate 2-digit sequential order run for this model (e.g. SA005157-PICK-01)
+            const existingPickCount = await db.files.count({
+                where: {
+                    name: { [Op.like]: `PICK_${resolvedModelNumber}_%` }
+                }
+            });
+            const pickSeq = String(existingPickCount + 1).padStart(2, '0');
+            genFileName = `PICK_${resolvedModelNumber}_${pickSeq}_${Date.now()}.txt`;
+            const dirPath = process.env.Pick_Text_File_Path || path.join('uploads', 'files', 'pick');
+            if (!fs.existsSync(dirPath)) {
+                fs.mkdirSync(dirPath, { recursive: true });
             }
-        });
-        const pickSeq = String(existingPickCount + 1).padStart(2, '0');
-        const genFileName = `PICK_${resolvedModelNumber}_${pickSeq}_${Date.now()}.txt`;
-        const dirPath = process.env.Pick_Text_File_Path || path.join('uploads', 'files', 'pick');
-        if (!fs.existsSync(dirPath)) {
-            fs.mkdirSync(dirPath, { recursive: true });
+            const filePath = path.join(dirPath, genFileName);
+
+            const uploadDir = path.join('uploads', 'files', 'pick');
+            if (!fs.existsSync(uploadDir)) {
+                fs.mkdirSync(uploadDir, { recursive: true });
+            }
+            const uploadFilePath = path.join(uploadDir, genFileName);
+
+            // Build Kardex Pick Order content: <MODEL>-PICK-<01>|serial|model|1|binName|totalCount
+            const pickOrderNumber = `${resolvedModelNumber}-PICK-${pickSeq}`;
+            const totalCount = updatedEntries.length;
+            const content = updatedEntries.map((pt) => {
+                const binName = pt?.handling_unit?.hu_id || '';
+                return `${pickOrderNumber}|${pt?.serial_number}|${pt?.model_number || resolvedModelNumber}|1|${binName}|${totalCount}`;
+            }).join('\r\n');
+
+            fs.writeFileSync(filePath, content, 'ascii');
+            fs.writeFileSync(uploadFilePath, content, 'ascii');
+            const fileStats = fs.statSync(uploadFilePath);
+
+            newFile = await db.files.create({
+                name: genFileName,
+                size: fileStats.size,
+                type: 'text/plain',
+                path: uploadFilePath,
+                created_by: req.user?.id,
+                updated_by: req.user?.id
+            });
         }
-        const filePath = path.join(dirPath, genFileName);
-
-        const uploadDir = path.join('uploads', 'files', 'pick');
-        if (!fs.existsSync(uploadDir)) {
-            fs.mkdirSync(uploadDir, { recursive: true });
-        }
-        const uploadFilePath = path.join(uploadDir, genFileName);
-
-        // Build Kardex Pick Order content: <MODEL>-PICK-<01>|serial|model|1|binName|totalCount
-        const pickOrderNumber = `${resolvedModelNumber}-PICK-${pickSeq}`;
-        const totalCount = updatedEntries.length;
-        const content = updatedEntries.map((pt) => {
-            const binName = pt?.handling_unit?.hu_id || '';
-            return `${pickOrderNumber}|${pt?.serial_number}|${pt?.model_number || resolvedModelNumber}|1|${binName}|${totalCount}`;
-        }).join('\r\n');
-
-        fs.writeFileSync(filePath, content, 'ascii');
-        fs.writeFileSync(uploadFilePath, content, 'ascii');
-        const fileStats = fs.statSync(uploadFilePath);
-
-        const newFile = await db.files.create({
-            name: genFileName,
-            size: fileStats.size,
-            type: 'text/plain',
-            path: uploadFilePath,
-            created_by: req.user?.id,
-            updated_by: req.user?.id
-        });
 
         const savedPickEntry = await db.pick.create({
             model_number: resolvedModelNumber,
             quantity: quantity,
             process_status: pickProcessStep,
-            entered_by: req.user?.id,
-            text_file_id: newFile.id
+            entered_by: req.user?.id || 'SYSTEM',
+            text_file_id: newFile ? newFile.id : null
         });
         await savedPickEntry.setPuts(updatedEntries);
+
+        let latestHuStatus = null;
 
         // Bulk update all picked put entries
         if (updatedEntries.length > 0) {
@@ -479,11 +571,17 @@ exports.createPick = asyncHandler(async (req, res) => {
                             const allOccupied = compartments.every(c => c.status === 'OCCUPIED');
                             const nextStatus = allEmpty ? 'EMPTY' : (allOccupied ? 'FULL' : 'PARTIALLY_FILLED');
                             huIdsByStatus[nextStatus].push(compartments[0].handling_unit_id);
+                            latestHuStatus = nextStatus;
                         }
                     }
                     for (const [nextStatus, ids] of Object.entries(huIdsByStatus)) {
                         if (ids.length > 0) {
-                            await db.handling_unit.update({ hu_status: nextStatus }, { where: { id: ids } });
+                            const updatePayload = {
+                                hu_status: nextStatus,
+                                last_transaction: 'MATERIAL_PICK',
+                                ...(nextStatus === 'EMPTY' ? { storage_status: 'OUTSIDE_KARDEX' } : {})
+                            };
+                            await db.handling_unit.update(updatePayload, { where: { id: ids } });
                         }
                     }
                 }
@@ -494,14 +592,20 @@ exports.createPick = asyncHandler(async (req, res) => {
 
         logs.push(await createAndSendLog({
             entity_number: resolvedModelNumber,
-            activity: 'FILE_GENERATED',
+            activity: finalActivity,
             status: 'SUCCESS',
-            message: `File ${genFileName} generated successfully with ${updatedEntries.length} line items.`,
+            message: skipFile
+                ? `Pick completed for ${updatedEntries.length} unit(s) (${updatedEntries.map(e => e.serial_number).join(', ')}). MES Kanban-Out updated.`
+                : `File ${genFileName} generated successfully with ${updatedEntries.length} line items.`,
             success: true,
             fileName: genFileName,
-            file_id: newFile.id,
+            file_id: newFile ? newFile.id : null,
             pick_id: savedPickEntry.id,
             lineCount: updatedEntries.length,
+            serial_number: updatedEntries[0]?.serial_number || null,
+            compartment_number: pickedCompartmentNumbers[0] ?? null,
+            picked_serials: updatedEntries.map(e => e.serial_number),
+            hu_status: latestHuStatus,
             logged_by: req.user?.id,
             log_type: 'PICK_PROCESS',
             user_first_name: req.user?.first_name,
@@ -566,7 +670,7 @@ exports.getPickPlan = asyncHandler(async (req, res) => {
     try {
         const { modelNumber: rawModelParam, quantity = 1 } = req.body;
         const cleanInput = String(rawModelParam || '').trim();
-        const maxPickLimit = parseInt(process.env.MAX_PICK_QUANTITY, 10) || 10000;
+        const { maxQuantity: maxPickLimit } = await getEffectiveMaxPickQuantity();
         const reqQty = Math.min(Math.max(1, parseInt(quantity, 10) || 1), maxPickLimit);
 
         if (!cleanInput) {
@@ -1283,5 +1387,67 @@ exports.validateSerialForPick = asyncHandler(async (req, res) => {
             bin_hu_id: putRecord.handling_unit?.hu_id || null,
             birth_date: putRecord.birth_date
         }
+    });
+});
+
+// ─────────────────────────────────────────────────────────────────────────────
+// GET /pick/max-quantity
+// Returns configured Max Pick Quantity (capped at 10,000)
+// ─────────────────────────────────────────────────────────────────────────────
+exports.getMaxPickQuantity = asyncHandler(async (req, res) => {
+    const { maxQuantity, updatedBy, updatedAt } = await getEffectiveMaxPickQuantity();
+    return res.status(200).json({
+        maxQuantity,
+        hardCap: HARD_MAX_PICK_QUANTITY,
+        updatedBy,
+        updatedAt,
+    });
+});
+
+// ─────────────────────────────────────────────────────────────────────────────
+// PUT /pick/max-quantity  (ADMIN ONLY)
+// Allows Admin to change Max Pick Quantity to any integer from 1 to 10,000
+// ─────────────────────────────────────────────────────────────────────────────
+exports.updateMaxPickQuantity = asyncHandler(async (req, res) => {
+    if (req.user?.role !== 'ADMIN') {
+        return res.status(403).json({ error: 'Only Admin can change Max Pick Quantity.' });
+    }
+
+    const raw = String(req.body?.maxQuantity ?? '').trim();
+    if (!/^\d+$/.test(raw)) {
+        return res.status(400).json({
+            error: `Max quantity must be a whole number between 1 and ${HARD_MAX_PICK_QUANTITY.toLocaleString()}.`,
+        });
+    }
+
+    const parsed = parseInt(raw, 10);
+    if (!Number.isInteger(parsed) || parsed < 1 || parsed > HARD_MAX_PICK_QUANTITY) {
+        return res.status(400).json({
+            error: `Max quantity must be between 1 and ${HARD_MAX_PICK_QUANTITY.toLocaleString()}.`,
+        });
+    }
+
+    const updatedBy = req.user?.user_id || req.user?.first_name || 'ADMIN';
+    const existing = await db.app_setting.findOne({ where: { key: MAX_PICK_SETTING_KEY } });
+    let savedRow;
+    if (existing) {
+        savedRow = await existing.update({
+            value: String(parsed),
+            updated_by: updatedBy,
+        });
+    } else {
+        savedRow = await db.app_setting.create({
+            key: MAX_PICK_SETTING_KEY,
+            value: String(parsed),
+            updated_by: updatedBy,
+        });
+    }
+
+    return res.status(200).json({
+        maxQuantity: parsed,
+        hardCap: HARD_MAX_PICK_QUANTITY,
+        updatedBy: savedRow.updated_by || updatedBy,
+        updatedAt: savedRow.updated_at || new Date().toISOString(),
+        message: `Max pick quantity updated to ${parsed.toLocaleString()}.`,
     });
 });

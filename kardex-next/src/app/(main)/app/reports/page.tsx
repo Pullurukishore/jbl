@@ -197,7 +197,7 @@ function parseLocalDateInput(dateStr: string, timeStr: string, isEnd: boolean): 
   const ms = isEnd ? 999 : 0;
 
   if (timeStr && timeStr.trim() !== '') {
-    const timeMatch = timeStr.trim().match(/^(\d{2}):(\d{2})(?::(\d{2}))?$/);
+    const timeMatch = timeStr.trim().match(/^(\d{2}):(\d{2})(?::(\d{2})(?:\.\d{1,3})?)?$/);
     if (!timeMatch) return null;
     hh = parseInt(timeMatch[1], 10);
     mm = parseInt(timeMatch[2], 10);
@@ -429,10 +429,11 @@ export default function ReportsPage() {
         });
 
         if (seq !== reqSeqRef.current) return;
+        const nextTotalPages = Math.max(1, res.totalPages || 1);
         setData(res.data || []);
-        setTotalPages(res.totalPages || 1);
+        setTotalPages(nextTotalPages);
         setTotalItems(res.totalItems || 0);
-        setPage(res.page || 1);
+        setPage(Math.min(res.page || 1, nextTotalPages));
       } catch (err) {
         if (seq !== reqSeqRef.current) return;
         console.error('Failed to fetch aging report data:', err);
@@ -2464,7 +2465,9 @@ export default function ReportsPage() {
         {/* 5. Kanban In */}
         <div
           className={`kpi-card kpi-card-purple ${
-            processStatus === 'KANBAN_ONLY' || processStatus === 'KANBAN-IN' ? 'active' : ''
+            (processStatus === 'KANBAN_ONLY' || processStatus === 'KANBAN-IN') && pickStatus !== 'PICKED'
+              ? 'active'
+              : ''
           }`}
           onClick={() => {
             const isKanban = processStatus === 'KANBAN_ONLY' || processStatus === 'KANBAN-IN';
@@ -2624,6 +2627,7 @@ export default function ReportsPage() {
             <option value="ALL">All Inbound Processes</option>
             <option value="KANBAN-IN">KANBAN-IN</option>
             <option value="KANBAN-RTN">KANBAN-RTN (Returns)</option>
+            <option value="KANBAN-OUT">KANBAN-OUT (Picked)</option>
             <option value="STANDARD_PUT">Standard PUT</option>
             <option value="KANBAN_ONLY">Any Kanban</option>
           </select>

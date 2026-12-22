@@ -153,7 +153,7 @@ export const BinFilterCombobox: React.FC<BinFilterComboboxProps> = ({
       if (isOpen) {
         if (safeHighlightedIdx === 0 && !value.trim()) {
           selectAllBins();
-        } else if (safeHighlightedIdx === 1 && (isUnassignedSelected || !value.trim())) {
+        } else if (safeHighlightedIdx === 1) {
           selectUnassigned();
         } else if (safeHighlightedIdx >= 2 && filteredBins[safeHighlightedIdx - 2]) {
           selectBin(filteredBins[safeHighlightedIdx - 2].hu_id);
@@ -435,9 +435,9 @@ export const BinFilterCombobox: React.FC<BinFilterComboboxProps> = ({
           <span
             className="bin-selected-pill"
             style={{
-              backgroundColor: STORAGE_BADGE[selectedBinMeta.storage_status].bg,
-              color: STORAGE_BADGE[selectedBinMeta.storage_status].color,
-              border: `1px solid ${STORAGE_BADGE[selectedBinMeta.storage_status].border}`,
+              backgroundColor: (STORAGE_BADGE[selectedBinMeta.storage_status] || STORAGE_BADGE.DRAFT).bg,
+              color: (STORAGE_BADGE[selectedBinMeta.storage_status] || STORAGE_BADGE.DRAFT).color,
+              border: `1px solid ${(STORAGE_BADGE[selectedBinMeta.storage_status] || STORAGE_BADGE.DRAFT).border}`,
             }}
             title={`Bin status: ${selectedBinMeta.storage_status} (${selectedBinMeta.active_count} in stock)`}
           >

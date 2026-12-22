@@ -4,7 +4,20 @@ import React, { useState, useEffect, useRef, useCallback, useMemo } from 'react'
 import { useRouter } from 'next/navigation';
 import { useAuth } from '@/context/AuthContext';
 import { TimelineProgress } from '@/components/shared/TimelineProgress';
-import { connectSSE, connectPostSSE, apiPost, apiDownloadFile, downloadBlob } from '@/lib/api';
+import { Modal } from '@/components/shared/Modal';
+import { connectSSE, connectPostSSE, apiGet, apiPost, apiPut, apiDownloadFile, downloadBlob } from '@/lib/api';
+import {
+  MAX_OPEN_LAYOUT_BINS,
+  PickPlanItem,
+  PickPlanBin,
+  PickPlanResponse,
+  PickedBinRecord,
+  BatchBinAllocation,
+  isLayoutBinId,
+  savePickWorkstationSession,
+  loadPickWorkstationSession,
+  clearPickWorkstationSession,
+} from '@/lib/pickSession';
 import { Log } from '@/types';
 import {
   PackageMinus,
@@ -33,6 +46,8 @@ import {
   ChevronUp,
   ArrowUpDown,
   Copy,
+  Sliders,
+  Edit2,
 } from 'lucide-react';
 
 interface AvailableInventoryItem {
@@ -50,57 +65,27 @@ interface AvailableInventoryItem {
   } | null;
 }
 
-interface PickPlanItem {
-  id: number;
-  serial_number: string;
-  model_number: string;
-  compartment_number: number | null;
-  compartment_id?: number | null;
-  birth_date?: string | null;
-  process_status?: string | null;
-  pick_status?: string | null;
-}
-
-interface PickPlanBin {
-  hu_id: string;
-  handling_unit_id: number | null;
-  storage_status?: string;
-  qty: number;
-  serials: string[];
-  compartments: number[];
-  items: PickPlanItem[];
-}
-
-interface PickPlanResponse {
-  resolvedModelNumber: string;
-  requestedQuantity: number;
-  totalAvailable: number;
-  allocatedQuantity: number;
-  bins: PickPlanBin[];
-  totalBins: number;
-  message?: string;
-}
-
-interface PickedBinRecord {
-  fileName: string;
-  pickId: number;
-  lineCount: number;
-  pickedSerials: string[];
-  pickedAt: string;
-}
-
 const PICK_STEPS = [
   { key: 'FETCH_DETAILS', label: '1. Verify Stock & MES Status' },
   { key: 'CHECK_QTY', label: '2. Verify Required Quantity' },
   { key: 'CHECK_STATUS', label: '3. Update MES Kanban History' },
-  { key: 'FILE_GENERATED', label: '4. Generate Pick Order Text File' },
+  { key: 'PICK_COMPLETED', label: '4. Complete Pick & Update Stock' },
 ];
 
-const MAX_PICK_QUANTITY = 10000;
+const HARD_MAX_PICK_QUANTITY = 10000;
 
 export default function PickWorkstationPage() {
   const router = useRouter();
-  const { canPick, isLoading: authLoading } = useAuth();
+  const { canPick, isAdmin, isLoading: authLoading } = useAuth();
+
+  // Admin-configurable Max Pick Quantity (hard cap: 10,000)
+  const [maxPickQuantity, setMaxPickQuantity] = useState<number>(HARD_MAX_PICK_QUANTITY);
+  const maxPickQuantityRef = useRef<number>(HARD_MAX_PICK_QUANTITY);
+  const [maxQtyUpdatedBy, setMaxQtyUpdatedBy] = useState<string | null>(null);
+  const [isMaxQtyModalOpen, setIsMaxQtyModalOpen] = useState(false);
+  const [maxQtyDraftInput, setMaxQtyDraftInput] = useState<string>(String(HARD_MAX_PICK_QUANTITY));
+  const [maxQtyModalError, setMaxQtyModalError] = useState('');
+  const [isSavingMaxQty, setIsSavingMaxQty] = useState(false);
 
   // Mode Selection: 'quick' (Auto FIFO by Quantity) vs 'select' (Select Specific Serials)
   const [pickMode, setPickMode] = useState<'quick' | 'select'>('quick');
@@ -123,7 +108,9 @@ export default function PickWorkstationPage() {
   const [isPickingBin, setIsPickingBin] = useState<string | null>(null);
   const [pickingBinHuIds, setPickingBinHuIds] = useState<string[]>([]);
   const [isSessionFinished, setIsSessionFinished] = useState(false);
-  const [selectedBinHuId, setSelectedBinHuId] = useState<string | null>(null);
+  const [selectedBinHuIds, setSelectedBinHuIds] = useState<string[]>([]);
+  const [partialPickedSerialsByBin, setPartialPickedSerialsByBin] = useState<Record<string, string[]>>({});
+  const [selectionLimitNotice, setSelectionLimitNotice] = useState('');
   const [completedBinFiles, setCompletedBinFiles] = useState<
     { fileName: string; pickId: number; lineCount: number; huId: string }[]
   >([]);
@@ -170,12 +157,92 @@ export default function PickWorkstationPage() {
   const autoCheckTimeoutRef = useRef<NodeJS.Timeout | null>(null);
   const selectTargetQtyRef = useRef<number>(1);
   const copyTimerRef = useRef<NodeJS.Timeout | null>(null);
+  const lastLoadedPlanKeyRef = useRef<string | null>(null);
 
   useEffect(() => {
     if (!authLoading && !canPick) {
       router.replace('/error/403');
     }
   }, [authLoading, canPick, router]);
+
+  // Load configured Max Pick Quantity (Admin-controlled, 1 to 10,000)
+  useEffect(() => {
+    if (authLoading || !canPick) return;
+    let cancelled = false;
+    apiGet<{ maxQuantity?: number; updatedBy?: string | null }>('/pick/max-quantity')
+      .then((res) => {
+        if (cancelled) return;
+        const raw = Number(res?.maxQuantity);
+        const effective =
+          Number.isInteger(raw) && raw >= 1 && raw <= HARD_MAX_PICK_QUANTITY
+            ? raw
+            : HARD_MAX_PICK_QUANTITY;
+        maxPickQuantityRef.current = effective;
+        setMaxPickQuantity(effective);
+        setMaxQtyUpdatedBy(res?.updatedBy ?? null);
+        setQuantity((prev) => {
+          const clamped = Math.min(prev, effective);
+          if (clamped !== prev) setQuantityInput(String(clamped));
+          return clamped;
+        });
+        setSelectTargetQty((prev) => {
+          const clamped = Math.min(prev, effective);
+          selectTargetQtyRef.current = clamped;
+          if (clamped !== prev) setSelectTargetInput(String(clamped));
+          return clamped;
+        });
+        setSelectedSerialNumbers((prev) =>
+          prev.length > effective ? prev.slice(0, effective) : prev
+        );
+      })
+      .catch(() => {
+        // Keep default 10,000 if endpoint is unavailable
+      });
+    return () => {
+      cancelled = true;
+    };
+  }, [authLoading, canPick]);
+
+  // Restore saved Mode 1 session when returning from bin layout workspace
+  useEffect(() => {
+    let cancelled = false;
+    Promise.resolve().then(() => {
+      if (cancelled) return;
+      const saved = loadPickWorkstationSession();
+      if (!saved) return;
+
+      const restoredPicked = saved.pickedBins || {};
+      const restoredPartial = saved.partialPickedSerialsByBin || {};
+      const planBinIds = new Set(saved.pickPlan.bins.map((b) => b.hu_id));
+      const restoredSelected = (saved.selectedBinHuIds || [])
+        .filter((id) => planBinIds.has(id) && !restoredPicked[id] && isLayoutBinId(id))
+        .slice(0, MAX_OPEN_LAYOUT_BINS);
+
+      setBarcodeInput(saved.barcodeInput);
+      setDetectedModel(saved.detectedModel);
+      setAvailableStock(saved.availableStock);
+      setQuantity(saved.quantity);
+      setQuantityInput(String(saved.quantity));
+      setPickPlan(saved.pickPlan);
+      pickedBinsRef.current = restoredPicked;
+      setPickedBins(restoredPicked);
+      setPartialPickedSerialsByBin(restoredPartial);
+      setCompletedBinFiles(saved.completedBinFiles || []);
+      setSelectedBinHuIds(restoredSelected);
+      lastLoadedPlanKeyRef.current = `${saved.barcodeInput.trim().toUpperCase()}::${saved.quantity}`;
+
+      const allDone =
+        saved.pickPlan.bins.length > 0 &&
+        saved.pickPlan.bins.every((b) => Boolean(restoredPicked[b.hu_id]));
+      if (allDone) {
+        setIsSessionFinished(true);
+        setIsCompleted(true);
+      }
+    });
+    return () => {
+      cancelled = true;
+    };
+  }, []);
 
   useEffect(() => {
     return () => {
@@ -198,6 +265,8 @@ export default function PickWorkstationPage() {
   }, [isProcessing, logs]);
 
   const handleResetAll = () => {
+    clearPickWorkstationSession();
+    lastLoadedPlanKeyRef.current = null;
     setBarcodeInput('');
     setDetectedModel(null);
     setAvailableStock(null);
@@ -209,7 +278,9 @@ export default function PickWorkstationPage() {
     setIsLoadingPlan(false);
     pickedBinsRef.current = {};
     setPickedBins({});
-    setSelectedBinHuId(null);
+    setSelectedBinHuIds([]);
+    setPartialPickedSerialsByBin({});
+    setSelectionLimitNotice('');
     setIsPickingBin(null);
     setPickingBinHuIds([]);
     setIsSessionFinished(false);
@@ -270,7 +341,7 @@ export default function PickWorkstationPage() {
         partNumber: clean,
         quantity: qty,
         page: 1,
-        size: Math.min(MAX_PICK_QUANTITY, Math.max(1, qty)),
+        size: Math.min(maxPickQuantityRef.current, Math.max(1, qty)),
       });
 
       const totalItems = res?.totalItems ?? res?.availableCount ?? 0;
@@ -279,7 +350,7 @@ export default function PickWorkstationPage() {
       setAvailableStock(totalItems);
 
       if (totalItems > 0 && qty > totalItems) {
-        const clampedQty = Math.min(totalItems, MAX_PICK_QUANTITY);
+        const clampedQty = Math.min(totalItems, maxPickQuantityRef.current);
         setQuantity(clampedQty);
         setQuantityInput(String(clampedQty));
       }
@@ -343,22 +414,31 @@ export default function PickWorkstationPage() {
         };
 
         setPickPlan(plan);
+        lastLoadedPlanKeyRef.current = `${clean.toUpperCase()}::${qty}`;
         pickedBinsRef.current = {};
         setPickedBins({});
+        setPartialPickedSerialsByBin({});
+        setSelectionLimitNotice('');
         setIsSessionFinished(false);
-        setSelectedBinHuId(null);
+        setSelectedBinHuIds([]);
         setPickingBinHuIds([]);
         setBinStatusFilter('ALL');
       } else {
+        lastLoadedPlanKeyRef.current = null;
         setPickPlan(null);
-        setSelectedBinHuId(null);
+        setSelectedBinHuIds([]);
+        setPartialPickedSerialsByBin({});
+        setSelectionLimitNotice('');
         setPickingBinHuIds([]);
       }
     } catch (err) {
       console.error('Error fetching stock plan:', err);
+      lastLoadedPlanKeyRef.current = null;
       setAvailableStock(0);
       setPickPlan(null);
-      setSelectedBinHuId(null);
+      setSelectedBinHuIds([]);
+      setPartialPickedSerialsByBin({});
+      setSelectionLimitNotice('');
       setPickingBinHuIds([]);
     } finally {
       setIsCheckingStock(false);
@@ -387,7 +467,7 @@ export default function PickWorkstationPage() {
 
     const filtered = pickPlan.bins.filter((b) => {
       const isPicked = Boolean(pickedBins[b.hu_id]);
-      const isSelected = selectedBinHuId === b.hu_id;
+      const isSelected = selectedBinHuIds.includes(b.hu_id);
 
       if (binStatusFilter === 'UNPICKED' && isPicked) return false;
       if (binStatusFilter === 'SELECTED' && (isPicked || !isSelected)) return false;
@@ -413,29 +493,56 @@ export default function PickWorkstationPage() {
       );
     }
     return filtered;
-  }, [pickPlan, binSearchQuery, binStatusFilter, binSortBy, pickedBins, selectedBinHuId, fifoRankMap]);
+  }, [pickPlan, binSearchQuery, binStatusFilter, binSortBy, pickedBins, selectedBinHuIds, fifoRankMap]);
+
+  const getRemainingBinSerials = useCallback(
+    (bin: PickPlanBin) => {
+      const alreadyPicked = new Set(
+        (partialPickedSerialsByBin[bin.hu_id] || []).map((s) => s.toUpperCase())
+      );
+      return bin.serials.filter((sn) => !alreadyPicked.has(sn.toUpperCase()));
+    },
+    [partialPickedSerialsByBin]
+  );
 
   const planSelectionSummary = useMemo(() => {
     if (!pickPlan) {
       return {
         unpickedCount: 0,
+        unpickedLayoutCount: 0,
         pickedCount: 0,
-        selectedBin: null as PickPlanBin | null,
+        selectedBins: [] as PickPlanBin[],
+        selectedUnitsCount: 0,
       };
     }
     const unpicked = pickPlan.bins.filter((b) => !pickedBins[b.hu_id]);
-    const selectedBin = unpicked.find((b) => b.hu_id === selectedBinHuId) || null;
+    const unpickedLayoutBins = unpicked.filter((b) => isLayoutBinId(b.hu_id));
+    const binById = new Map(unpickedLayoutBins.map((b) => [b.hu_id, b]));
+    const selectedBins = selectedBinHuIds
+      .map((id) => binById.get(id))
+      .filter((b): b is PickPlanBin => Boolean(b));
+    const selectedUnitsCount = selectedBins.reduce(
+      (sum, b) => sum + getRemainingBinSerials(b).length,
+      0
+    );
     return {
       unpickedCount: unpicked.length,
+      unpickedLayoutCount: unpickedLayoutBins.length,
       pickedCount: pickPlan.bins.length - unpicked.length,
-      selectedBin,
+      selectedBins,
+      selectedUnitsCount,
     };
-  }, [pickPlan, pickedBins, selectedBinHuId]);
+  }, [pickPlan, pickedBins, selectedBinHuIds, getRemainingBinSerials]);
 
   const handleBarcodeInput = (val: string) => {
+    clearPickWorkstationSession();
+    lastLoadedPlanKeyRef.current = null;
     setBarcodeInput(val);
     pickedBinsRef.current = {};
     setPickedBins({});
+    setPartialPickedSerialsByBin({});
+    setSelectedBinHuIds([]);
+    setSelectionLimitNotice('');
     setCompletedBinFiles([]);
     setIsSessionFinished(false);
     setIsCompleted(false);
@@ -447,14 +554,22 @@ export default function PickWorkstationPage() {
     }, 350);
   };
 
-  const maxAllowedQty = availableStock !== null && availableStock > 0 ? Math.min(MAX_PICK_QUANTITY, availableStock) : MAX_PICK_QUANTITY;
+  const maxAllowedQty =
+    availableStock !== null && availableStock > 0
+      ? Math.min(maxPickQuantity, availableStock)
+      : maxPickQuantity;
 
   const handleQuantityChange = useCallback((newQty: number) => {
+    clearPickWorkstationSession();
+    lastLoadedPlanKeyRef.current = null;
     const validQty = Math.max(1, Math.min(maxAllowedQty, newQty));
     setQuantity(validQty);
     setQuantityInput(String(validQty));
     pickedBinsRef.current = {};
     setPickedBins({});
+    setPartialPickedSerialsByBin({});
+    setSelectedBinHuIds([]);
+    setSelectionLimitNotice('');
     setCompletedBinFiles([]);
     setIsSessionFinished(false);
     setIsCompleted(false);
@@ -484,12 +599,12 @@ export default function PickWorkstationPage() {
     let num = parseInt(rawVal, 10);
     if (isNaN(num)) return;
 
-    // Strict ceiling: Max is MAX_PICK_QUANTITY - no entry allowed above limit
-    if (num > MAX_PICK_QUANTITY) {
-      num = MAX_PICK_QUANTITY;
+    // Strict ceiling: Max is maxPickQuantity (up to 10,000) - no entry allowed above limit
+    if (num > maxPickQuantity) {
+      num = maxPickQuantity;
     }
     if (availableStock !== null && availableStock > 0 && num > availableStock) {
-      num = Math.min(MAX_PICK_QUANTITY, availableStock);
+      num = Math.min(maxPickQuantity, availableStock);
     }
 
     setQuantityInput(String(num));
@@ -542,7 +657,7 @@ export default function PickWorkstationPage() {
 
     connectPostSSE(
       endpoint,
-      { serials: bin.serials },
+      { serials: bin.serials, skipFile: true },
       (data: any) => {
         if (data && typeof data === 'object') {
           setLogs((prev) => {
@@ -562,7 +677,10 @@ export default function PickWorkstationPage() {
             setPickingBinHuIds([]);
           }
 
-          if (data.activity === 'FILE_GENERATED' && data.status === 'SUCCESS') {
+          if (
+            (data.activity === 'PICK_COMPLETED' || data.activity === 'FILE_GENERATED') &&
+            data.status === 'SUCCESS'
+          ) {
             setIsProcessing(false);
             setIsPickingBin(null);
             setPickingBinHuIds([]);
@@ -605,7 +723,7 @@ export default function PickWorkstationPage() {
             // Clear checked state for the picked bin
             if (pickPlan) {
               const remainingBins = pickPlan.bins.filter((b) => !nextPickedBins[b.hu_id]);
-              setSelectedBinHuId((prev) => (prev === bin.hu_id ? null : prev));
+              setSelectedBinHuIds((prev) => prev.filter((id) => id !== bin.hu_id));
               if (remainingBins.length === 0) {
                 setIsCompleted(true);
                 setIsSessionFinished(true);
@@ -633,25 +751,102 @@ export default function PickWorkstationPage() {
     );
   };
 
-  // Mode 1: Single-bin checkbox selection (one bin at a time)
+  // Mode 1: Multi-bin checkbox selection (max 10 layout bins at a time)
   const handleToggleBinSelect = (huId: string) => {
     if (pickedBinsRef.current[huId] || isProcessing) return;
-    setIsSessionFinished(false);
-    setSelectedBinHuId((prev) => (prev === huId ? null : huId));
-  };
-
-  const handleClearSelectedBin = () => {
-    if (isProcessing) return;
-    setSelectedBinHuId(null);
-  };
-
-  // Mode 1: Pick currently checked bin
-  const executeSelectedBinPick = () => {
-    if (isProcessing || !planSelectionSummary.selectedBin) {
-      if (!isProcessing) setErrorMsg('Please select a bin to pick.');
+    if (!isLayoutBinId(huId)) {
+      setSelectionLimitNotice('Outside / unassigned units do not have a bin layout — use Direct Pick on that row.');
       return;
     }
-    executeBinPick(planSelectionSummary.selectedBin);
+    setIsSessionFinished(false);
+    setSelectedBinHuIds((prev) => {
+      if (prev.includes(huId)) {
+        setSelectionLimitNotice('');
+        return prev.filter((id) => id !== huId);
+      }
+      if (prev.length >= MAX_OPEN_LAYOUT_BINS) {
+        setSelectionLimitNotice(
+          `Maximum ${MAX_OPEN_LAYOUT_BINS} bins can be selected to open layout at once. Open these ${MAX_OPEN_LAYOUT_BINS} bins or uncheck one first.`
+        );
+        return prev;
+      }
+      setSelectionLimitNotice('');
+      return [...prev, huId];
+    });
+  };
+
+  const handleSelectNextTenBins = () => {
+    if (!pickPlan || isProcessing) return;
+    setIsSessionFinished(false);
+    const candidates = filteredPlanBins
+      .filter((b) => !pickedBinsRef.current[b.hu_id] && isLayoutBinId(b.hu_id))
+      .slice(0, MAX_OPEN_LAYOUT_BINS)
+      .map((b) => b.hu_id);
+    setSelectedBinHuIds(candidates);
+    setSelectionLimitNotice('');
+  };
+
+  const handleClearSelectedBins = () => {
+    if (isProcessing) return;
+    setSelectedBinHuIds([]);
+    setSelectionLimitNotice('');
+  };
+
+  // Navigate to dedicated Pick Bin Layout workspace (1 to 10 selected bins, pick any bin in any order)
+  const openSelectedBinsLayout = (binsToOpen: PickPlanBin[]) => {
+    if (isProcessing || binsToOpen.length === 0) return;
+
+    const layoutBins = binsToOpen.filter((b) => isLayoutBinId(b.hu_id));
+    if (layoutBins.length === 0) {
+      if (binsToOpen.length === 1) {
+        executeBinPick(binsToOpen[0]);
+      }
+      return;
+    }
+
+    const cappedBins = layoutBins.slice(0, MAX_OPEN_LAYOUT_BINS);
+    const model = detectedModel || pickPlan?.resolvedModelNumber || barcodeInput.trim();
+
+    if (pickPlan) {
+      const batchAllocations: Record<string, BatchBinAllocation> = {};
+      for (const b of cappedBins) {
+        const remainingSerials = getRemainingBinSerials(b);
+        batchAllocations[b.hu_id] = {
+          huId: b.hu_id,
+          serials: remainingSerials.length > 0 ? remainingSerials : b.serials,
+          qty: remainingSerials.length > 0 ? remainingSerials.length : b.qty,
+          fifoRank: fifoRankMap.get(b.hu_id),
+        };
+      }
+
+      savePickWorkstationSession({
+        barcodeInput,
+        detectedModel,
+        availableStock,
+        quantity,
+        pickPlan,
+        pickedBins: pickedBinsRef.current,
+        partialPickedSerialsByBin,
+        completedBinFiles,
+        selectedBinHuIds: cappedBins.map((b) => b.hu_id),
+        batchAllocations,
+        updatedAt: Date.now(),
+      });
+    }
+
+    const params = new URLSearchParams();
+    params.set('bins', cappedBins.map((b) => b.hu_id).join(','));
+    if (model) params.set('model', model);
+    router.push(`/app/pick/batch?${params.toString()}`);
+  };
+
+  // Mode 1: Open Bin Layout for currently checked bins (1 to 10)
+  const executeSelectedBinPick = () => {
+    if (isProcessing || planSelectionSummary.selectedBins.length === 0) {
+      if (!isProcessing) setErrorMsg(`Please select 1 to ${MAX_OPEN_LAYOUT_BINS} bins to open layout.`);
+      return;
+    }
+    openSelectedBinsLayout(planSelectionSummary.selectedBins);
   };
 
   // Copy Bin ID, Qty, and Serial Numbers & Slots (with secure-context + HTTP LAN fallback)
@@ -692,43 +887,36 @@ export default function PickWorkstationPage() {
     }
   };
 
-  const formatBinSupplyRow = (bin: PickPlanBin) => {
-    const cleanCell = (val: string) => val.replace(/[\t\r\n]+/g, ' ').trim();
-    const binLabel = cleanCell(bin.hu_id === 'NO_BIN' ? 'Outside' : bin.hu_id);
-    const serialsText = bin.items
-      .map((it) => {
-        const slotTag = it.compartment_number ? `#${it.compartment_number}` : 'D';
-        const statusTag =
-          it.pick_status === 'HOLD'
-            ? ' (HOLD)'
-            : it.process_status?.toUpperCase().includes('RTN')
-            ? ' (RTN)'
-            : '';
-        return cleanCell(`${slotTag} ${it.serial_number}${statusTag}`);
-      })
-      .join(', ');
-    return `${binLabel}\t${bin.qty}\t${serialsText}`;
-  };
-
   const handleCopyBinName = (rawHuId: string, scopeKey?: string) => {
     const label = rawHuId === 'NO_BIN' ? 'Outside' : rawHuId;
     void copyTextToClipboard(label, scopeKey || `bin:${rawHuId}`);
   };
 
-  const handleCopyBinRow = (bin: PickPlanBin) => {
-    void copyTextToClipboard(formatBinSupplyRow(bin), `row:${bin.hu_id}`);
-  };
-
-  const handleCopyAllBins = () => {
-    if (filteredPlanBins.length === 0) return;
-    const header = 'Bin ID\tQty\tSerial Numbers & Slots';
-    const body = filteredPlanBins.map(formatBinSupplyRow).join('\n');
-    void copyTextToClipboard(`${header}\n${body}`, 'table:all');
-  };
+  const sessionPickedSummary = useMemo(() => {
+    if (!pickPlan) return { units: 0, bins: 0, allDone: false };
+    let units = 0;
+    let bins = 0;
+    for (const b of pickPlan.bins) {
+      if (pickedBins[b.hu_id]) {
+        units += pickedBins[b.hu_id].lineCount;
+        bins += 1;
+      } else {
+        const partialCount = partialPickedSerialsByBin[b.hu_id]?.length || 0;
+        if (partialCount > 0) {
+          units += partialCount;
+          bins += 1;
+        }
+      }
+    }
+    const allDone =
+      pickPlan.bins.length > 0 &&
+      pickPlan.bins.every((b) => Boolean(pickedBins[b.hu_id]));
+    return { units, bins, allDone };
+  }, [pickPlan, pickedBins, partialPickedSerialsByBin]);
 
   // Mode 1: Finish Session Early ("Take Half Only")
   const handleFinishEarly = () => {
-    const totalUnitsPicked = Object.values(pickedBins).reduce((sum, b) => sum + b.lineCount, 0);
+    const totalUnitsPicked = sessionPickedSummary.units;
     if (totalUnitsPicked === 0) {
       handleResetAll();
       return;
@@ -771,7 +959,9 @@ export default function PickWorkstationPage() {
     executeSSEPick(
       endpoint,
       quantity,
-      `${quantity} units of ${detectedModel || raw}`
+      `${quantity} units of ${detectedModel || raw}`,
+      undefined,
+      { skipFile: true }
     );
   };
 
@@ -796,7 +986,7 @@ export default function PickWorkstationPage() {
         partNumber: clean,
         quantity: 0,
         page: 1,
-        size: MAX_PICK_QUANTITY,
+        size: HARD_MAX_PICK_QUANTITY,
       });
 
       const model = res?.resolvedModelNumber || clean;
@@ -805,7 +995,7 @@ export default function PickWorkstationPage() {
 
       if (res?.data && res.data.length > 0) {
         setInventoryList(res.data);
-        const maxAllowed = Math.min(MAX_PICK_QUANTITY, res.data.length);
+        const maxAllowed = Math.min(maxPickQuantityRef.current, res.data.length);
         const clampedTarget = Math.min(Math.max(1, selectTargetQtyRef.current), maxAllowed);
         selectTargetQtyRef.current = clampedTarget;
         setSelectTargetQty(clampedTarget);
@@ -831,7 +1021,94 @@ export default function PickWorkstationPage() {
     }, 400);
   };
 
-  const maxSelectTargetQty = Math.min(MAX_PICK_QUANTITY, Math.max(1, inventoryList.length));
+  const maxSelectTargetQty = Math.min(maxPickQuantity, Math.max(1, inventoryList.length));
+
+  const openMaxQtyModal = () => {
+    if (!isAdmin || isProcessing) return;
+    setMaxQtyDraftInput(String(maxPickQuantity));
+    setMaxQtyModalError('');
+    setIsMaxQtyModalOpen(true);
+  };
+
+  const handleMaxQtyDraftChange = (rawVal: string) => {
+    if (rawVal === '') {
+      setMaxQtyDraftInput('');
+      setMaxQtyModalError(`Enter a whole number between 1 and ${HARD_MAX_PICK_QUANTITY.toLocaleString()}.`);
+      return;
+    }
+    if (!/^\d*$/.test(rawVal)) return;
+    setMaxQtyDraftInput(rawVal);
+    const parsed = parseInt(rawVal, 10);
+    if (isNaN(parsed) || parsed < 1) {
+      setMaxQtyModalError('Max quantity must be at least 1.');
+    } else if (parsed > HARD_MAX_PICK_QUANTITY) {
+      setMaxQtyModalError(`Maximum allowed limit is ${HARD_MAX_PICK_QUANTITY.toLocaleString()}.`);
+    } else {
+      setMaxQtyModalError('');
+    }
+  };
+
+  const handleSaveMaxQuantity = async (e?: React.FormEvent) => {
+    if (e) e.preventDefault();
+    if (!isAdmin || isSavingMaxQty) return;
+
+    const clean = maxQtyDraftInput.trim();
+    if (!/^\d+$/.test(clean)) {
+      setMaxQtyModalError(`Enter a whole number between 1 and ${HARD_MAX_PICK_QUANTITY.toLocaleString()}.`);
+      return;
+    }
+    const parsed = parseInt(clean, 10);
+    if (isNaN(parsed) || parsed < 1 || parsed > HARD_MAX_PICK_QUANTITY) {
+      setMaxQtyModalError(`Max quantity must be between 1 and ${HARD_MAX_PICK_QUANTITY.toLocaleString()}.`);
+      return;
+    }
+
+    try {
+      setIsSavingMaxQty(true);
+      setMaxQtyModalError('');
+      const res = await apiPut<{
+        maxQuantity: number;
+        updatedBy?: string | null;
+        message?: string;
+      }>('/pick/max-quantity', { maxQuantity: parsed });
+
+      const savedMax =
+        Number.isInteger(res?.maxQuantity) &&
+        res.maxQuantity >= 1 &&
+        res.maxQuantity <= HARD_MAX_PICK_QUANTITY
+          ? res.maxQuantity
+          : parsed;
+
+      maxPickQuantityRef.current = savedMax;
+      setMaxPickQuantity(savedMax);
+      setMaxQtyUpdatedBy(res?.updatedBy ?? null);
+
+      if (quantity > savedMax) {
+        handleQuantityChange(savedMax);
+      }
+
+      const nextSelectCap = Math.min(savedMax, Math.max(1, inventoryList.length));
+      if (selectTargetQtyRef.current > nextSelectCap) {
+        selectTargetQtyRef.current = nextSelectCap;
+        setSelectTargetQty(nextSelectCap);
+        setSelectTargetInput(String(nextSelectCap));
+        setSelectedSerialNumbers((prev) =>
+          prev.length > nextSelectCap ? prev.slice(0, nextSelectCap) : prev
+        );
+      }
+
+      setIsMaxQtyModalOpen(false);
+      setFeedback({
+        type: 'success',
+        message: `Max pick quantity updated to ${savedMax.toLocaleString()} (allowed range: 1 – ${HARD_MAX_PICK_QUANTITY.toLocaleString()}).`,
+      });
+    } catch (err: unknown) {
+      const msg = err instanceof Error ? err.message : 'Failed to update Max Pick Quantity.';
+      setMaxQtyModalError(msg);
+    } finally {
+      setIsSavingMaxQty(false);
+    }
+  };
 
   const updateSelectTargetQty = (rawNext: number) => {
     const nextTarget = Math.max(1, Math.min(maxSelectTargetQty, rawNext));
@@ -889,19 +1166,19 @@ export default function PickWorkstationPage() {
       count,
       `${count} selected serials (${resolvedSelectModel})`,
       undefined,
-      { serials: selectedSerialNumbers }
+      { serials: selectedSerialNumbers, skipFile: true }
     );
   };
 
   // -------------------------------------------------------------
-  // Universal SSE Execution & File Generation
+  // Universal SSE Execution (MES Validation & Stock Completion)
   // -------------------------------------------------------------
   const executeSSEPick = (
     endpoint: string,
     expectedLineCount: number,
     label: string,
     targetBinHuIds?: string[],
-    postBody?: { serials: string[] }
+    postBody?: { serials?: string[]; skipFile?: boolean }
   ) => {
     setLogs([]);
     setIsProcessing(true);
@@ -928,7 +1205,10 @@ export default function PickWorkstationPage() {
             setPickingBinHuIds([]);
           }
 
-          if (data.activity === 'FILE_GENERATED' && data.status === 'SUCCESS') {
+          if (
+            (data.activity === 'PICK_COMPLETED' || data.activity === 'FILE_GENERATED') &&
+            data.status === 'SUCCESS'
+          ) {
             setIsProcessing(false);
             setPickingBinHuIds([]);
             const lineCount = data.lineCount || expectedLineCount;
@@ -975,7 +1255,7 @@ export default function PickWorkstationPage() {
               const isAllDone = remaining.length === 0;
               setIsSessionFinished(isAllDone);
               setIsCompleted(isAllDone);
-              setSelectedBinHuId((prev) => (prev && targeted.includes(prev) ? null : prev));
+              setSelectedBinHuIds((prev) => prev.filter((id) => !targeted.includes(id)));
             } else {
               setIsCompleted(true);
               setIsSessionFinished(true);
@@ -1087,6 +1367,10 @@ export default function PickWorkstationPage() {
           grid-template-columns: minmax(0, 1fr) 360px;
           gap: 1.25rem;
           align-items: flex-start;
+        }
+
+        .workstation-split.single-col {
+          grid-template-columns: minmax(0, 1fr);
         }
 
         @media (max-width: 1280px) {
@@ -1937,6 +2221,9 @@ export default function PickWorkstationPage() {
                 setPickMode('quick');
                 setFeedback(null);
                 setErrorMsg('');
+                setLogs([]);
+                setIsCompleted(false);
+                setCompletedInfo(null);
               }}
               disabled={isProcessing}
             >
@@ -1953,6 +2240,9 @@ export default function PickWorkstationPage() {
                 setPickMode('select');
                 setFeedback(null);
                 setErrorMsg('');
+                setLogs([]);
+                setIsCompleted(false);
+                setCompletedInfo(null);
               }}
               disabled={isProcessing}
             >
@@ -1960,6 +2250,20 @@ export default function PickWorkstationPage() {
               <span>Select Specific Serials</span>
             </button>
           </div>
+
+          {isAdmin && (
+            <button
+              type="button"
+              className="btn btn-outline-primary btn-sm d-inline-flex align-items-center gap-1"
+              onClick={openMaxQtyModal}
+              disabled={isProcessing}
+              style={{ fontSize: '12px', height: '36px', fontWeight: 600 }}
+              title={`Admin Only: Change Max Pick Quantity (1 to ${HARD_MAX_PICK_QUANTITY.toLocaleString()})`}
+            >
+              <Sliders size={13} />
+              <span>Max Qty: {maxPickQuantity.toLocaleString()}</span>
+            </button>
+          )}
 
           <button
             type="button"
@@ -1974,8 +2278,8 @@ export default function PickWorkstationPage() {
         </div>
       </div>
 
-      {/* Two-Column Split */}
-      <div className="workstation-split">
+      {/* Two-Column Split (Select Specific Serials) / Full-Width (Auto FIFO) */}
+      <div className={`workstation-split ${pickMode === 'quick' ? 'single-col' : ''}`}>
         {/* Left Column: Command & Selection */}
         <div className="panel-card">
 
@@ -1996,6 +2300,79 @@ export default function PickWorkstationPage() {
             >
               {feedback.type === 'success' ? <Check size={14} /> : <AlertCircle size={14} />}
               <span>{feedback.message}</span>
+            </div>
+          )}
+
+          {/* Inline Error Banner in Auto FIFO mode (since right monitor card is only for Specific Serials) */}
+          {pickMode === 'quick' && errorMsg && (
+            <div
+              style={{
+                background: '#fef2f2',
+                border: '1px solid #fecaca',
+                borderRadius: '8px',
+                padding: '8px 12px',
+                display: 'flex',
+                alignItems: 'center',
+                gap: '8px',
+                color: '#991b1b',
+                fontSize: '12.5px',
+              }}
+            >
+              <AlertCircle size={16} className="flex-shrink-0" />
+              <div className="flex-1">
+                <strong>Error: </strong> {errorMsg}
+              </div>
+              <button
+                type="button"
+                className="btn btn-sm btn-outline-danger ms-auto"
+                style={{ fontSize: '11.5px', padding: '2px 8px' }}
+                onClick={() => setErrorMsg('')}
+              >
+                Dismiss
+              </button>
+            </div>
+          )}
+
+          {/* Inline Completion Banner in Auto FIFO mode when a direct pick finishes without a plan */}
+          {pickMode === 'quick' && !pickPlan && isCompleted && completedInfo && (
+            <div className="success-banner">
+              <div className="d-flex align-items-center gap-3">
+                <CheckCircle2 size={24} className="text-success flex-shrink-0" />
+                <div>
+                  <div className="fw-bold text-dark" style={{ fontSize: '13.5px' }}>
+                    Pick Completed Successfully!
+                  </div>
+                  <div style={{ fontSize: '12px', color: '#15803d' }}>
+                    Confirmed <strong>{completedInfo.lineCount || 1} unit{(completedInfo.lineCount || 1) > 1 ? 's' : ''}</strong> ({completedInfo.label}) and updated MES Kanban-Out.
+                  </div>
+                </div>
+              </div>
+              <button type="button" className="success-btn" onClick={handleResetAll}>
+                <span>Pick Next</span>
+                <ArrowRight size={14} />
+              </button>
+            </div>
+          )}
+
+          {/* Inline Live Timeline in Auto FIFO mode only when a direct SSE pick (e.g. Outside/NO_BIN) runs */}
+          {pickMode === 'quick' && (isProcessing || logs.length > 0) && (
+            <div className="p-3 rounded border bg-light d-flex flex-column gap-2">
+              <div className="d-flex align-items-center justify-content-between">
+                <strong style={{ fontSize: '13px', color: '#0f172a' }}>
+                  Direct Pick Validation Progress
+                </strong>
+                {isProcessing && (
+                  <span className="badge bg-primary-subtle text-primary border border-primary-subtle d-inline-flex align-items-center gap-1">
+                    <Loader2 size={11} className="spin-animation" /> Processing
+                  </span>
+                )}
+              </div>
+              <TimelineProgress
+                logs={logs}
+                steps={PICK_STEPS}
+                isProcessing={isProcessing}
+              />
+              <div ref={logsEndRef} />
             </div>
           )}
 
@@ -2045,7 +2422,10 @@ export default function PickWorkstationPage() {
                         }
                       }}
                       onBlur={() => {
-                        if (barcodeInput.trim()) {
+                        const clean = barcodeInput.trim();
+                        if (!clean) return;
+                        const currentKey = `${clean.toUpperCase()}::${quantity}`;
+                        if (lastLoadedPlanKeyRef.current !== currentKey) {
                           fetchPickPlanInBackground(barcodeInput, quantity);
                         }
                       }}
@@ -2072,13 +2452,27 @@ export default function PickWorkstationPage() {
                           Available: <strong>{availableStock.toLocaleString()} units</strong>
                         </span>
                       )}
-                      <span
-                        className="badge bg-light text-secondary border d-inline-flex align-items-center"
-                        style={{ fontSize: '11px', fontWeight: 600, padding: '3px 7px' }}
-                        title={`Maximum allowable quantity per pick session is ${MAX_PICK_QUANTITY.toLocaleString()}`}
-                      >
-                        Max: {MAX_PICK_QUANTITY.toLocaleString()}
-                      </span>
+                      {isAdmin ? (
+                        <button
+                          type="button"
+                          className="badge bg-primary-subtle text-primary border border-primary-subtle d-inline-flex align-items-center gap-1"
+                          style={{ fontSize: '11px', fontWeight: 700, padding: '3px 8px', cursor: 'pointer' }}
+                          onClick={openMaxQtyModal}
+                          disabled={isProcessing}
+                          title={`Admin: Click to change Max Pick Quantity (1 to ${HARD_MAX_PICK_QUANTITY.toLocaleString()})`}
+                        >
+                          <span>Max: {maxPickQuantity.toLocaleString()}</span>
+                          <Edit2 size={10} />
+                        </button>
+                      ) : (
+                        <span
+                          className="badge bg-light text-secondary border d-inline-flex align-items-center"
+                          style={{ fontSize: '11px', fontWeight: 600, padding: '3px 7px' }}
+                          title={`Maximum allowable quantity per pick session is ${maxPickQuantity.toLocaleString()}`}
+                        >
+                          Max: {maxPickQuantity.toLocaleString()}
+                        </span>
+                      )}
                     </div>
                   </div>
 
@@ -2104,7 +2498,7 @@ export default function PickWorkstationPage() {
                         onKeyDown={handleQuantityInputKeyDown}
                         onFocus={(e) => e.target.select()}
                         disabled={isProcessing}
-                        title={`Enter quantity (1 to ${MAX_PICK_QUANTITY.toLocaleString()})`}
+                        title={`Enter quantity (1 to ${maxPickQuantity.toLocaleString()})`}
                         placeholder="1"
                       />
                       <button
@@ -2125,15 +2519,15 @@ export default function PickWorkstationPage() {
                         className="btn btn-sm btn-outline-secondary d-inline-flex align-items-center gap-1"
                         style={{ height: '44px', fontSize: '12px', fontWeight: 600, borderRadius: '8px', padding: '0 12px', whiteSpace: 'nowrap' }}
                         onClick={() => {
-                          const target = Math.min(MAX_PICK_QUANTITY, availableStock);
+                          const target = Math.min(maxPickQuantity, availableStock);
                           handleQuantityChange(target);
                         }}
-                        disabled={isProcessing || quantity >= Math.min(MAX_PICK_QUANTITY, availableStock)}
-                        title={`Pick up to max ${Math.min(MAX_PICK_QUANTITY, availableStock).toLocaleString()} units`}
+                        disabled={isProcessing || quantity >= Math.min(maxPickQuantity, availableStock)}
+                        title={`Pick up to max ${Math.min(maxPickQuantity, availableStock).toLocaleString()} units`}
                       >
                         <span>
-                          {availableStock > MAX_PICK_QUANTITY
-                            ? `Pick Max (${MAX_PICK_QUANTITY.toLocaleString()})`
+                          {availableStock > maxPickQuantity
+                            ? `Pick Max (${maxPickQuantity.toLocaleString()})`
                             : `Pick All (${availableStock.toLocaleString()})`}
                         </span>
                       </button>
@@ -2158,7 +2552,7 @@ export default function PickWorkstationPage() {
                       ? 'Scan Model or Serial to Start'
                       : `Auto-Pick ${quantity} Unit${quantity > 1 ? 's' : ''}${
                           detectedModel ? ` (${detectedModel})` : ` (${barcodeInput.trim()})`
-                        } → Generate File`}
+                        } → Confirm Pick`}
                   </span>
                 </button>
               )}
@@ -2183,21 +2577,6 @@ export default function PickWorkstationPage() {
                     </div>
 
                     <div className="d-flex align-items-center gap-2 flex-wrap">
-                      <button
-                        type="button"
-                        className={`btn-copy-table ${copiedKey === 'table:all' ? 'copied' : ''}`}
-                        onClick={handleCopyAllBins}
-                        disabled={filteredPlanBins.length === 0}
-                        title={`Copy Bin ID, Qty & Serial Numbers for ${filteredPlanBins.length} displayed bin(s) (Excel/TSV format)`}
-                      >
-                        {copiedKey === 'table:all' ? <Check size={13} /> : <Copy size={13} />}
-                        <span>
-                          {copiedKey === 'table:all'
-                            ? `Copied ${filteredPlanBins.length} Bin${filteredPlanBins.length > 1 ? 's' : ''}!`
-                            : `Copy Table (${filteredPlanBins.length})`}
-                        </span>
-                      </button>
-
                       <span className="badge bg-secondary-subtle text-secondary border" style={{ fontSize: '11px' }}>
                         {Object.keys(pickedBins).length} / {pickPlan.bins.length} Bins Picked
                       </span>
@@ -2249,7 +2628,7 @@ export default function PickWorkstationPage() {
                         {[
                           { key: 'ALL' as const, label: `All (${pickPlan.bins.length})` },
                           { key: 'UNPICKED' as const, label: `Pending (${planSelectionSummary.unpickedCount})` },
-                          { key: 'SELECTED' as const, label: `Selected (${planSelectionSummary.selectedBin ? 1 : 0})` },
+                          { key: 'SELECTED' as const, label: `Selected (${planSelectionSummary.selectedBins.length})` },
                           { key: 'PICKED' as const, label: `Picked (${planSelectionSummary.pickedCount})` },
                         ].map((pill) => (
                           <button
@@ -2264,19 +2643,32 @@ export default function PickWorkstationPage() {
                       </div>
                     </div>
 
-                    {/* Single-Bin Selection Hint & Quick Execute */}
+                    {/* Multi-Bin Selection (Max 10) & Quick Execute */}
                     <div className="d-flex align-items-center justify-content-between flex-wrap gap-2 pt-1 border-top">
                       <div className="d-flex align-items-center gap-2 flex-wrap">
                         <span className="text-muted" style={{ fontSize: '11.5px', fontWeight: 600 }}>
-                          Click row or checkbox to select 1 bin at a time
+                          Select up to {MAX_OPEN_LAYOUT_BINS} bins to open layout &amp; pick any bin in any order
                         </span>
 
-                        {planSelectionSummary.selectedBin && (
+                        {planSelectionSummary.unpickedLayoutCount > 0 && (
+                          <button
+                            type="button"
+                            className="btn btn-sm btn-outline-primary py-0 px-2"
+                            style={{ fontSize: '11px', height: '24px' }}
+                            onClick={handleSelectNextTenBins}
+                            disabled={isProcessing}
+                            title={`Select up to ${MAX_OPEN_LAYOUT_BINS} unpicked bins from the current view`}
+                          >
+                            Select {Math.min(MAX_OPEN_LAYOUT_BINS, planSelectionSummary.unpickedLayoutCount)} Bins
+                          </button>
+                        )}
+
+                        {planSelectionSummary.selectedBins.length > 0 && (
                           <button
                             type="button"
                             className="btn btn-sm btn-outline-secondary py-0 px-2"
                             style={{ fontSize: '11px', height: '24px' }}
-                            onClick={handleClearSelectedBin}
+                            onClick={handleClearSelectedBins}
                             disabled={isProcessing}
                           >
                             Clear
@@ -2287,18 +2679,18 @@ export default function PickWorkstationPage() {
                       <div className="d-flex align-items-center gap-2 flex-wrap">
                         <div className="d-flex align-items-center gap-1" style={{ fontSize: '12px' }}>
                           <span className="text-muted">Selected:</span>
-                          {planSelectionSummary.selectedBin ? (
+                          {planSelectionSummary.selectedBins.length > 0 ? (
                             <span className="badge bg-primary text-white">
-                              {planSelectionSummary.selectedBin.hu_id} ({planSelectionSummary.selectedBin.qty} Units)
+                              {planSelectionSummary.selectedBins.length} / {MAX_OPEN_LAYOUT_BINS} Bins ({planSelectionSummary.selectedUnitsCount} Units)
                             </span>
                           ) : (
                             <span className="badge bg-secondary-subtle text-secondary border">
-                              0 of {planSelectionSummary.unpickedCount} Bins
+                              0 / {MAX_OPEN_LAYOUT_BINS} Bins
                             </span>
                           )}
                         </div>
 
-                        {planSelectionSummary.selectedBin && !isSessionFinished && (
+                        {planSelectionSummary.selectedBins.length > 0 && !isSessionFinished && (
                           <button
                             type="button"
                             className="btn-pick-bin"
@@ -2308,33 +2700,64 @@ export default function PickWorkstationPage() {
                           >
                             <PackageMinus size={12} />
                             <span>
-                              Pick {planSelectionSummary.selectedBin.hu_id} ({planSelectionSummary.selectedBin.qty})
+                              Open Layout ({planSelectionSummary.selectedBins.length}{' '}
+                              {planSelectionSummary.selectedBins.length === 1 ? 'Bin' : 'Bins'})
                             </span>
                           </button>
                         )}
                       </div>
                     </div>
+
+                    {selectionLimitNotice && (
+                      <div
+                        className="px-2 py-1 rounded border d-flex align-items-center justify-content-between gap-2"
+                        style={{
+                          background: '#fffbeb',
+                          borderColor: '#fde68a',
+                          color: '#92400e',
+                          fontSize: '11.5px',
+                          fontWeight: 600,
+                        }}
+                      >
+                        <span>{selectionLimitNotice}</span>
+                        <button
+                          type="button"
+                          className="btn btn-sm btn-link p-0 text-warning-emphasis"
+                          onClick={() => setSelectionLimitNotice('')}
+                          style={{ fontSize: '11px', textDecoration: 'none' }}
+                        >
+                          Dismiss
+                        </button>
+                      </div>
+                    )}
                   </div>
 
                   {/* Dense Bin Table */}
+                  {(() => {
+                    const showActionColumn = pickPlan.bins.some(
+                      (b) => !isLayoutBinId(b.hu_id) || Boolean(pickedBins[b.hu_id]?.fileName)
+                    );
+                    return (
                   <div className="bin-table-wrapper">
                       <table className="bin-dense-table">
                         <thead>
                           <tr>
-                            <th style={{ width: '36px', textAlign: 'center' }} title="Select one bin to pick">
+                            <th style={{ width: '36px', textAlign: 'center' }} title={`Select up to ${MAX_OPEN_LAYOUT_BINS} bins to open layout`}>
                               Sel
                             </th>
                             <th style={{ width: '176px' }}>Bin ID</th>
                             <th style={{ width: '58px', textAlign: 'center' }}>Qty</th>
                             <th>Serial Numbers &amp; Slots</th>
-                            <th style={{ width: '100px', textAlign: 'center' }}>Status</th>
-                            <th style={{ width: '170px', textAlign: 'right' }}>Pick Action</th>
+                            <th style={{ width: '115px', textAlign: 'center' }}>Status</th>
+                            {showActionColumn && (
+                              <th style={{ width: '140px', textAlign: 'right' }}>Pick Action</th>
+                            )}
                           </tr>
                         </thead>
                         <tbody>
                           {filteredPlanBins.length === 0 && (
                             <tr>
-                              <td colSpan={6} className="text-center py-4 text-muted">
+                              <td colSpan={showActionColumn ? 6 : 5} className="text-center py-4 text-muted">
                                 {binSearchQuery
                                   ? `No bins match "${binSearchQuery}".`
                                   : 'No bins match the selected status filter.'}
@@ -2343,7 +2766,20 @@ export default function PickWorkstationPage() {
                           )}
                           {filteredPlanBins.map((bin: PickPlanBin) => {
                             const isPicked = Boolean(pickedBins[bin.hu_id]);
-                            const isSelected = selectedBinHuId === bin.hu_id;
+                            const selectionIdx = selectedBinHuIds.indexOf(bin.hu_id);
+                            const isSelected = selectionIdx >= 0;
+                            const hasLayout = isLayoutBinId(bin.hu_id);
+                            const atSelectionLimit =
+                              !isSelected && selectedBinHuIds.length >= MAX_OPEN_LAYOUT_BINS;
+                            const partialSerialSet = new Set(
+                              (partialPickedSerialsByBin[bin.hu_id] || []).map((s) =>
+                                s.toUpperCase()
+                              )
+                            );
+                            const partialPickedCount = bin.serials.filter((sn) =>
+                              partialSerialSet.has(sn.toUpperCase())
+                            ).length;
+                            const remainingQty = Math.max(0, bin.qty - partialPickedCount);
                             const isCurrentlyPicking =
                               isProcessing &&
                               (isPickingBin === bin.hu_id || pickingBinHuIds.includes(bin.hu_id));
@@ -2362,20 +2798,44 @@ export default function PickWorkstationPage() {
                                 onClick={() => {
                                   if (!isPicked) handleToggleBinSelect(bin.hu_id);
                                 }}
-                                style={{ cursor: !isPicked ? 'pointer' : 'default', userSelect: 'none' }}
+                                style={{
+                                  cursor: !isPicked && hasLayout ? 'pointer' : 'default',
+                                  userSelect: 'none',
+                                }}
                               >
                                 {/* Checkbox */}
                                 <td style={{ textAlign: 'center' }}>
                                   {!isPicked ? (
-                                    <div
-                                      onClick={(e) => {
-                                        e.stopPropagation();
-                                        handleToggleBinSelect(bin.hu_id);
-                                      }}
-                                      style={{ cursor: 'pointer', display: 'inline-flex' }}
-                                    >
-                                      {isSelected ? <CheckSquare size={16} className="text-primary" /> : <Square size={16} className="text-secondary" />}
-                                    </div>
+                                    hasLayout ? (
+                                      <div
+                                        onClick={(e) => {
+                                          e.stopPropagation();
+                                          handleToggleBinSelect(bin.hu_id);
+                                        }}
+                                        style={{
+                                          cursor: atSelectionLimit ? 'not-allowed' : 'pointer',
+                                          opacity: atSelectionLimit ? 0.45 : 1,
+                                          display: 'inline-flex',
+                                        }}
+                                        title={
+                                          atSelectionLimit
+                                            ? `Max ${MAX_OPEN_LAYOUT_BINS} bins selected`
+                                            : isSelected
+                                            ? `Selected (#${selectionIdx + 1})`
+                                            : 'Select bin for layout'
+                                        }
+                                      >
+                                        {isSelected ? (
+                                          <CheckSquare size={16} className="text-primary" />
+                                        ) : (
+                                          <Square size={16} className="text-secondary" />
+                                        )}
+                                      </div>
+                                    ) : (
+                                      <span className="text-muted" style={{ fontSize: '10px' }} title="Outside bin">
+                                        —
+                                      </span>
+                                    )
                                   ) : (
                                     <Check size={14} className="text-success" />
                                   )}
@@ -2449,7 +2909,7 @@ export default function PickWorkstationPage() {
                                 {/* Quantity */}
                                 <td style={{ textAlign: 'center' }}>
                                   <span className="badge bg-primary-subtle text-primary border border-primary-subtle">
-                                    {bin.qty}
+                                    {partialPickedCount > 0 && !isPicked ? `${remainingQty}/${bin.qty}` : bin.qty}
                                   </span>
                                 </td>
 
@@ -2459,19 +2919,30 @@ export default function PickWorkstationPage() {
                                     {(isExpanded ? bin.items : bin.items.slice(0, 6)).map((item: PickPlanItem) => {
                                       const isHold = item.pick_status === 'HOLD';
                                       const isRtn = item.process_status && item.process_status.toUpperCase().includes('RTN');
+                                      const isItemPicked = isPicked || partialSerialSet.has(item.serial_number.toUpperCase());
                                       return (
                                         <span
                                           key={item.serial_number}
                                           className={`serial-chip py-0 px-1 ${isHold ? 'border-danger' : isRtn ? 'border-purple' : ''}`}
                                           style={{
                                             fontSize: '10.5px',
-                                            ...(isHold
+                                            ...(isItemPicked
+                                              ? { borderColor: '#86efac', backgroundColor: '#f0fdf4' }
+                                              : isHold
                                               ? { borderColor: '#fca5a5', backgroundColor: '#fef2f2' }
                                               : isRtn
                                               ? { borderColor: '#d8b4fe', backgroundColor: '#faf5ff' }
                                               : {})
                                           }}
-                                          title={isHold ? 'Serial is ON HOLD' : isRtn ? 'Kanban Return Unit' : undefined}
+                                          title={
+                                            isItemPicked
+                                              ? 'Already picked'
+                                              : isHold
+                                              ? 'Serial is ON HOLD'
+                                              : isRtn
+                                              ? 'Kanban Return Unit'
+                                              : undefined
+                                          }
                                         >
                                           <span className="serial-slot-tag" style={{ fontSize: '9px', padding: '0 3px' }}>
                                             {item.compartment_number ? `#${item.compartment_number}` : 'D'}
@@ -2479,8 +2950,15 @@ export default function PickWorkstationPage() {
                                           <span
                                             className="serial-num-text"
                                             style={{
-                                              color: isHold ? '#b91c1c' : isRtn ? '#7e22ce' : undefined,
-                                              fontWeight: isHold || isRtn ? 700 : undefined
+                                              color: isItemPicked
+                                                ? '#15803d'
+                                                : isHold
+                                                ? '#b91c1c'
+                                                : isRtn
+                                                ? '#7e22ce'
+                                                : undefined,
+                                              fontWeight: isHold || isRtn || isItemPicked ? 700 : undefined,
+                                              textDecoration: isItemPicked ? 'line-through' : undefined,
                                             }}
                                           >
                                             {item.serial_number}
@@ -2532,7 +3010,11 @@ export default function PickWorkstationPage() {
                                   ) : isSelected ? (
                                     <span className="bin-status-pill selected">
                                       <CheckSquare size={10} />
-                                      <span>Selected</span>
+                                      <span>#{selectionIdx + 1} Selected</span>
+                                    </span>
+                                  ) : partialPickedCount > 0 ? (
+                                    <span className="bin-status-pill selected">
+                                      <span>{partialPickedCount}/{bin.qty} Done</span>
                                     </span>
                                   ) : (
                                     <span className="bin-status-pill pending">
@@ -2541,114 +3023,106 @@ export default function PickWorkstationPage() {
                                   )}
                                 </td>
 
-                                {/* Action */}
-                                <td style={{ textAlign: 'right', whiteSpace: 'nowrap' }}>
-                                  <div className="d-inline-flex align-items-center justify-content-end gap-1">
-                                    <button
-                                      type="button"
-                                      className={`btn-row-copy ${copiedKey === `row:${bin.hu_id}` ? 'copied' : ''}`}
-                                      onClick={(e) => {
-                                        e.stopPropagation();
-                                        handleCopyBinRow(bin);
-                                      }}
-                                      title={`Copy Bin ID, Qty & all ${bin.items.length} Serial(s) for ${bin.hu_id === 'NO_BIN' ? 'Outside' : bin.hu_id}`}
-                                      aria-label={`Copy ${bin.hu_id} supply details`}
-                                    >
-                                      {copiedKey === `row:${bin.hu_id}` ? <Check size={13} /> : <Copy size={13} />}
-                                    </button>
-
-                                    {isPicked && pickedData?.pickId ? (
-                                      <button
-                                        type="button"
-                                        className="btn-row-pick picked"
-                                        onClick={(e) => {
-                                          e.stopPropagation();
-                                          handleDownloadFileById(pickedData.pickId);
-                                        }}
-                                        disabled={isDownloading}
-                                        title={`Download generated pick file (${pickedData.fileName})`}
-                                      >
-                                        <Download size={12} />
-                                        <span>Pick File</span>
-                                      </button>
-                                    ) : isCurrentlyPicking ? (
-                                      <button
-                                        type="button"
-                                        className="btn-row-pick picking"
-                                        disabled={true}
-                                      >
-                                        <Loader2 size={12} className="spin-animation" />
-                                        <span>Picking...</span>
-                                      </button>
-                                    ) : isSelected ? (
-                                      <button
-                                        type="button"
-                                        className="btn-row-pick checked"
-                                        onClick={(e) => {
-                                          e.stopPropagation();
-                                          executeBinPick(bin);
-                                        }}
-                                        disabled={isProcessing}
-                                        title={`Pick checked bin ${bin.hu_id} (${bin.qty} units) → Generate File`}
-                                      >
-                                        <PackageMinus size={12} />
-                                        <span>{`Pick (${bin.qty})`}</span>
-                                      </button>
-                                    ) : (
-                                      <button
-                                        type="button"
-                                        className={`btn-row-pick unchecked ${planSelectionSummary.selectedBin ? 'dimmed-unselected' : ''}`}
-                                        onClick={(e) => {
-                                          e.stopPropagation();
-                                          executeBinPick(bin);
-                                        }}
-                                        disabled={isProcessing}
-                                        title={`Pick ${bin.hu_id} (${bin.qty} units)`}
-                                      >
-                                        <PackageMinus size={12} />
-                                        <span>{`Pick (${bin.qty})`}</span>
-                                      </button>
-                                    )}
-                                  </div>
-                                </td>
+                                {/* Optional Action (only shown when Outside/NO_BIN or Pick File download exists) */}
+                                {showActionColumn && (
+                                  <td style={{ textAlign: 'right', whiteSpace: 'nowrap' }}>
+                                    <div className="d-inline-flex align-items-center justify-content-end gap-1">
+                                      {isPicked && pickedData?.pickId && pickedData?.fileName ? (
+                                        <button
+                                          type="button"
+                                          className="btn-row-pick picked"
+                                          onClick={(e) => {
+                                            e.stopPropagation();
+                                            if (pickedData.pickId) {
+                                              handleDownloadFileById(pickedData.pickId);
+                                            }
+                                          }}
+                                          disabled={isDownloading}
+                                          title={`Download generated pick file (${pickedData.fileName})`}
+                                        >
+                                          <Download size={12} />
+                                          <span>Pick File</span>
+                                        </button>
+                                      ) : isCurrentlyPicking ? (
+                                        <button
+                                          type="button"
+                                          className="btn-row-pick picking"
+                                          disabled={true}
+                                        >
+                                          <Loader2 size={12} className="spin-animation" />
+                                          <span>Picking...</span>
+                                        </button>
+                                      ) : !isPicked && !hasLayout ? (
+                                        <button
+                                          type="button"
+                                          className="btn-row-pick unchecked"
+                                          onClick={(e) => {
+                                            e.stopPropagation();
+                                            executeBinPick(bin);
+                                          }}
+                                          disabled={isProcessing}
+                                          title="Pick outside/unassigned items directly"
+                                        >
+                                          <PackageMinus size={12} />
+                                          <span>{`Direct Pick (${remainingQty})`}</span>
+                                        </button>
+                                      ) : (
+                                        <span className="text-muted" style={{ fontSize: '11px' }}>—</span>
+                                      )}
+                                    </div>
+                                  </td>
+                                )}
                               </tr>
                             );
                           })}
                         </tbody>
                       </table>
                     </div>
+                    );
+                  })()}
 
-                  {/* STICKY BOTTOM ACTION BAR: PICK SELECTED BIN (ONE AT A TIME) */}
+                  {/* STICKY BOTTOM ACTION BAR: OPEN SELECTED BIN LAYOUTS (MAX 10 BINS) */}
                   {planSelectionSummary.unpickedCount > 0 && !isSessionFinished && (
-                    planSelectionSummary.selectedBin ? (
+                    planSelectionSummary.selectedBins.length > 0 ? (
                       <div className="bin-bottom-action-bar is-sticky d-flex align-items-center justify-content-between p-2 rounded bg-white border mt-1 flex-wrap gap-2">
-                        <div className="d-flex align-items-center gap-2">
+                        <div className="d-flex align-items-center gap-2 flex-wrap">
                           <span className="fw-bold text-dark" style={{ fontSize: '12.5px' }}>
-                            Selected Bin:
+                            Selected ({planSelectionSummary.selectedBins.length}/{MAX_OPEN_LAYOUT_BINS}):
                           </span>
-                          <span className="badge bg-primary text-white">
-                            {planSelectionSummary.selectedBin.hu_id} ({planSelectionSummary.selectedBin.qty} Units)
-                          </span>
+                          <div className="d-flex align-items-center gap-1 flex-wrap">
+                            {planSelectionSummary.selectedBins.slice(0, 4).map((b) => (
+                              <span key={b.hu_id} className="badge bg-primary-subtle text-primary border border-primary-subtle font-monospace">
+                                {b.hu_id} ({getRemainingBinSerials(b).length})
+                              </span>
+                            ))}
+                            {planSelectionSummary.selectedBins.length > 4 && (
+                              <span className="badge bg-primary text-white">
+                                +{planSelectionSummary.selectedBins.length - 4} more
+                              </span>
+                            )}
+                          </div>
                         </div>
 
                         <button
                           type="button"
                           className="btn-pick-execute"
-                          style={{ width: 'auto', minWidth: '220px', height: '42px', fontSize: '13px' }}
+                          style={{ width: 'auto', minWidth: '250px', height: '42px', fontSize: '13px', padding: '0 16px' }}
                           onClick={executeSelectedBinPick}
                           disabled={isProcessing}
                         >
                           <PackageMinus size={16} />
                           <span>
                             {isProcessing
-                              ? 'Generating Pick Order...'
-                              : `Pick ${planSelectionSummary.selectedBin.hu_id} (${planSelectionSummary.selectedBin.qty} Units) → File`}
+                              ? 'Opening Bin Layout...'
+                              : `Open Layout (${planSelectionSummary.selectedBins.length} ${
+                                  planSelectionSummary.selectedBins.length === 1 ? 'Bin' : 'Bins'
+                                } · ${planSelectionSummary.selectedUnitsCount} Units) →`}
                           </span>
                         </button>
                       </div>
                     ) : (
                       <div className="d-flex align-items-center justify-content-between p-2 rounded bg-light border mt-1 flex-wrap gap-2">
-                        <div className="d-flex align-items-center gap-2">
+                        <div className="d-flex align-items-center gap-2 flex-wrap">
                           <span className="fw-bold text-muted" style={{ fontSize: '12.5px' }}>
                             Ready to Pick:
                           </span>
@@ -2656,30 +3130,30 @@ export default function PickWorkstationPage() {
                             {planSelectionSummary.unpickedCount} Unpicked Bin{planSelectionSummary.unpickedCount > 1 ? 's' : ''}
                           </span>
                           <span className="text-muted" style={{ fontSize: '11.5px' }}>
-                            (Check 1 bin row above, or click Pick on any row)
+                            (Select up to {MAX_OPEN_LAYOUT_BINS} bins above, then open layout to pick any bin)
                           </span>
                         </div>
 
                         <button
                           type="button"
                           className="btn btn-secondary disabled"
-                          style={{ width: 'auto', minWidth: '220px', height: '42px', fontSize: '13px', opacity: 0.65, cursor: 'not-allowed' }}
+                          style={{ width: 'auto', minWidth: '240px', height: '42px', fontSize: '13px', opacity: 0.65, cursor: 'not-allowed', padding: '0 16px' }}
                           disabled={true}
                         >
                           <PackageMinus size={16} />
-                          <span>Check 1 Bin to Pick → File</span>
+                          <span>Select 1–{MAX_OPEN_LAYOUT_BINS} Bins to Open Layout</span>
                         </button>
                       </div>
                     )
                   )}
 
                   {/* PARTIAL PICK ACTION ("Take Half Only") */}
-                  {Object.keys(pickedBins).length > 0 && !pickPlan.bins.every((b) => Boolean(pickedBins[b.hu_id])) && !isSessionFinished && (
+                  {sessionPickedSummary.units > 0 && !sessionPickedSummary.allDone && !isSessionFinished && (
                     <div className="p-2 rounded bg-warning-subtle border border-warning-subtle d-flex flex-column gap-2 mt-1">
                       <div className="d-flex align-items-center justify-content-between flex-wrap gap-2">
                         <div>
                           <div className="fw-bold text-dark" style={{ fontSize: '12px' }}>
-                            Taking half only? ({Object.values(pickedBins).reduce((sum, b) => sum + b.lineCount, 0)} of {pickPlan.allocatedQuantity} units picked)
+                            Taking half only? ({sessionPickedSummary.units} of {pickPlan.allocatedQuantity} units picked)
                           </div>
                           <div className="text-muted" style={{ fontSize: '11px' }}>
                             Stopping now keeps unpicked bins safe in Kardex with zero false Kanban-Out.
@@ -2700,26 +3174,27 @@ export default function PickWorkstationPage() {
                   )}
 
                   {/* ALL BINS COMPLETED OR USER FINISHED EARLY */}
-                  {(pickPlan.bins.every((b) => Boolean(pickedBins[b.hu_id])) || (isSessionFinished && Object.keys(pickedBins).length > 0)) && (
+                  {(sessionPickedSummary.allDone || (isSessionFinished && sessionPickedSummary.units > 0)) && (
                     <div className="p-3 rounded bg-success-subtle border border-success-subtle d-flex align-items-center justify-content-between flex-wrap gap-2 mt-1">
                       <div>
                         <div className="fw-bold text-success d-flex align-items-center gap-1" style={{ fontSize: '13px' }}>
                           <CheckCircle2 size={16} /> Pick Session Finished!
                         </div>
                         <div className="text-muted" style={{ fontSize: '11.5px' }}>
-                          {Object.values(pickedBins).reduce((sum, b) => sum + b.lineCount, 0)} units picked across {Object.keys(pickedBins).length} bin(s).
-                          {!pickPlan.bins.every((b) => Boolean(pickedBins[b.hu_id])) && ' (Session ended early)'}
+                          {sessionPickedSummary.units} units picked across {sessionPickedSummary.bins} bin(s).
+                          {!sessionPickedSummary.allDone && ' (Session ended early)'}
                         </div>
                       </div>
 
                       <div className="d-flex align-items-center gap-2">
-                        {!pickPlan.bins.every((b) => Boolean(pickedBins[b.hu_id])) && (
+                        {!sessionPickedSummary.allDone && (
                           <button
                             type="button"
                             className="btn btn-sm btn-outline-success"
                             onClick={() => {
                               setIsSessionFinished(false);
-                              setSelectedBinHuId(null);
+                              setSelectedBinHuIds([]);
+                              setSelectionLimitNotice('');
                             }}
                           >
                             Resume Picking
@@ -2858,10 +3333,32 @@ export default function PickWorkstationPage() {
                         disabled={isProcessing || selectTargetQty === maxSelectTargetQty}
                         title={`Pick up to ${maxSelectTargetQty.toLocaleString()} units`}
                       >
-                        {inventoryList.length > MAX_PICK_QUANTITY
-                          ? `Max (${MAX_PICK_QUANTITY.toLocaleString()})`
+                        {inventoryList.length > maxPickQuantity
+                          ? `Max (${maxPickQuantity.toLocaleString()})`
                           : `All (${inventoryList.length})`}
                       </button>
+                    )}
+
+                    {isAdmin ? (
+                      <button
+                        type="button"
+                        className="badge bg-primary-subtle text-primary border border-primary-subtle d-inline-flex align-items-center gap-1"
+                        style={{ fontSize: '11px', fontWeight: 700, padding: '4px 8px', cursor: 'pointer', height: '34px' }}
+                        onClick={openMaxQtyModal}
+                        disabled={isProcessing}
+                        title={`Admin: Click to change Max Pick Quantity (1 to ${HARD_MAX_PICK_QUANTITY.toLocaleString()})`}
+                      >
+                        <span>Max: {maxPickQuantity.toLocaleString()}</span>
+                        <Edit2 size={10} />
+                      </button>
+                    ) : (
+                      <span
+                        className="badge bg-light text-secondary border d-inline-flex align-items-center"
+                        style={{ fontSize: '11px', fontWeight: 600, padding: '4px 8px', height: '34px' }}
+                        title={`Maximum allowable quantity per pick session is ${maxPickQuantity.toLocaleString()}`}
+                      >
+                        Max: {maxPickQuantity.toLocaleString()}
+                      </span>
                     )}
                   </div>
                 </div>
@@ -3052,182 +3549,298 @@ export default function PickWorkstationPage() {
                     ? selectModelInput.trim()
                       ? 'Select Serial Numbers from List Above'
                       : 'Scan or Enter Model Number to View Serials'
-                    : `Pick ${selectedSerialNumbers.length} Selected Serials → Generate File`}
+                    : `Pick ${selectedSerialNumbers.length} Selected Serials → Confirm Pick`}
                 </span>
               </button>
             </div>
           )}
         </div>
 
-        {/* Right Column: Live MES Verification & Status Monitor */}
-        <div className="panel-card monitor-panel">
-          <div className="d-flex align-items-center justify-content-between pb-2 border-bottom">
-            <h2 className="panel-title d-flex align-items-center gap-2 m-0" style={{ fontSize: '15px' }}>
-              <ShieldCheck size={18} className="text-success" />
-              <span>Live MES Verification & File Generation</span>
-            </h2>
+        {/* Right Column: Live MES Verification & Status Monitor (Only for Select Specific Serials) */}
+        {pickMode === 'select' && (
+          <div className="panel-card monitor-panel">
+            <div className="d-flex align-items-center justify-content-between pb-2 border-bottom">
+              <h2 className="panel-title d-flex align-items-center gap-2 m-0" style={{ fontSize: '15px' }}>
+                <ShieldCheck size={18} className="text-success" />
+                <span>Live MES Verification &amp; Pick Status</span>
+              </h2>
 
-            {isProcessing && (
-              <span className="badge bg-primary-subtle text-primary border border-primary-subtle d-inline-flex align-items-center gap-1 py-1 px-2">
-                <Loader2 size={12} className="spin-animation" /> Processing Live
-              </span>
-            )}
-          </div>
+              {isProcessing && (
+                <span className="badge bg-primary-subtle text-primary border border-primary-subtle d-inline-flex align-items-center gap-1 py-1 px-2">
+                  <Loader2 size={12} className="spin-animation" /> Processing Live
+                </span>
+              )}
+            </div>
 
-          {/* Success Banner */}
-          {isCompleted && (
-            <div className="success-banner">
-              <div className="d-flex align-items-center gap-3">
-                <CheckCircle2 size={26} className="text-success flex-shrink-0" />
-                <div>
-                  <div className="fw-bold text-dark" style={{ fontSize: '14px' }}>
-                    Pick Order Generated Successfully!
-                  </div>
-                  <div style={{ fontSize: '12.5px', color: '#15803d' }}>
-                    Generated <strong>{completedInfo?.lineCount || 1} line item{completedInfo?.lineCount && completedInfo.lineCount > 1 ? 's' : ''}</strong>{' '}
-                    ({completedInfo?.label}) in file:{' '}
-                    <span className="font-monospace fw-bold">{completedInfo?.fileName}</span>
+            {/* Success Banner */}
+            {isCompleted && (
+              <div className="success-banner">
+                <div className="d-flex align-items-center gap-3">
+                  <CheckCircle2 size={26} className="text-success flex-shrink-0" />
+                  <div>
+                    <div className="fw-bold text-dark" style={{ fontSize: '14px' }}>
+                      Pick Completed Successfully!
+                    </div>
+                    <div style={{ fontSize: '12.5px', color: '#15803d' }}>
+                      Confirmed{' '}
+                      <strong>
+                        {completedInfo?.lineCount || 1} unit{completedInfo?.lineCount && completedInfo.lineCount > 1 ? 's' : ''}
+                      </strong>{' '}
+                      ({completedInfo?.label}) and updated MES Kanban-Out.
+                      {completedInfo?.fileName ? (
+                        <>
+                          {' '}
+                          File: <span className="font-monospace fw-bold">{completedInfo.fileName}</span>
+                        </>
+                      ) : null}
+                    </div>
                   </div>
                 </div>
-              </div>
 
-              <div className="d-flex align-items-center gap-2">
-                {completedInfo?.pickId && (
-                  <button
-                    type="button"
-                    className="download-btn"
-                    onClick={handleDownloadFile}
-                    disabled={isDownloading}
-                  >
-                    <Download size={14} />
-                    <span>{isDownloading ? 'Downloading...' : 'Download Pick File'}</span>
+                <div className="d-flex align-items-center gap-2">
+                  {completedInfo?.pickId && completedInfo?.fileName && (
+                    <button
+                      type="button"
+                      className="download-btn"
+                      onClick={handleDownloadFile}
+                      disabled={isDownloading}
+                    >
+                      <Download size={14} />
+                      <span>{isDownloading ? 'Downloading...' : 'Download Pick File'}</span>
+                    </button>
+                  )}
+
+                  <button type="button" className="success-btn" onClick={handleResetAll}>
+                    <span>Pick Next</span>
+                    <ArrowRight size={14} />
                   </button>
-                )}
+                </div>
+              </div>
+            )}
 
-                <button type="button" className="success-btn" onClick={handleResetAll}>
-                  <span>Pick Next</span>
-                  <ArrowRight size={14} />
+            {/* Bin Pick Files Generated List */}
+            {completedBinFiles.length > 0 && (
+              <div
+                style={{
+                  background: '#f8fafc',
+                  border: '1px solid #e2e8f0',
+                  borderRadius: '10px',
+                  padding: '12px',
+                  display: 'flex',
+                  flexDirection: 'column',
+                  gap: '8px',
+                }}
+              >
+                <div className="d-flex align-items-center justify-content-between">
+                  <strong style={{ fontSize: '13px', color: '#0f172a' }}>
+                    Generated Bin Pick Files ({completedBinFiles.length}):
+                  </strong>
+                  <span className="badge bg-success-subtle text-success border border-success-subtle" style={{ fontSize: '11px' }}>
+                    {completedBinFiles.reduce((acc, f) => acc + f.lineCount, 0)} Units Picked
+                  </span>
+                </div>
+
+                <div className="d-flex flex-column gap-2">
+                  {completedBinFiles.map((file, idx) => (
+                    <div
+                      key={idx}
+                      className="p-2 rounded bg-white border d-flex flex-column gap-1"
+                      style={{ fontSize: '12px' }}
+                    >
+                      <div className="d-flex align-items-center justify-content-between flex-wrap gap-1">
+                        <span className="badge bg-secondary-subtle text-secondary border font-monospace">
+                          Bin {file.huId}
+                        </span>
+                        <span className="badge bg-success-subtle text-success border border-success-subtle" style={{ fontSize: '11px' }}>
+                          {file.lineCount} unit{file.lineCount > 1 ? 's' : ''}
+                        </span>
+                      </div>
+
+                      <div className="d-flex align-items-center justify-content-between gap-2 mt-1">
+                        <span
+                          className="font-monospace fw-bold text-dark text-truncate"
+                          title={file.fileName}
+                          style={{ fontSize: '11.5px', maxWidth: '250px' }}
+                        >
+                          {file.fileName}
+                        </span>
+
+                        <button
+                          type="button"
+                          className="btn btn-sm btn-outline-primary py-1 px-2 d-inline-flex align-items-center gap-1 flex-shrink-0"
+                          style={{ fontSize: '11.5px', borderRadius: '6px' }}
+                          onClick={() => handleDownloadFileById(file.pickId)}
+                          disabled={isDownloading}
+                        >
+                          <Download size={12} />
+                          <span>Download</span>
+                        </button>
+                      </div>
+                    </div>
+                  ))}
+                </div>
+              </div>
+            )}
+
+            {/* Error Banner */}
+            {errorMsg && (
+              <div
+                style={{
+                  background: '#fef2f2',
+                  border: '1px solid #fecaca',
+                  borderRadius: '10px',
+                  padding: '0.85rem 1.1rem',
+                  display: 'flex',
+                  alignItems: 'center',
+                  gap: '10px',
+                  color: '#991b1b',
+                  fontSize: '13px',
+                }}
+              >
+                <AlertCircle size={20} className="flex-shrink-0" />
+                <div className="flex-1">
+                  <strong>Error: </strong> {errorMsg}
+                </div>
+                <button
+                  type="button"
+                  className="btn btn-sm btn-outline-danger ms-auto"
+                  style={{ fontSize: '12px', padding: '3px 8px' }}
+                  onClick={() => setErrorMsg('')}
+                >
+                  Dismiss
                 </button>
               </div>
+            )}
+
+            {/* Timeline Logs Section */}
+            <div className="logs-wrapper">
+              {logs.length === 0 && !isProcessing && !isCompleted && (
+                <div className="text-center py-5 text-muted" style={{ fontSize: '13px' }}>
+                  <Clock size={32} className="text-secondary opacity-50 mb-2 d-block mx-auto" />
+                  Select serials on the left and click Pick. Live MES validation will stream here.
+                </div>
+              )}
+
+              {(isProcessing || logs.length > 0) && (
+                <>
+                  <TimelineProgress
+                    logs={logs}
+                    steps={PICK_STEPS}
+                    isProcessing={isProcessing}
+                  />
+                  <div ref={logsEndRef} />
+                </>
+              )}
             </div>
-          )}
+          </div>
+        )}
+      </div>
 
-          {/* Bin Pick Files Generated List */}
-          {completedBinFiles.length > 0 && (
-            <div
-              style={{
-                background: '#f8fafc',
-                border: '1px solid #e2e8f0',
-                borderRadius: '10px',
-                padding: '12px',
-                display: 'flex',
-                flexDirection: 'column',
-                gap: '8px',
-              }}
-            >
-              <div className="d-flex align-items-center justify-content-between">
-                <strong style={{ fontSize: '13px', color: '#0f172a' }}>
-                  Generated Bin Pick Files ({completedBinFiles.length}):
-                </strong>
-                <span className="badge bg-success-subtle text-success border border-success-subtle" style={{ fontSize: '11px' }}>
-                  {completedBinFiles.reduce((acc, f) => acc + f.lineCount, 0)} Units Picked
-                </span>
-              </div>
+      {/* Admin Only: Max Pick Quantity Settings Modal */}
+      {isAdmin && (
+        <Modal
+          isOpen={isMaxQtyModalOpen}
+          onClose={() => {
+            if (!isSavingMaxQty) setIsMaxQtyModalOpen(false);
+          }}
+          title={
+            <div className="d-flex align-items-center gap-2">
+              <Sliders size={18} className="text-primary" />
+              <span>Change Max Pick Quantity (Admin Only)</span>
+            </div>
+          }
+          maxWidth="440px"
+          footer={
+            <div className="d-flex align-items-center justify-content-end gap-2 w-100">
+              <button
+                type="button"
+                className="btn btn-sm btn-outline-secondary"
+                onClick={() => setIsMaxQtyModalOpen(false)}
+                disabled={isSavingMaxQty}
+              >
+                Cancel
+              </button>
+              <button
+                type="button"
+                className="btn btn-sm btn-primary fw-bold d-inline-flex align-items-center gap-1"
+                onClick={() => void handleSaveMaxQuantity()}
+                disabled={
+                  isSavingMaxQty ||
+                  Boolean(maxQtyModalError) ||
+                  !/^\d+$/.test(maxQtyDraftInput.trim())
+                }
+              >
+                {isSavingMaxQty ? (
+                  <>
+                    <Loader2 size={13} className="spin-animation" />
+                    <span>Saving...</span>
+                  </>
+                ) : (
+                  <>
+                    <Check size={13} />
+                    <span>Save Max Quantity</span>
+                  </>
+                )}
+              </button>
+            </div>
+          }
+        >
+          <form onSubmit={(e) => void handleSaveMaxQuantity(e)} className="d-flex flex-column gap-3">
+            <div style={{ fontSize: '12.5px', color: '#475569', lineHeight: 1.5 }}>
+              Set the maximum units allowed per pick session for all operators on the Pick page.
+              You can choose any number from <strong>1</strong> up to{' '}
+              <strong>{HARD_MAX_PICK_QUANTITY.toLocaleString()}</strong> (10K hard limit).
+            </div>
 
-              <div className="d-flex flex-column gap-2">
-                {completedBinFiles.map((file, idx) => (
-                  <div
-                    key={idx}
-                    className="p-2 rounded bg-white border d-flex flex-column gap-1"
-                    style={{ fontSize: '12px' }}
+            <div>
+              <label className="field-label" htmlFor="admin-max-pick-qty-input">
+                Max Pick Quantity (1 – {HARD_MAX_PICK_QUANTITY.toLocaleString()})
+              </label>
+              <input
+                id="admin-max-pick-qty-input"
+                type="text"
+                inputMode="numeric"
+                pattern="[0-9]*"
+                className={`form-control fw-bold ${maxQtyModalError ? 'is-invalid' : ''}`}
+                value={maxQtyDraftInput}
+                onChange={(e) => handleMaxQtyDraftChange(e.target.value)}
+                disabled={isSavingMaxQty}
+                placeholder={`1 to ${HARD_MAX_PICK_QUANTITY}`}
+                autoFocus
+              />
+              {maxQtyModalError ? (
+                <div className="invalid-feedback d-block" style={{ fontSize: '11.5px' }}>
+                  {maxQtyModalError}
+                </div>
+              ) : (
+                <div className="text-muted mt-1" style={{ fontSize: '11px' }}>
+                  Current active limit: <strong>{maxPickQuantity.toLocaleString()}</strong>
+                  {maxQtyUpdatedBy ? ` (last updated by ${maxQtyUpdatedBy})` : ''}
+                </div>
+              )}
+            </div>
+
+            <div className="d-flex flex-column gap-1">
+              <span className="text-muted" style={{ fontSize: '11px', fontWeight: 600 }}>
+                Quick Presets:
+              </span>
+              <div className="d-flex flex-wrap gap-1">
+                {[100, 500, 1000, 5000, 10000].map((preset) => (
+                  <button
+                    key={preset}
+                    type="button"
+                    className={`preset-chip ${maxQtyDraftInput === String(preset) ? 'selected' : ''}`}
+                    onClick={() => handleMaxQtyDraftChange(String(preset))}
+                    disabled={isSavingMaxQty}
                   >
-                    <div className="d-flex align-items-center justify-content-between flex-wrap gap-1">
-                      <span className="badge bg-secondary-subtle text-secondary border font-monospace">
-                        Bin {file.huId}
-                      </span>
-                      <span className="badge bg-success-subtle text-success border border-success-subtle" style={{ fontSize: '11px' }}>
-                        {file.lineCount} unit{file.lineCount > 1 ? 's' : ''}
-                      </span>
-                    </div>
-
-                    <div className="d-flex align-items-center justify-content-between gap-2 mt-1">
-                      <span
-                        className="font-monospace fw-bold text-dark text-truncate"
-                        title={file.fileName}
-                        style={{ fontSize: '11.5px', maxWidth: '250px' }}
-                      >
-                        {file.fileName}
-                      </span>
-
-                      <button
-                        type="button"
-                        className="btn btn-sm btn-outline-primary py-1 px-2 d-inline-flex align-items-center gap-1 flex-shrink-0"
-                        style={{ fontSize: '11.5px', borderRadius: '6px' }}
-                        onClick={() => handleDownloadFileById(file.pickId)}
-                        disabled={isDownloading}
-                      >
-                        <Download size={12} />
-                        <span>Download</span>
-                      </button>
-                    </div>
-                  </div>
+                    {preset.toLocaleString()}
+                  </button>
                 ))}
               </div>
             </div>
-          )}
-
-          {/* Error Banner */}
-          {errorMsg && (
-            <div
-              style={{
-                background: '#fef2f2',
-                border: '1px solid #fecaca',
-                borderRadius: '10px',
-                padding: '0.85rem 1.1rem',
-                display: 'flex',
-                alignItems: 'center',
-                gap: '10px',
-                color: '#991b1b',
-                fontSize: '13px',
-              }}
-            >
-              <AlertCircle size={20} className="flex-shrink-0" />
-              <div className="flex-1">
-                <strong>Error: </strong> {errorMsg}
-              </div>
-              <button
-                type="button"
-                className="btn btn-sm btn-outline-danger ms-auto"
-                style={{ fontSize: '12px', padding: '3px 8px' }}
-                onClick={() => setErrorMsg('')}
-              >
-                Dismiss
-              </button>
-            </div>
-          )}
-
-          {/* Timeline Logs Section */}
-          <div className="logs-wrapper">
-            {logs.length === 0 && !isProcessing && !isCompleted && (
-              <div className="text-center py-5 text-muted" style={{ fontSize: '13px' }}>
-                <Clock size={32} className="text-secondary opacity-50 mb-2 d-block mx-auto" />
-                Scan barcode on the left to begin. Live MES validation will stream here.
-              </div>
-            )}
-
-            {(isProcessing || logs.length > 0) && (
-              <>
-                <TimelineProgress
-                  logs={logs}
-                  steps={PICK_STEPS}
-                  isProcessing={isProcessing}
-                />
-                <div ref={logsEndRef} />
-              </>
-            )}
-          </div>
-        </div>
-      </div>
+          </form>
+        </Modal>
+      )}
     </div>
   );
 }

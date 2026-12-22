@@ -152,17 +152,26 @@ function buildAgingQueryOptions(body = {}, { forceKanban = false } = {}) {
             whereClause.process_status = { [Op.in]: ['KANBAN-IN', 'KANBAN_IN'] };
         } else if (processStatus === 'KANBAN-RTN') {
             whereClause.process_status = { [Op.in]: ['KANBAN-RTN', 'KANBAN_RTN'] };
+        } else if (processStatus === 'KANBAN-OUT') {
+            whereClause.process_status = { [Op.in]: ['KANBAN-OUT', 'KANBAN_OUT'] };
         } else {
-            whereClause.process_status = { [Op.in]: ['KANBAN-IN', 'KANBAN_IN', 'KANBAN-RTN', 'KANBAN_RTN'] };
+            whereClause.process_status = { [Op.in]: ['KANBAN-IN', 'KANBAN_IN', 'KANBAN-RTN', 'KANBAN_RTN', 'KANBAN-OUT', 'KANBAN_OUT'] };
         }
     } else if (processStatus === 'KANBAN_ONLY') {
-        whereClause.process_status = { [Op.in]: ['KANBAN-IN', 'KANBAN_IN', 'KANBAN-RTN', 'KANBAN_RTN'] };
+        whereClause.process_status = { [Op.in]: ['KANBAN-IN', 'KANBAN_IN', 'KANBAN-RTN', 'KANBAN_RTN', 'KANBAN-OUT', 'KANBAN_OUT'] };
     } else if (processStatus === 'KANBAN-IN') {
         whereClause.process_status = { [Op.in]: ['KANBAN-IN', 'KANBAN_IN'] };
     } else if (processStatus === 'KANBAN-RTN') {
         whereClause.process_status = { [Op.in]: ['KANBAN-RTN', 'KANBAN_RTN'] };
+    } else if (processStatus === 'KANBAN-OUT') {
+        whereClause.process_status = { [Op.in]: ['KANBAN-OUT', 'KANBAN_OUT'] };
     } else if (processStatus === 'STANDARD_PUT') {
-        whereClause.process_status = { [Op.notIn]: ['KANBAN-IN', 'KANBAN_IN', 'KANBAN-RTN', 'KANBAN_RTN'] };
+        whereClause.process_status = {
+            [Op.or]: [
+                { [Op.is]: null },
+                { [Op.notIn]: ['KANBAN-IN', 'KANBAN_IN', 'KANBAN-RTN', 'KANBAN_RTN', 'KANBAN-OUT', 'KANBAN_OUT'] }
+            ]
+        };
     }
 
     // 3. Model Number filter
@@ -180,7 +189,12 @@ function buildAgingQueryOptions(body = {}, { forceKanban = false } = {}) {
         const rawBin = String(binId).trim();
         const upperBin = rawBin.toUpperCase();
 
-        if (upperBin === '__UNASSIGNED__' || upperBin === 'UNASSIGNED') {
+        if (
+            upperBin === '__UNASSIGNED__' ||
+            upperBin === 'UNASSIGNED' ||
+            upperBin === 'UNASSIGNED (NO BIN)' ||
+            upperBin === 'NO BIN'
+        ) {
             whereClause.handling_unit_id = { [Op.is]: null };
         } else {
             // Optional compartment syntax: BIN-00001#05 or BIN-00001:05 or #05
@@ -190,7 +204,10 @@ function buildAgingQueryOptions(body = {}, { forceKanban = false } = {}) {
 
             if (huPart) {
                 if (binMatchMode === 'exact') {
-                    huWhere = { hu_id: huPart.toUpperCase() };
+                    huWhere = db.sequelize.where(
+                        db.sequelize.fn('UPPER', db.sequelize.col('handling_unit.hu_id')),
+                        huPart.toUpperCase()
+                    );
                 } else {
                     huWhere = { hu_id: { [likeOp]: `%${huPart}%` } };
                 }
@@ -229,40 +246,44 @@ function buildAgingQueryOptions(body = {}, { forceKanban = false } = {}) {
         }
     }
 
-    // 8. Age Bucket filter
+    // 8. Age Bucket filter (aligned with getAgeBucket integer-day boundaries)
     if (ageBucket && ageBucket !== 'ALL') {
-        const h24 = new Date(now.getTime() - 24 * 60 * 60 * 1000);
+        const DAY_MS = 24 * 60 * 60 * 1000;
+        const h24 = new Date(now.getTime() - DAY_MS);
         const d1 = h24;
-        const d3 = new Date(now.getTime() - 3 * 24 * 60 * 60 * 1000);
-        const d7 = new Date(now.getTime() - 7 * 24 * 60 * 60 * 1000);
-        const d15 = new Date(now.getTime() - 15 * 24 * 60 * 60 * 1000);
-        const d30 = new Date(now.getTime() - 30 * 24 * 60 * 60 * 1000);
-        const d60 = new Date(now.getTime() - 60 * 24 * 60 * 60 * 1000);
-        const d120 = new Date(now.getTime() - 120 * 24 * 60 * 60 * 1000);
+        const d4 = new Date(now.getTime() - 4 * DAY_MS);
+        const d8 = new Date(now.getTime() - 8 * DAY_MS);
+        const d16 = new Date(now.getTime() - 16 * DAY_MS);
+        const d30 = new Date(now.getTime() - 30 * DAY_MS);
+        const d31 = new Date(now.getTime() - 31 * DAY_MS);
+        const d60 = new Date(now.getTime() - 60 * DAY_MS);
+        const d61 = new Date(now.getTime() - 61 * DAY_MS);
+        const d120 = new Date(now.getTime() - 120 * DAY_MS);
+        const d121 = new Date(now.getTime() - 121 * DAY_MS);
 
         let bucketRange = null;
         if (ageBucket === '<24h' || ageBucket === '0-1') {
-            bucketRange = { [Op.gte]: h24 };
+            bucketRange = { [Op.gt]: h24 };
         } else if (ageBucket === '1-3') {
-            bucketRange = { [Op.lt]: d1, [Op.gte]: d3 };
+            bucketRange = { [Op.lte]: d1, [Op.gt]: d4 };
         } else if (ageBucket === '4-7') {
-            bucketRange = { [Op.lt]: d3, [Op.gte]: d7 };
+            bucketRange = { [Op.lte]: d4, [Op.gt]: d8 };
         } else if (ageBucket === '0-7') {
-            bucketRange = { [Op.gte]: d7 };
+            bucketRange = { [Op.gt]: d8 };
         } else if (ageBucket === '8-15') {
-            bucketRange = { [Op.lt]: d7, [Op.gte]: d15 };
+            bucketRange = { [Op.lte]: d8, [Op.gt]: d16 };
         } else if (ageBucket === '16-30') {
-            bucketRange = { [Op.lt]: d15, [Op.gte]: d30 };
+            bucketRange = { [Op.lte]: d16, [Op.gt]: d31 };
         } else if (ageBucket === '31-60') {
-            bucketRange = { [Op.lt]: d30, [Op.gte]: d60 };
+            bucketRange = { [Op.lte]: d31, [Op.gt]: d61 };
         } else if (ageBucket === '61-120') {
-            bucketRange = { [Op.lt]: d60, [Op.gte]: d120 };
+            bucketRange = { [Op.lte]: d61, [Op.gt]: d121 };
         } else if (ageBucket === '120+') {
-            bucketRange = { [Op.lt]: d120 };
+            bucketRange = { [Op.lte]: d120 };
         } else if (ageBucket === '60+') {
-            bucketRange = { [Op.lt]: d60 };
+            bucketRange = { [Op.lte]: d60 };
         } else if (ageBucket === '30+' || ageBucket === 'CRITICAL_30_PLUS') {
-            bucketRange = { [Op.lt]: d30 };
+            bucketRange = { [Op.lte]: d30 };
         }
 
         if (bucketRange) {
@@ -276,7 +297,7 @@ function buildAgingQueryOptions(body = {}, { forceKanban = false } = {}) {
         const h48 = new Date(now.getTime() - 48 * 60 * 60 * 1000);
         const h72 = new Date(now.getTime() - 72 * 60 * 60 * 1000);
 
-        if (!forceKanban) {
+        if (!forceKanban && !whereClause.process_status) {
             whereClause.process_status = { [Op.in]: ['KANBAN-IN', 'KANBAN_IN', 'KANBAN-RTN', 'KANBAN_RTN'] };
         }
 
@@ -460,6 +481,34 @@ exports.getAgingStats = asyncHandler(async (req, res) => {
 });
 
 /**
+ * Execute findAndCountAll with page clamping so shrinking datasets never strand users on empty pages.
+ */
+async function findPaginatedPuts(baseQueryOptions, pageNum, pageSize) {
+    let effectivePage = pageNum;
+    let queryResult = await db.put.findAndCountAll({
+        ...baseQueryOptions,
+        limit: pageSize,
+        offset: (effectivePage - 1) * pageSize
+    });
+
+    const totalPages = Math.max(1, Math.ceil(queryResult.count / pageSize));
+    if (queryResult.count > 0 && effectivePage > totalPages) {
+        effectivePage = totalPages;
+        queryResult = await db.put.findAndCountAll({
+            ...baseQueryOptions,
+            limit: pageSize,
+            offset: (effectivePage - 1) * pageSize
+        });
+    }
+
+    return {
+        count: queryResult.count,
+        rows: queryResult.rows,
+        effectivePage
+    };
+}
+
+/**
  * POST /api/report/aging/serial
  * Paginated report for Unified Serial Number & Kanban In Aging
  */
@@ -472,7 +521,6 @@ exports.getSerialAgingList = asyncHandler(async (req, res) => {
 
         const pageNum = Math.max(1, parseInt(page, 10) || 1);
         const pageSize = Math.max(1, parseInt(size, 10) || 100);
-        const offset = (pageNum - 1) * pageSize;
 
         const {
             whereClause,
@@ -484,30 +532,32 @@ exports.getSerialAgingList = asyncHandler(async (req, res) => {
             now
         } = buildAgingQueryOptions(req.body || {});
 
-        const { count, rows } = await db.put.findAndCountAll({
-            where: whereClause,
-            include: [
-                {
-                    model: db.handling_unit,
-                    attributes: ['id', 'hu_id', 'storage_status', 'bin_type_id'],
-                    ...(huWhere ? { where: huWhere, required: huRequired } : {}),
-                    include: [{ model: db.bin_type, attributes: ['bin_name', 'name'] }]
-                },
-                {
-                    model: db.compartment,
-                    attributes: ['id', 'compartment_number', 'status'],
-                    ...(compWhere ? { where: compWhere, required: compRequired } : {})
-                },
-                {
-                    model: db.pick,
-                    attributes: ['id', 'scanned_at'],
-                    required: false
-                }
-            ],
-            order: orderClause,
-            limit: pageSize,
-            offset: offset
-        });
+        const { count, rows, effectivePage } = await findPaginatedPuts(
+            {
+                where: whereClause,
+                include: [
+                    {
+                        model: db.handling_unit,
+                        attributes: ['id', 'hu_id', 'storage_status', 'bin_type_id'],
+                        ...(huWhere ? { where: huWhere, required: huRequired } : {}),
+                        include: [{ model: db.bin_type, attributes: ['bin_name', 'name'] }]
+                    },
+                    {
+                        model: db.compartment,
+                        attributes: ['id', 'compartment_number', 'status'],
+                        ...(compWhere ? { where: compWhere, required: compRequired } : {})
+                    },
+                    {
+                        model: db.pick,
+                        attributes: ['id', 'scanned_at'],
+                        required: false
+                    }
+                ],
+                order: orderClause
+            },
+            pageNum,
+            pageSize
+        );
 
         // Enrich items with both Serial Aging and Kanban Aging calculations
         const items = rows.map(r => {
@@ -568,7 +618,7 @@ exports.getSerialAgingList = asyncHandler(async (req, res) => {
             data: items,
             totalItems: count,
             totalPages: Math.ceil(count / pageSize),
-            page: pageNum,
+            page: effectivePage,
             size: pageSize
         });
     } catch (err) {
@@ -590,7 +640,6 @@ exports.getKanbanAgingList = asyncHandler(async (req, res) => {
 
         const pageNum = Math.max(1, parseInt(page, 10) || 1);
         const pageSize = Math.max(1, parseInt(size, 10) || 100);
-        const offset = (pageNum - 1) * pageSize;
 
         const {
             whereClause,
@@ -602,24 +651,26 @@ exports.getKanbanAgingList = asyncHandler(async (req, res) => {
             now
         } = buildAgingQueryOptions(req.body || {}, { forceKanban: true });
 
-        const { count, rows } = await db.put.findAndCountAll({
-            where: whereClause,
-            include: [
-                {
-                    model: db.handling_unit,
-                    attributes: ['id', 'hu_id', 'storage_status'],
-                    ...(huWhere ? { where: huWhere, required: huRequired } : {})
-                },
-                {
-                    model: db.compartment,
-                    attributes: ['id', 'compartment_number', 'status'],
-                    ...(compWhere ? { where: compWhere, required: compRequired } : {})
-                }
-            ],
-            order: orderClause,
-            limit: pageSize,
-            offset: offset
-        });
+        const { count, rows, effectivePage } = await findPaginatedPuts(
+            {
+                where: whereClause,
+                include: [
+                    {
+                        model: db.handling_unit,
+                        attributes: ['id', 'hu_id', 'storage_status'],
+                        ...(huWhere ? { where: huWhere, required: huRequired } : {})
+                    },
+                    {
+                        model: db.compartment,
+                        attributes: ['id', 'compartment_number', 'status'],
+                        ...(compWhere ? { where: compWhere, required: compRequired } : {})
+                    }
+                ],
+                order: orderClause
+            },
+            pageNum,
+            pageSize
+        );
 
         const items = rows.map(r => {
             const age = calculateAge(r.scanned_at, now);
@@ -652,7 +703,7 @@ exports.getKanbanAgingList = asyncHandler(async (req, res) => {
             data: items,
             totalItems: count,
             totalPages: Math.ceil(count / pageSize),
-            page: pageNum,
+            page: effectivePage,
             size: pageSize
         });
     } catch (err) {

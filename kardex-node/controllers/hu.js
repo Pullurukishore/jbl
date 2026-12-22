@@ -301,8 +301,8 @@ exports.clearCompartment = asyncHandler(async (req, res) => {
     });
     const linkedPutIds = linkedPuts.map(p => p.id);
     if (linkedPutIds.length > 0) {
-        await db.log.update({ put_id: null }, { where: { put_id: { [Op.in]: linkedPutIds } } }).catch(() => {});
-        await db.put.destroy({ where: { id: { [Op.in]: linkedPutIds } } }).catch(() => {});
+        await db.log.update({ put_id: null }, { where: { put_id: { [Op.in]: linkedPutIds } } }).catch(() => { });
+        await db.put.destroy({ where: { id: { [Op.in]: linkedPutIds } } }).catch(() => { });
     }
 
     await compartment.update({
@@ -587,7 +587,7 @@ exports.scanCompartment = asyncHandler(async (req, res) => {
         await db.put.update(
             { compartment_id: null },
             { where: { compartment_id: compartment.id, pick_status: 'PICKED' } }
-        ).catch(() => {});
+        ).catch(() => { });
 
         await compartment.update({
             status: 'OCCUPIED',
@@ -890,7 +890,7 @@ exports.deleteBinType = asyncHandler(async (req, res) => {
     const { id } = req.params;
     const binType = await db.bin_type.findByPk(id);
     if (!binType) return res.status(404).json({ error: 'Bin type not found.' });
-    
+
     // Check if any handling units are currently using this bin type
     const inUseCount = await db.handling_unit.count({ where: { bin_type_id: id } });
     if (inUseCount > 0) {
@@ -989,7 +989,7 @@ exports.updateHUSpecification = asyncHandler(async (req, res) => {
         }
         const idsToRemove = toRemove.map(c => c.id);
         if (idsToRemove.length > 0) {
-            await db.put.update({ compartment_id: null }, { where: { compartment_id: { [Op.in]: idsToRemove } } }).catch(() => {});
+            await db.put.update({ compartment_id: null }, { where: { compartment_id: { [Op.in]: idsToRemove } } }).catch(() => { });
             await db.compartment.destroy({ where: { id: { [Op.in]: idsToRemove } } });
         }
     }
@@ -1028,10 +1028,10 @@ exports.deleteHU = asyncHandler(async (req, res) => {
     });
     const compIds = comps.map(c => c.id);
     if (compIds.length > 0) {
-        await db.put.update({ compartment_id: null }, { where: { compartment_id: { [Op.in]: compIds } } }).catch(() => {});
+        await db.put.update({ compartment_id: null }, { where: { compartment_id: { [Op.in]: compIds } } }).catch(() => { });
         await db.compartment.destroy({ where: { handling_unit_id: hu.id } });
     }
-    await db.put.update({ handling_unit_id: null }, { where: { handling_unit_id: hu.id } }).catch(() => {});
+    await db.put.update({ handling_unit_id: null }, { where: { handling_unit_id: hu.id } }).catch(() => { });
     await hu.destroy();
 
     return res.status(204).send();
