@@ -129,7 +129,7 @@ export default function PickWorkstationPage() {
 
   // 40+ Bins Scalability Controls
   const [binSearchQuery, setBinSearchQuery] = useState('');
-  const [binSortBy, setBinSortBy] = useState<'FIFO' | 'QTY_DESC' | 'QTY_ASC' | 'HU_ASC'>('QTY_DESC');
+  const [binSortBy, setBinSortBy] = useState<'FIFO' | 'QTY_DESC' | 'QTY_ASC' | 'HU_ASC'>('FIFO');
   const [binStatusFilter, setBinStatusFilter] = useState<'ALL' | 'UNPICKED' | 'SELECTED' | 'PICKED'>('ALL');
   const [expandedBinHuIds, setExpandedBinHuIds] = useState<string[]>([]);
 
@@ -206,7 +206,7 @@ export default function PickWorkstationPage() {
     setIsSessionFinished(false);
     setCompletedBinFiles([]);
     setBinSearchQuery('');
-    setBinSortBy('QTY_DESC');
+    setBinSortBy('FIFO');
     setBinStatusFilter('ALL');
     setExpandedBinHuIds([]);
 
@@ -2050,8 +2050,8 @@ export default function PickWorkstationPage() {
                           onChange={(e) => setBinSortBy(e.target.value as 'FIFO' | 'QTY_DESC' | 'QTY_ASC' | 'HU_ASC')}
                           title="Sort bins"
                         >
-                          <option value="QTY_DESC">Sort: Highest Qty First</option>
                           <option value="FIFO">Sort: FIFO Priority</option>
+                          <option value="QTY_DESC">Sort: Highest Qty First</option>
                           <option value="QTY_ASC">Sort: Lowest Qty First</option>
                           <option value="HU_ASC">Sort: Bin ID (A → Z)</option>
                         </select>
