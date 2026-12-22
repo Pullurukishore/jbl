@@ -1072,6 +1072,7 @@ export default function PickWorkstationPage() {
 
     const toRelease = prevSelected.filter((id) => !candidates.includes(id));
     if (toRelease.length > 0) {
+      setActiveSelectedBinHuIds((prev) => prev.filter((id) => !toRelease.includes(id)));
       await releaseSelectionLocks(toRelease);
     }
 
@@ -2171,12 +2172,16 @@ export default function PickWorkstationPage() {
                       className={`badge ${
                         availableStock > 0
                           ? 'bg-success-subtle text-success border border-success-subtle'
+                          : lockedExternalBins.length > 0
+                          ? 'bg-warning-subtle text-warning-emphasis border border-warning-subtle'
                           : 'bg-danger-subtle text-danger'
                       }`}
                       style={{ fontSize: '11px' }}
                     >
                       {availableStock > 0
-                        ? `${availableStock} available in Kardex`
+                        ? `${availableStock} unlocked in Kardex`
+                        : lockedExternalBins.length > 0
+                        ? `0 unlocked (${lockedExternalBins.reduce((s, b) => s + b.qty, 0)} in use)`
                         : 'No available stock'}
                     </span>
                   )}
