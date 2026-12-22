@@ -7,6 +7,15 @@ const { Op } = require('sequelize');
 const { getPVStatusCheck, getWipBySerialNumber, updateBoardHistory } = require('../utils/api-call');
 const moment = require('moment');
 const { safeOrder } = require('../utils/sqlSecurity');
+const {
+    SELECTION_LOCK_TTL_MS,
+    BIN_LOCK_TTL_MS,
+    getActiveBinLocks,
+    getLockedHandlingUnitPksForOtherUsers,
+    acquireBinLocks,
+    heartbeatBinLocks,
+    releaseBinLocks,
+} = require('../utils/binLock');
 
 const HARD_MAX_PICK_QUANTITY = 10000;
 const MAX_PICK_SETTING_KEY = 'MAX_PICK_QUANTITY';
@@ -227,10 +236,33 @@ exports.createPick = asyncHandler(async (req, res) => {
                     return res.end();
                 }
             }
+
+            const { otherLockMap } = await getActiveBinLocks(req.user);
+            const lockedCandidate = candidates.find((c) => {
+                const huKey = c.handling_unit?.hu_id ? String(c.handling_unit.hu_id).trim().toUpperCase() : '';
+                return huKey && Boolean(otherLockMap[huKey]);
+            });
+            if (lockedCandidate) {
+                const huKey = String(lockedCandidate.handling_unit.hu_id).trim().toUpperCase();
+                const lockOwner = otherLockMap[huKey]?.locked_by_name || 'another operator';
+                logs.push(await createAndSendLog({
+                    entity_number: lockedCandidate.serial_number || resolvedModelNumber,
+                    activity: 'FETCH_DETAILS',
+                    status: 'FAILED',
+                    message: `Bin ${huKey} (serial ${lockedCandidate.serial_number}) is currently in use by ${lockOwner}.`,
+                    logged_by: req.user?.id,
+                    log_type: 'PICK_PROCESS',
+                    user_first_name: req.user?.first_name,
+                    user_last_name: req.user?.last_name,
+                    user_id: req.user?.user_id,
+                    process_id
+                }, res));
+                return res.end();
+            }
         } else {
-            // Mode A: FIFO Auto-Selection
-            // Pull available inventory ordered by birth_date ASC
-            candidates = await db.put.findAll({
+            // Mode A: FIFO Auto-Selection (skip bins locked by other operators)
+            const { otherLockMap } = await getActiveBinLocks(req.user);
+            const allCandidates = await db.put.findAll({
                 where: {
                     model_number: resolvedModelNumber,
                     pick_id: null
@@ -238,6 +270,11 @@ exports.createPick = asyncHandler(async (req, res) => {
                 include: [{ model: db.handling_unit }],
                 order: [['birth_date', 'ASC']]
             }) || [];
+
+            candidates = allCandidates.filter((c) => {
+                const huKey = c.handling_unit?.hu_id ? String(c.handling_unit.hu_id).trim().toUpperCase() : '';
+                return !huKey || !otherLockMap[huKey];
+            });
 
             // If a specific serial was scanned to initiate, place it first in line
             if (seedSerial) {
@@ -253,7 +290,7 @@ exports.createPick = asyncHandler(async (req, res) => {
                     entity_number: resolvedModelNumber,
                     activity: 'FETCH_DETAILS',
                     status: 'FAILED',
-                    message: `Insufficient inventory for model ${resolvedModelNumber}. Available: ${candidates.length}, Requested: ${quantity}.`,
+                    message: `Insufficient unlocked inventory for model ${resolvedModelNumber}. Available: ${candidates.length}, Requested: ${quantity}.`,
                     logged_by: req.user?.id,
                     log_type: 'PICK_PROCESS',
                     user_first_name: req.user?.first_name,
@@ -522,29 +559,51 @@ exports.createPick = asyncHandler(async (req, res) => {
             });
         }
 
-        const savedPickEntry = await db.pick.create({
-            model_number: resolvedModelNumber,
-            quantity: quantity,
-            process_status: pickProcessStep,
-            entered_by: req.user?.id || 'SYSTEM',
-            text_file_id: newFile ? newFile.id : null
+        const entryIds = updatedEntries.map(e => e.id);
+        const savedPickEntry = await db.sequelize.transaction(async (transaction) => {
+            if (entryIds.length > 0) {
+                const availableCount = await db.put.count({
+                    where: { id: entryIds, pick_id: null },
+                    transaction
+                });
+                if (availableCount < entryIds.length) {
+                    throw new Error('One or more serials were already picked by another operator just now.');
+                }
+            }
+
+            const createdPick = await db.pick.create(
+                {
+                    model_number: resolvedModelNumber,
+                    quantity: quantity,
+                    process_status: pickProcessStep,
+                    entered_by: req.user?.id || 'SYSTEM',
+                    text_file_id: newFile ? newFile.id : null
+                },
+                { transaction }
+            );
+
+            if (entryIds.length > 0) {
+                const [claimedRows] = await db.put.update(
+                    {
+                        pick_status: 'PICKED',
+                        process_status: pickProcessStep,
+                        compartment_id: null,
+                        pick_id: createdPick.id
+                    },
+                    { where: { id: entryIds, pick_id: null }, transaction }
+                );
+                if (claimedRows < entryIds.length) {
+                    throw new Error('Concurrent pick conflict: serial was just picked by another operator.');
+                }
+            }
+
+            return createdPick;
         });
-        await savedPickEntry.setPuts(updatedEntries);
 
         let latestHuStatus = null;
 
-        // Bulk update all picked put entries
+        // Clear Handling Unit compartments for picked items
         if (updatedEntries.length > 0) {
-            const entryIds = updatedEntries.map(e => e.id);
-            await db.put.update(
-                {
-                    pick_status: 'PICKED',
-                    process_status: pickProcessStep,
-                    compartment_id: null,
-                    pick_id: savedPickEntry.id
-                },
-                { where: { id: entryIds } }
-            );
 
             // If any picked items were stored in Handling Unit compartments, clear them
             try {
@@ -707,8 +766,22 @@ exports.getPickPlan = asyncHandler(async (req, res) => {
             });
         }
 
-        // 3. Find candidates according to FIFO (ordered by birth_date ASC)
-        // If seedSerial was scanned, prioritize it first
+        // 3. Find unlocked candidates according to FIFO (ordered by birth_date ASC)
+        const { otherLockMap, lockedHuPkIds } = await getLockedHandlingUnitPksForOtherUsers(req.user);
+        const planWhere = lockedHuPkIds.length > 0
+            ? {
+                model_number: resolvedModelNumber,
+                pick_id: null,
+                [Op.or]: [
+                    { handling_unit_id: { [Op.is]: null } },
+                    { handling_unit_id: { [Op.notIn]: lockedHuPkIds } }
+                ]
+            }
+            : {
+                model_number: resolvedModelNumber,
+                pick_id: null
+            };
+
         const isPg = db.sequelize.getDialect() === 'postgres';
         const putSerialCol = isPg ? '"put"."serial_number"' : 'put.serial_number';
         const orderClause = seedSerial
@@ -719,10 +792,7 @@ exports.getPickPlan = asyncHandler(async (req, res) => {
             : [['birth_date', 'ASC']];
 
         const candidates = await db.put.findAll({
-            where: {
-                model_number: resolvedModelNumber,
-                pick_id: null
-            },
+            where: planWhere,
             include: [
                 { model: db.compartment, required: false },
                 { model: db.handling_unit, required: false }
@@ -776,7 +846,8 @@ exports.getPickPlan = asyncHandler(async (req, res) => {
             totalAvailable,
             allocatedQuantity: candidates.length,
             bins,
-            totalBins: bins.length
+            totalBins: bins.length,
+            lockedBins: Object.values(otherLockMap)
         });
 
     } catch (err) {
@@ -1449,5 +1520,89 @@ exports.updateMaxPickQuantity = asyncHandler(async (req, res) => {
         updatedBy: savedRow.updated_by || updatedBy,
         updatedAt: savedRow.updated_at || new Date().toISOString(),
         message: `Max pick quantity updated to ${parsed.toLocaleString()}.`,
+    });
+});
+
+// ─────────────────────────────────────────────────────────────────────────────
+// Bin Reservation / Soft-Lock Endpoints (Multi-Operator Concurrency Control)
+// ─────────────────────────────────────────────────────────────────────────────
+exports.getBinLocks = asyncHandler(async (req, res) => {
+    const { locks, lockMap, otherLockMap } = await getActiveBinLocks(req.user);
+    return res.status(200).json({
+        selectionTtlMs: SELECTION_LOCK_TTL_MS,
+        ttlMs: BIN_LOCK_TTL_MS,
+        locks,
+        lockMap,
+        otherLockMap,
+    });
+});
+
+exports.acquireBinLocksHandler = asyncHandler(async (req, res) => {
+    const huIds = req.body?.huIds;
+    const modelNumber = req.body?.modelNumber || null;
+    const mode = req.body?.mode === 'select' ? 'select' : 'layout';
+
+    if (!Array.isArray(huIds) || huIds.length === 0) {
+        return res.status(400).json({ error: 'huIds array is required.' });
+    }
+
+    const result = await acquireBinLocks({
+        huIds,
+        user: req.user,
+        modelNumber,
+        mode,
+    });
+
+    if (!result.ok) {
+        const conflictSummary = result.conflicts
+            .map((c) => `${c.hu_id} (${c.locked_by_name})`)
+            .join(', ');
+        return res.status(409).json({
+            error: `Others are working on ${conflictSummary}. Select other available bins.`,
+            conflicts: result.conflicts,
+        });
+    }
+
+    return res.status(200).json({
+        ok: true,
+        ttlMs: result.ttlMs,
+        locks: result.locks,
+    });
+});
+
+exports.heartbeatBinLocksHandler = asyncHandler(async (req, res) => {
+    const huIds = req.body?.huIds;
+    const modelNumber = req.body?.modelNumber || null;
+    const mode = req.body?.mode === 'select' ? 'select' : 'layout';
+
+    if (!Array.isArray(huIds) || huIds.length === 0) {
+        return res.status(200).json({ ok: true, locks: [], conflicts: [] });
+    }
+
+    const result = await heartbeatBinLocks({
+        huIds,
+        user: req.user,
+        modelNumber,
+        mode,
+    });
+
+    return res.status(200).json({
+        ok: result.ok,
+        ttlMs: result.ttlMs,
+        locks: result.locks,
+        conflicts: result.conflicts,
+    });
+});
+
+exports.releaseBinLocksHandler = asyncHandler(async (req, res) => {
+    const huIds = Array.isArray(req.body?.huIds) ? req.body.huIds : null;
+    const releasedCount = await releaseBinLocks({
+        huIds,
+        user: req.user,
+        force: false,
+    });
+    return res.status(200).json({
+        ok: true,
+        releasedCount,
     });
 });

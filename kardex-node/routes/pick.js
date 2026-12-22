@@ -1,8 +1,12 @@
 const express = require("express");
 const router = express.Router();
-const { createPick, createBinPick, getPickPlan, updatePick, deletePick, getPick, getAll, getUndownloadedPicks, downloadFile, validateSerialForPick, getMaxPickQuantity, updateMaxPickQuantity } = require("../controllers/pick");
+const { createPick, createBinPick, getPickPlan, updatePick, deletePick, getPick, getAll, getUndownloadedPicks, downloadFile, validateSerialForPick, getMaxPickQuantity, updateMaxPickQuantity, getBinLocks, acquireBinLocksHandler, heartbeatBinLocksHandler, releaseBinLocksHandler } = require("../controllers/pick");
 const { requireAccess, authorize } = require("../middleware/auth");
 
+router.get('/bin-locks', requireAccess('PICK'), getBinLocks);
+router.post('/bin-locks/acquire', requireAccess('PICK'), acquireBinLocksHandler);
+router.post('/bin-locks/heartbeat', requireAccess('PICK'), heartbeatBinLocksHandler);
+router.post('/bin-locks/release', requireAccess('PICK'), releaseBinLocksHandler);
 router.get('/max-quantity', requireAccess('PICK'), getMaxPickQuantity);
 router.put('/max-quantity', authorize('ADMIN'), updateMaxPickQuantity);
 router.post('/plan', requireAccess('PICK'), getPickPlan);

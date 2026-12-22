@@ -1,9 +1,8 @@
 'use client';
 
-import React, { useState, useEffect, useCallback, useMemo } from 'react';
-import Link from 'next/link';
+import React, { useState, useEffect, useCallback, useMemo, useRef } from 'react';
 import { useRouter } from 'next/navigation';
-import { apiGet } from '@/lib/api';
+import { apiGet, apiPost } from '@/lib/api';
 import { copyToClipboard } from '@/lib/clipboard';
 import { useAuth } from '@/context/AuthContext';
 import { HandlingUnit, Compartment } from '@/types/hu';
@@ -11,10 +10,13 @@ import { HUStatusBadge } from '@/components/bins/HUStatusBadge';
 import { CompartmentGrid } from '@/components/bins/CompartmentGrid';
 import { BinPickScanPanel } from '@/components/pick/BinPickScanPanel';
 import {
+  BinLockInfo,
   PickQueueItem,
   CompletedPickRecord,
   classifyCompartments,
   recordLayoutSerialPickInSession,
+  cancelPendingLockRelease,
+  scheduleLockRelease,
 } from '@/lib/pickSession';
 import { Loader } from '@/components/shared/Loader';
 import {
@@ -88,7 +90,10 @@ export const PickBinLayoutWorkspace: React.FC<PickBinLayoutWorkspaceProps> = ({
   }, [selectedActiveHuId, bins, initialActiveHuId]);
   const [huById, setHuById] = useState<Record<string, HandlingUnit>>({});
   const [errorById, setErrorById] = useState<Record<string, string>>({});
+  const [lockErrorById, setLockErrorById] = useState<Record<string, string>>({});
   const [loading, setLoading] = useState(true);
+  const explicitExitRef = useRef(false);
+  const releasedCompletedBinsRef = useRef<Set<string>>(new Set());
   const [refreshingHuId, setRefreshingHuId] = useState<string | null>(null);
   const [copiedId, setCopiedId] = useState<string | null>(null);
 
@@ -156,10 +161,60 @@ export const PickBinLayoutWorkspace: React.FC<PickBinLayoutWorkspaceProps> = ({
   useEffect(() => {
     if (!canPick || bins.length === 0) return;
     let active = true;
+    const allHuIds = bins.map((b) => b.huId).filter(Boolean);
+    const modelForLock = bins.find((b) => b.modelFilter)?.modelFilter?.trim() || null;
 
-    Promise.allSettled(
-      bins.map((b) => apiGet<HandlingUnit>(`/hu/${encodeURIComponent(b.huId)}/layout`))
-    ).then((results) => {
+    Promise.all([
+      Promise.allSettled(
+        bins.map((b) => apiGet<HandlingUnit>(`/hu/${encodeURIComponent(b.huId)}/layout`))
+      ),
+      (async () => {
+        if (allHuIds.length === 0) return {} as Record<string, string>;
+        try {
+          await apiPost('/pick/bin-locks/acquire', {
+            huIds: allHuIds,
+            modelNumber: modelForLock,
+            mode: 'layout',
+          });
+          return {} as Record<string, string>;
+        } catch (err: unknown) {
+          const nextLockErrors: Record<string, string> = {};
+          try {
+            const locksRes = await apiGet<{ otherLockMap?: Record<string, BinLockInfo> }>(
+              '/pick/bin-locks'
+            );
+            const otherMap = locksRes?.otherLockMap || {};
+            const unlockedHuIds: string[] = [];
+            for (const huId of allHuIds) {
+              const other = otherMap[huId.toUpperCase()];
+              if (other) {
+                const owner =
+                  other.locked_by_name || other.locked_by_user_id || 'another operator';
+                nextLockErrors[huId] = `Bin ${huId} is currently being worked on by ${owner}.`;
+              } else {
+                unlockedHuIds.push(huId);
+              }
+            }
+            if (unlockedHuIds.length > 0) {
+              await apiPost('/pick/bin-locks/acquire', {
+                huIds: unlockedHuIds,
+                modelNumber: modelForLock,
+                mode: 'layout',
+              }).catch(() => {});
+            }
+          } catch {
+            const fallbackMsg =
+              err instanceof Error
+                ? err.message
+                : 'Bin is currently locked by another operator.';
+            for (const huId of allHuIds) {
+              nextLockErrors[huId] = fallbackMsg;
+            }
+          }
+          return nextLockErrors;
+        }
+      })(),
+    ]).then(([results, initialLockErrors]) => {
       if (!active) return;
 
       const nextHuMap: Record<string, HandlingUnit> = {};
@@ -183,6 +238,7 @@ export const PickBinLayoutWorkspace: React.FC<PickBinLayoutWorkspaceProps> = ({
 
       setHuById(nextHuMap);
       setErrorById(nextErrMap);
+      setLockErrorById(initialLockErrors);
       setLockedSerialsByBin((prev) => {
         const merged: Record<string, string[] | null> = { ...prev };
         for (const [huId, lockList] of Object.entries(computedLocks)) {
@@ -200,6 +256,22 @@ export const PickBinLayoutWorkspace: React.FC<PickBinLayoutWorkspaceProps> = ({
     };
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [canPick, binsSignature, computeInitialLockedSerials]);
+
+  // Mount/unmount lock release guard (handles sidebar exit or browser back without breaking StrictMode)
+  useEffect(() => {
+    if (!canPick || bins.length === 0) return;
+    cancelPendingLockRelease();
+    explicitExitRef.current = false;
+    const huIdsToRelease = bins.map((b) => b.huId).filter(Boolean);
+
+    return () => {
+      if (explicitExitRef.current || huIdsToRelease.length === 0) return;
+      scheduleLockRelease(() => {
+        void apiPost('/pick/bin-locks/release', { huIds: huIdsToRelease }).catch(() => {});
+      });
+    };
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [canPick, binsSignature]);
 
   const fetchSingleLayout = useCallback(
     async (huId: string, silent = false) => {
@@ -236,7 +308,7 @@ export const PickBinLayoutWorkspace: React.FC<PickBinLayoutWorkspaceProps> = ({
 
     for (const config of bins) {
       const hu = huById[config.huId] || null;
-      const error = errorById[config.huId] || '';
+      const error = lockErrorById[config.huId] || errorById[config.huId] || '';
       const compartments = hu?.compartments
         ? [...hu.compartments].sort((a, b) => a.compartment_number - b.compartment_number)
         : [];
@@ -299,11 +371,105 @@ export const PickBinLayoutWorkspace: React.FC<PickBinLayoutWorkspaceProps> = ({
     bins,
     huById,
     errorById,
+    lockErrorById,
     showAllModelsByBin,
     justPickedSlotsByBin,
     lockedSerialsByBin,
     completedHistoryByBin,
   ]);
+
+  // Immediately release each bin's lock as soon as its allocated targets complete
+  const completedReleaseIdsKey = useMemo(() => {
+    return bins
+      .filter((b) => {
+        const st = computedByBin[b.huId];
+        return Boolean(
+          st &&
+            st.hu &&
+            !st.error &&
+            st.remainingNeededCount === 0 &&
+            (st.completedHistory.length > 0 || st.totalTargetCount === 0)
+        );
+      })
+      .map((b) => b.huId)
+      .join(',');
+  }, [bins, computedByBin]);
+
+  useEffect(() => {
+    if (!canPick || !completedReleaseIdsKey) return;
+    const finishedHuIds = completedReleaseIdsKey.split(',').filter(Boolean);
+    const toRelease = finishedHuIds.filter(
+      (id) => !releasedCompletedBinsRef.current.has(id.toUpperCase())
+    );
+    if (toRelease.length === 0) return;
+    for (const id of toRelease) {
+      releasedCompletedBinsRef.current.add(id.toUpperCase());
+    }
+    void apiPost('/pick/bin-locks/release', { huIds: toRelease }).catch(() => {});
+  }, [canPick, completedReleaseIdsKey]);
+
+  // Heartbeat 5-min layout locks every 25s for bins with remaining targets
+  const activeLockedLayoutBinsKey = useMemo(() => {
+    return bins
+      .filter((b) => {
+        const st = computedByBin[b.huId];
+        return Boolean(st && st.hu && !st.error && st.remainingNeededCount > 0);
+      })
+      .map((b) => b.huId)
+      .join(',');
+  }, [bins, computedByBin]);
+
+  const layoutModelForHeartbeat =
+    bins.find((b) => b.modelFilter)?.modelFilter?.trim() || null;
+
+  useEffect(() => {
+    if (!canPick || !activeLockedLayoutBinsKey) return;
+    const huIds = activeLockedLayoutBinsKey.split(',').filter(Boolean);
+    if (huIds.length === 0) return;
+
+    const sendHeartbeat = async () => {
+      try {
+        const res = await apiPost<{ conflicts?: BinLockInfo[] }>('/pick/bin-locks/heartbeat', {
+          huIds,
+          modelNumber: layoutModelForHeartbeat,
+          mode: 'layout',
+        });
+        if (res?.conflicts && res.conflicts.length > 0) {
+          const conflictUpdates: Record<string, string> = {};
+          for (const c of res.conflicts) {
+            const matchedHuId =
+              huIds.find((id) => id.toUpperCase() === String(c.hu_id || '').toUpperCase()) ||
+              c.hu_id;
+            const owner = c.locked_by_name || c.locked_by_user_id || 'another operator';
+            conflictUpdates[matchedHuId] =
+              `Bin ${matchedHuId} lock was transferred to ${owner}.`;
+          }
+          setLockErrorById((prev) => ({ ...prev, ...conflictUpdates }));
+        }
+      } catch {
+        // Ignore transient network errors
+      }
+    };
+
+    const timer = setInterval(() => {
+      void sendHeartbeat();
+    }, 25000);
+    return () => clearInterval(timer);
+  }, [canPick, activeLockedLayoutBinsKey, layoutModelForHeartbeat]);
+
+  const navigateBackToPlan = useCallback(async () => {
+    explicitExitRef.current = true;
+    cancelPendingLockRelease();
+    const allHuIds = bins.map((b) => b.huId).filter(Boolean);
+    if (allHuIds.length > 0) {
+      try {
+        await apiPost('/pick/bin-locks/release', { huIds: allHuIds });
+      } catch {
+        // Ignore release errors when returning
+      }
+    }
+    router.push('/app/pick');
+  }, [bins, router]);
 
   const activeBinState = computedByBin[activeHuId] || computedByBin[bins[0]?.huId];
 
@@ -542,9 +708,13 @@ export const PickBinLayoutWorkspace: React.FC<PickBinLayoutWorkspaceProps> = ({
         <p className="text-muted" style={{ fontSize: '14px' }}>
           Select 1 to 10 bins on the Pick Workstation first.
         </p>
-        <Link href="/app/pick" className="btn btn-sm btn-primary mt-2">
+        <button
+          type="button"
+          onClick={() => void navigateBackToPlan()}
+          className="btn btn-sm btn-primary mt-2"
+        >
           Back to Pick Workstation
-        </Link>
+        </button>
       </div>
     );
   }
@@ -707,6 +877,7 @@ export const PickBinLayoutWorkspace: React.FC<PickBinLayoutWorkspaceProps> = ({
           padding: 4px 10px;
           border-radius: 7px;
           text-decoration: none;
+          cursor: pointer;
         }
 
         .btn-nav-chip:hover {
@@ -863,10 +1034,15 @@ export const PickBinLayoutWorkspace: React.FC<PickBinLayoutWorkspaceProps> = ({
         <div className="batch-switcher-card">
           <div className="batch-switcher-header">
             <div className="d-flex align-items-center gap-2 flex-wrap">
-              <Link href="/app/pick" className="btn-nav-chip" title="Back to Pick Workstation">
+              <button
+                type="button"
+                onClick={() => void navigateBackToPlan()}
+                className="btn-nav-chip"
+                title="Back to Pick Workstation"
+              >
                 <ArrowLeft size={13} />
                 <span>Pick Workstation</span>
-              </Link>
+              </button>
 
               <div className="d-flex align-items-center gap-2">
                 <Boxes size={15} className="text-warning" />
@@ -1025,10 +1201,15 @@ export const PickBinLayoutWorkspace: React.FC<PickBinLayoutWorkspaceProps> = ({
       <div className="top-command-bar">
         <div className="cmd-left">
           {!showBatchStrip && (
-            <Link href="/app/pick" className="btn-nav-chip" title="Back to Pick Workstation">
+            <button
+              type="button"
+              onClick={() => void navigateBackToPlan()}
+              className="btn-nav-chip"
+              title="Back to Pick Workstation"
+            >
               <ArrowLeft size={13} />
               <span>Pick Workstation</span>
-            </Link>
+            </button>
           )}
 
           <div className="hu-id-box">
@@ -1165,9 +1346,13 @@ export const PickBinLayoutWorkspace: React.FC<PickBinLayoutWorkspaceProps> = ({
             >
               Retry Load
             </button>
-            <Link href="/app/pick" className="btn btn-sm btn-secondary">
+            <button
+              type="button"
+              onClick={() => void navigateBackToPlan()}
+              className="btn btn-sm btn-secondary"
+            >
               Back to Pick Workstation
-            </Link>
+            </button>
           </div>
         </div>
       ) : (
@@ -1265,7 +1450,7 @@ export const PickBinLayoutWorkspace: React.FC<PickBinLayoutWorkspaceProps> = ({
               onSerialPickCompleted={(item, pickId) =>
                 handleSerialPickCompleted(currentHu.hu_id, item, pickId)
               }
-              onBackToPlan={() => router.push('/app/pick')}
+              onBackToPlan={() => void navigateBackToPlan()}
               onProcessingChange={setIsScanProcessing}
               otherOpenedBinSerials={otherOpenedBinSerials}
               onFindAndPickInOtherBin={

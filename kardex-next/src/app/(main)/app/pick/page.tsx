@@ -9,6 +9,7 @@ import { BinAllocationPlanCard } from '@/components/pick/BinAllocationPlanCard';
 import { connectSSE, connectPostSSE, apiGet, apiPost, apiPut } from '@/lib/api';
 import {
   MAX_OPEN_LAYOUT_BINS,
+  BinLockInfo,
   AvailableInventoryItem,
   PickPlanBin,
   PickPlanResponse,
@@ -19,6 +20,8 @@ import {
   savePickWorkstationSession,
   loadPickWorkstationSession,
   clearPickWorkstationSession,
+  cancelPendingLockRelease,
+  scheduleLockRelease,
 } from '@/lib/pickSession';
 import { Log } from '@/types';
 import {
@@ -41,6 +44,7 @@ import {
   Copy,
   Sliders,
   Edit2,
+  Lock,
 } from 'lucide-react';
 
 const PICK_STEPS = [
@@ -119,6 +123,10 @@ export default function PickWorkstationPage() {
     label?: string;
   } | null>(null);
 
+  // Multi-Operator Soft Bin Locks
+  const [lockedBinsByOther, setLockedBinsByOther] = useState<Record<string, BinLockInfo>>({});
+  const [lockedExternalBins, setLockedExternalBins] = useState<PickPlanBin[]>([]);
+
   // Refs
   const barcodeInputRef = useRef<HTMLInputElement>(null);
   const selectModelInputRef = useRef<HTMLInputElement>(null);
@@ -127,6 +135,143 @@ export default function PickWorkstationPage() {
   const selectTargetQtyRef = useRef<number>(1);
   const copyTimerRef = useRef<NodeJS.Timeout | null>(null);
   const lastLoadedPlanKeyRef = useRef<string | null>(null);
+  const isNavigatingToLayoutRef = useRef(false);
+  const pickModeRef = useRef<'quick' | 'select'>('quick');
+  const selectedBinHuIdsRef = useRef<string[]>([]);
+  const selectSelectedBinHuIdsRef = useRef<string[]>([]);
+  const inventoryListRef = useRef<AvailableInventoryItem[]>([]);
+  const lockedBinsByOtherRef = useRef<Record<string, BinLockInfo>>({});
+
+  useEffect(() => {
+    pickModeRef.current = pickMode;
+    selectedBinHuIdsRef.current = selectedBinHuIds;
+    selectSelectedBinHuIdsRef.current = selectSelectedBinHuIds;
+    inventoryListRef.current = inventoryList;
+    lockedBinsByOtherRef.current = lockedBinsByOther;
+  }, [pickMode, selectedBinHuIds, selectSelectedBinHuIds, inventoryList, lockedBinsByOther]);
+
+  const getOtherLockForHuId = useCallback(
+    (huId?: string | null, sourceMap?: Record<string, BinLockInfo>): BinLockInfo | null => {
+      const key = String(huId || '').trim().toUpperCase();
+      if (!key || key === 'NO_BIN') return null;
+      const map = sourceMap || lockedBinsByOtherRef.current;
+      return map[key] || null;
+    },
+    []
+  );
+
+  const applyOtherLockMap = useCallback((rawMap?: Record<string, BinLockInfo> | null) => {
+    const normalized: Record<string, BinLockInfo> = {};
+    if (rawMap && typeof rawMap === 'object') {
+      for (const [k, v] of Object.entries(rawMap)) {
+        if (!v) continue;
+        const upper = String(v.hu_id || k).trim().toUpperCase();
+        if (upper) normalized[upper] = v;
+      }
+    }
+    lockedBinsByOtherRef.current = normalized;
+    setLockedBinsByOther(normalized);
+
+    if (Object.keys(normalized).length > 0) {
+      setSelectedBinHuIds((prev) =>
+        prev.some((id) => Boolean(normalized[id.toUpperCase()]))
+          ? prev.filter((id) => !normalized[id.toUpperCase()])
+          : prev
+      );
+      setSelectSelectedBinHuIds((prev) =>
+        prev.some((id) => Boolean(normalized[id.toUpperCase()]))
+          ? prev.filter((id) => !normalized[id.toUpperCase()])
+          : prev
+      );
+      const currentInv = inventoryListRef.current;
+      if (currentInv.length > 0) {
+        const lockedSerialSet = new Set<string>();
+        for (const item of currentInv) {
+          const binId = item.handling_unit?.hu_id?.trim().toUpperCase();
+          if (binId && normalized[binId]) {
+            lockedSerialSet.add(item.serial_number.toUpperCase());
+          }
+        }
+        if (lockedSerialSet.size > 0) {
+          setSelectedSerialNumbers((prev) =>
+            prev.some((sn) => lockedSerialSet.has(sn.toUpperCase()))
+              ? prev.filter((sn) => !lockedSerialSet.has(sn.toUpperCase()))
+              : prev
+          );
+        }
+      }
+    }
+  }, []);
+
+  const fetchActiveBinLocks = useCallback(async () => {
+    try {
+      const res = await apiGet<{ otherLockMap?: Record<string, BinLockInfo> }>('/pick/bin-locks');
+      applyOtherLockMap(res?.otherLockMap || {});
+    } catch {
+      // Ignore polling failures when offline/reconnecting
+    }
+  }, [applyOtherLockMap]);
+
+  const releaseSelectionLocks = useCallback(async (huIds?: string[]) => {
+    try {
+      const payload =
+        huIds && huIds.length > 0
+          ? { huIds: huIds.filter((id) => isLayoutBinId(id)) }
+          : {};
+      if (huIds && Array.isArray(payload.huIds) && payload.huIds.length === 0) return;
+      await apiPost('/pick/bin-locks/release', payload);
+    } catch {
+      // Best-effort release
+    }
+  }, []);
+
+  const acquireSelectionLocks = useCallback(
+    async (
+      huIds: string[],
+      modelNum?: string | null,
+      mode: 'select' | 'layout' = 'select'
+    ): Promise<{ ok: boolean; error?: string }> => {
+      const cleanIds = huIds.filter((id) => isLayoutBinId(id));
+      if (cleanIds.length === 0) return { ok: true };
+      try {
+        await apiPost('/pick/bin-locks/acquire', {
+          huIds: cleanIds,
+          modelNumber: modelNum || null,
+          mode,
+        });
+        return { ok: true };
+      } catch (err: unknown) {
+        await fetchActiveBinLocks();
+        const message =
+          err instanceof Error
+            ? err.message
+            : 'One or more selected bins are currently locked by another operator.';
+        return { ok: false, error: message };
+      }
+    },
+    [fetchActiveBinLocks]
+  );
+
+  const pruneAndReleaseUnrepresentedSelectBins = useCallback(
+    (nextSerials: string[]) => {
+      const currentSelectedBins = selectSelectedBinHuIdsRef.current;
+      if (currentSelectedBins.length === 0) return;
+      const serialSet = new Set(nextSerials.map((s) => s.toUpperCase()));
+      const activeBins = new Set<string>();
+      for (const item of inventoryListRef.current) {
+        if (serialSet.has(item.serial_number.toUpperCase())) {
+          const hu = item.handling_unit?.hu_id || 'NO_BIN';
+          activeBins.add(hu);
+        }
+      }
+      const removed = currentSelectedBins.filter((id) => !activeBins.has(id));
+      if (removed.length > 0) {
+        setSelectSelectedBinHuIds((prev) => prev.filter((id) => activeBins.has(id)));
+        void releaseSelectionLocks(removed);
+      }
+    },
+    [releaseSelectionLocks]
+  );
 
   useEffect(() => {
     if (!authLoading && !canPick) {
@@ -213,6 +358,7 @@ export default function PickWorkstationPage() {
         setQuantity(saved.quantity);
         setQuantityInput(String(saved.quantity));
         setPickPlan(saved.pickPlan);
+        setLockedExternalBins(saved.lockedExternalBins || []);
         pickedBinsRef.current = restoredPicked;
         setPickedBins(restoredPicked);
         setPartialPickedSerialsByBin(restoredPartial);
@@ -223,9 +369,33 @@ export default function PickWorkstationPage() {
           setIsCompleted(true);
         }
       }
+
+      if (restoredSelected.length > 0 && !allDone) {
+        const modelForRestore =
+          saved.pickMode === 'select'
+            ? saved.resolvedSelectModel || saved.selectModelInput
+            : saved.detectedModel || saved.barcodeInput;
+        void acquireSelectionLocks(restoredSelected, modelForRestore || null, 'select');
+      } else {
+        void fetchActiveBinLocks();
+      }
     });
     return () => {
       cancelled = true;
+    };
+  }, [acquireSelectionLocks, fetchActiveBinLocks]);
+
+  // Mount/unmount lifecycle: release select-time locks when navigating away from /app/pick
+  // (skipped when intentionally navigating into /app/pick/batch)
+  useEffect(() => {
+    cancelPendingLockRelease();
+    isNavigatingToLayoutRef.current = false;
+
+    return () => {
+      if (isNavigatingToLayoutRef.current) return;
+      scheduleLockRelease(() => {
+        void apiPost('/pick/bin-locks/release', {}).catch(() => {});
+      });
     };
   }, []);
 
@@ -252,6 +422,8 @@ export default function PickWorkstationPage() {
   const handleResetAll = () => {
     clearPickWorkstationSession();
     lastLoadedPlanKeyRef.current = null;
+    void releaseSelectionLocks();
+    setLockedExternalBins([]);
 
     setBarcodeInput('');
     setDetectedModel(null);
@@ -319,7 +491,12 @@ export default function PickWorkstationPage() {
         resolvedModelNumber?: string;
         totalItems?: number;
         availableCount?: number;
+        totalStockCount?: number;
+        unlockedCount?: number;
+        skippedLockedUnits?: number;
+        lockedBins?: BinLockInfo[];
         data?: AvailableInventoryItem[];
+        lockedData?: AvailableInventoryItem[];
       }>('/put/find-by-model-and-qty', {
         partNumber: clean,
         quantity: qty,
@@ -329,8 +506,15 @@ export default function PickWorkstationPage() {
 
       const totalItems = res?.totalItems ?? res?.availableCount ?? 0;
       const modelNum = res?.resolvedModelNumber || clean;
+      const lockedRows = Array.isArray(res?.lockedData) ? res.lockedData : [];
+      const extLockedBins =
+        lockedRows.length > 0
+          ? buildPickPlanFromItems(lockedRows, modelNum, lockedRows.length, lockedRows.length).bins
+          : [];
       setDetectedModel(modelNum);
       setAvailableStock(totalItems);
+      setLockedExternalBins(extLockedBins);
+      void fetchActiveBinLocks();
 
       if (totalItems > 0 && qty > totalItems) {
         const clampedQty = Math.min(totalItems, maxPickQuantityRef.current);
@@ -342,6 +526,23 @@ export default function PickWorkstationPage() {
         const candidates = res.data.slice(0, Math.max(1, qty));
         const plan = buildPickPlanFromItems(candidates, modelNum, qty, totalItems);
         setPickPlan(plan);
+        lastLoadedPlanKeyRef.current = `${clean.toUpperCase()}::${qty}`;
+        pickedBinsRef.current = {};
+        setPickedBins({});
+        setPartialPickedSerialsByBin({});
+        setSelectionLimitNotice('');
+        setIsSessionFinished(false);
+        setSelectedBinHuIds([]);
+        setPickingBinHuIds([]);
+      } else if (extLockedBins.length > 0) {
+        setPickPlan({
+          resolvedModelNumber: modelNum,
+          requestedQuantity: qty,
+          totalAvailable: 0,
+          allocatedQuantity: 0,
+          bins: [],
+          totalBins: 0,
+        });
         lastLoadedPlanKeyRef.current = `${clean.toUpperCase()}::${qty}`;
         pickedBinsRef.current = {};
         setPickedBins({});
@@ -363,6 +564,7 @@ export default function PickWorkstationPage() {
       lastLoadedPlanKeyRef.current = null;
       setAvailableStock(0);
       setPickPlan(null);
+      setLockedExternalBins([]);
       setSelectedBinHuIds([]);
       setPartialPickedSerialsByBin({});
       setSelectionLimitNotice('');
@@ -371,11 +573,15 @@ export default function PickWorkstationPage() {
       setIsCheckingStock(false);
       setIsLoadingPlan(false);
     }
-  }, []);
+  }, [fetchActiveBinLocks]);
 
   const handleBarcodeInput = (val: string) => {
     clearPickWorkstationSession();
     lastLoadedPlanKeyRef.current = null;
+    if (selectedBinHuIdsRef.current.length > 0) {
+      void releaseSelectionLocks(selectedBinHuIdsRef.current);
+    }
+    setLockedExternalBins([]);
     setBarcodeInput(val);
     pickedBinsRef.current = {};
     setPickedBins({});
@@ -401,6 +607,9 @@ export default function PickWorkstationPage() {
     (newQty: number) => {
       clearPickWorkstationSession();
       lastLoadedPlanKeyRef.current = null;
+      if (selectedBinHuIdsRef.current.length > 0) {
+        void releaseSelectionLocks(selectedBinHuIdsRef.current);
+      }
       const validQty = Math.max(1, Math.min(maxAllowedQty, newQty));
       setQuantity(validQty);
       setQuantityInput(String(validQty));
@@ -418,7 +627,7 @@ export default function PickWorkstationPage() {
         }, 250);
       }
     },
-    [maxAllowedQty, barcodeInput, fetchPickPlanInBackground]
+    [maxAllowedQty, barcodeInput, fetchPickPlanInBackground, releaseSelectionLocks]
   );
 
   const stepQuantity = (delta: number) => {
@@ -521,7 +730,20 @@ export default function PickWorkstationPage() {
 
       if (res?.data && res.data.length > 0) {
         setInventoryList(res.data);
-        const eligibleCount = res.data.filter((it) => it.pick_status !== 'HOLD').length;
+        const seedMap: Record<string, BinLockInfo> = {};
+        for (const row of res.data) {
+          if (row.bin_lock && !row.bin_lock.is_mine && row.bin_lock.hu_id) {
+            seedMap[row.bin_lock.hu_id.toUpperCase()] = row.bin_lock;
+          }
+        }
+        applyOtherLockMap(seedMap);
+        void fetchActiveBinLocks();
+
+        const eligibleCount = res.data.filter(
+          (it) =>
+            it.pick_status !== 'HOLD' &&
+            !(it.bin_lock && !it.bin_lock.is_mine)
+        ).length;
         const maxAllowed = Math.min(maxPickQuantityRef.current, Math.max(1, eligibleCount));
         const clampedTarget = Math.min(Math.max(1, selectTargetQtyRef.current), maxAllowed);
         selectTargetQtyRef.current = clampedTarget;
@@ -538,10 +760,13 @@ export default function PickWorkstationPage() {
     } finally {
       setIsLoadingInventory(false);
     }
-  }, []);
+  }, [applyOtherLockMap, fetchActiveBinLocks]);
 
   const handleSelectModelInputChange = (val: string) => {
     clearPickWorkstationSession();
+    if (selectSelectedBinHuIdsRef.current.length > 0) {
+      void releaseSelectionLocks(selectSelectedBinHuIdsRef.current);
+    }
     setSelectModelInput(val);
     if (autoCheckTimeoutRef.current) clearTimeout(autoCheckTimeoutRef.current);
     autoCheckTimeoutRef.current = setTimeout(() => {
@@ -550,8 +775,13 @@ export default function PickWorkstationPage() {
   };
 
   const eligibleInventoryCount = useMemo(
-    () => inventoryList.filter((item) => item.pick_status !== 'HOLD').length,
-    [inventoryList]
+    () =>
+      inventoryList.filter(
+        (item) =>
+          item.pick_status !== 'HOLD' &&
+          !getOtherLockForHuId(item.handling_unit?.hu_id, lockedBinsByOther)
+      ).length,
+    [inventoryList, lockedBinsByOther, getOtherLockForHuId]
   );
 
   const maxSelectTargetQty = Math.min(
@@ -593,20 +823,86 @@ export default function PickWorkstationPage() {
     );
   }, [selectPickPlan, selectSelectedBinHuIds, selectPickedBins]);
 
+  // Poll active bin locks every 4 seconds while a plan or serial list is visible
+  const hasActiveWorkSurface = Boolean(pickPlan || selectPickPlan || inventoryList.length > 0);
+  useEffect(() => {
+    if (authLoading || !canPick || !hasActiveWorkSurface) return;
+    let cancelled = false;
+    Promise.resolve().then(() => {
+      if (!cancelled) void fetchActiveBinLocks();
+    });
+    const interval = setInterval(() => {
+      if (!cancelled) void fetchActiveBinLocks();
+    }, 4000);
+    return () => {
+      cancelled = true;
+      clearInterval(interval);
+    };
+  }, [authLoading, canPick, hasActiveWorkSurface, fetchActiveBinLocks]);
+
+  // Heartbeat select-mode locks every 25s (keeps 2-min select lock alive while checked on /app/pick)
+  const activeSelectedBinsForHeartbeat = useMemo(() => {
+    return pickMode === 'quick' ? selectedBinHuIds : effectiveSelectSelectedBinHuIds;
+  }, [pickMode, selectedBinHuIds, effectiveSelectSelectedBinHuIds]);
+
+  const activeSelectedBinsKey = activeSelectedBinsForHeartbeat.join(',');
+  const activeModelForHeartbeat =
+    pickMode === 'quick'
+      ? detectedModel || pickPlan?.resolvedModelNumber || barcodeInput.trim() || null
+      : resolvedSelectModel || selectPickPlan?.resolvedModelNumber || selectModelInput.trim() || null;
+
+  useEffect(() => {
+    if (authLoading || !canPick || !activeSelectedBinsKey) return;
+    const huIds = activeSelectedBinsKey.split(',').filter(Boolean);
+    if (huIds.length === 0) return;
+
+    const sendHeartbeat = async () => {
+      try {
+        const res = await apiPost<{ conflicts?: BinLockInfo[] }>('/pick/bin-locks/heartbeat', {
+          huIds,
+          modelNumber: activeModelForHeartbeat,
+          mode: 'select',
+        });
+        if (res?.conflicts && res.conflicts.length > 0) {
+          await fetchActiveBinLocks();
+        }
+      } catch {
+        // Ignore transient heartbeat failures
+      }
+    };
+
+    const timer = setInterval(() => {
+      void sendHeartbeat();
+    }, 25000);
+    return () => clearInterval(timer);
+  }, [authLoading, canPick, activeSelectedBinsKey, activeModelForHeartbeat, fetchActiveBinLocks]);
+
   const updateSelectTargetQty = (rawNext: number) => {
     const nextTarget = Math.max(1, Math.min(maxSelectTargetQty, rawNext));
     selectTargetQtyRef.current = nextTarget;
     setSelectTargetQty(nextTarget);
     setSelectTargetInput(String(nextTarget));
-    setSelectedSerialNumbers((prev) =>
-      prev.length > nextTarget ? prev.slice(0, nextTarget) : prev
-    );
+    setSelectedSerialNumbers((prev) => {
+      const next = prev.length > nextTarget ? prev.slice(0, nextTarget) : prev;
+      if (next.length !== prev.length) {
+        pruneAndReleaseUnrepresentedSelectBins(next);
+      }
+      return next;
+    });
   };
 
   const handleToggleSelectSerial = (item: AvailableInventoryItem) => {
     if (isProcessing) return;
     if (item.pick_status === 'HOLD') {
       setErrorMsg(`Serial ${item.serial_number} is ON HOLD in MES and cannot be picked.`);
+      return;
+    }
+    const otherLock = getOtherLockForHuId(item.handling_unit?.hu_id);
+    if (otherLock) {
+      const owner = otherLock.locked_by_name || otherLock.locked_by_user_id || 'another operator';
+      setErrorMsg(
+        `Bin ${item.handling_unit?.hu_id} is currently being worked on by ${owner} — select serials from another bin.`
+      );
       return;
     }
     if (selectPickedSerialSet.has(item.serial_number.toUpperCase())) {
@@ -616,7 +912,9 @@ export default function PickWorkstationPage() {
     setErrorMsg('');
     setSelectedSerialNumbers((prev) => {
       if (prev.includes(item.serial_number)) {
-        return prev.filter((s) => s !== item.serial_number);
+        const next = prev.filter((s) => s !== item.serial_number);
+        pruneAndReleaseUnrepresentedSelectBins(next);
+        return next;
       }
       if (prev.length >= selectTargetQty) {
         return prev;
@@ -646,15 +944,20 @@ export default function PickWorkstationPage() {
       .filter(
         (item) =>
           item.pick_status !== 'HOLD' &&
+          !getOtherLockForHuId(item.handling_unit?.hu_id) &&
           !selectPickedSerialSet.has(item.serial_number.toUpperCase())
       )
       .slice(0, selectTargetQty)
       .map((item) => item.serial_number);
+    pruneAndReleaseUnrepresentedSelectBins(toSelect);
     setSelectedSerialNumbers(toSelect);
   };
 
   const handleDeselectAll = () => {
     if (isProcessing) return;
+    if (selectSelectedBinHuIdsRef.current.length > 0) {
+      void releaseSelectionLocks(selectSelectedBinHuIdsRef.current);
+    }
     setSelectedSerialNumbers([]);
     setSelectSelectedBinHuIds([]);
     selectPickedBinsRef.current = {};
@@ -680,7 +983,7 @@ export default function PickWorkstationPage() {
     }
   };
 
-  const handleToggleBinSelect = (huId: string) => {
+  const handleToggleBinSelect = async (huId: string) => {
     const pickedRef = pickMode === 'quick' ? pickedBinsRef.current : selectPickedBinsRef.current;
     if (pickedRef[huId] || isProcessing) return;
     if (!isLayoutBinId(huId)) {
@@ -689,43 +992,136 @@ export default function PickWorkstationPage() {
       );
       return;
     }
+
+    const otherLock = getOtherLockForHuId(huId);
+    if (otherLock) {
+      const owner = otherLock.locked_by_name || otherLock.locked_by_user_id || 'another operator';
+      setSelectionLimitNotice(`${huId} is currently being worked on by ${owner}.`);
+      return;
+    }
+
     if (pickMode === 'quick') setIsSessionFinished(false);
     else setSelectSessionFinished(false);
 
+    const currentSelected =
+      pickMode === 'quick' ? selectedBinHuIdsRef.current : selectSelectedBinHuIdsRef.current;
+
+    if (currentSelected.includes(huId)) {
+      setActiveSelectedBinHuIds((prev) => prev.filter((id) => id !== huId));
+      setSelectionLimitNotice('');
+      void releaseSelectionLocks([huId]);
+      return;
+    }
+
+    if (currentSelected.length >= MAX_OPEN_LAYOUT_BINS) {
+      setSelectionLimitNotice(
+        `Maximum ${MAX_OPEN_LAYOUT_BINS} bins can be selected to open layout at once. Open these ${MAX_OPEN_LAYOUT_BINS} bins or uncheck one first.`
+      );
+      return;
+    }
+
+    const modelNum =
+      pickMode === 'quick'
+        ? detectedModel || pickPlan?.resolvedModelNumber || barcodeInput.trim()
+        : resolvedSelectModel || selectPickPlan?.resolvedModelNumber || selectModelInput.trim();
+
+    const lockRes = await acquireSelectionLocks([huId], modelNum, 'select');
+    if (!lockRes.ok) {
+      setSelectionLimitNotice(
+        lockRes.error || `${huId} was just selected by another operator.`
+      );
+      return;
+    }
+
     setActiveSelectedBinHuIds((prev) => {
-      if (prev.includes(huId)) {
-        setSelectionLimitNotice('');
-        return prev.filter((id) => id !== huId);
-      }
+      if (prev.includes(huId)) return prev;
       if (prev.length >= MAX_OPEN_LAYOUT_BINS) {
-        setSelectionLimitNotice(
-          `Maximum ${MAX_OPEN_LAYOUT_BINS} bins can be selected to open layout at once. Open these ${MAX_OPEN_LAYOUT_BINS} bins or uncheck one first.`
-        );
+        void releaseSelectionLocks([huId]);
         return prev;
       }
-      setSelectionLimitNotice('');
       return [...prev, huId];
     });
+    setSelectionLimitNotice('');
   };
 
-  const handleSelectNextTenBins = (visibleBins: PickPlanBin[]) => {
+  const handleSelectNextTenBins = async (visibleBins: PickPlanBin[]) => {
     if (!activePlan || isProcessing) return;
     const pickedRef = pickMode === 'quick' ? pickedBinsRef.current : selectPickedBinsRef.current;
     if (pickMode === 'quick') setIsSessionFinished(false);
     else setSelectSessionFinished(false);
 
+    const prevSelected =
+      pickMode === 'quick' ? selectedBinHuIdsRef.current : selectSelectedBinHuIdsRef.current;
+
     const candidates = visibleBins
-      .filter((b) => !pickedRef[b.hu_id] && isLayoutBinId(b.hu_id))
+      .filter(
+        (b) =>
+          !pickedRef[b.hu_id] &&
+          isLayoutBinId(b.hu_id) &&
+          !getOtherLockForHuId(b.hu_id)
+      )
       .slice(0, MAX_OPEN_LAYOUT_BINS)
       .map((b) => b.hu_id);
+
+    if (candidates.length === 0) {
+      setSelectionLimitNotice(
+        'All remaining bins in this view are currently being worked on by other operators.'
+      );
+      return;
+    }
+
+    const toRelease = prevSelected.filter((id) => !candidates.includes(id));
+    if (toRelease.length > 0) {
+      await releaseSelectionLocks(toRelease);
+    }
+
+    const modelNum =
+      pickMode === 'quick'
+        ? detectedModel || pickPlan?.resolvedModelNumber || barcodeInput.trim()
+        : resolvedSelectModel || selectPickPlan?.resolvedModelNumber || selectModelInput.trim();
+
+    const lockRes = await acquireSelectionLocks(candidates, modelNum, 'select');
+    if (!lockRes.ok) {
+      const retryCandidates = visibleBins
+        .filter(
+          (b) =>
+            !pickedRef[b.hu_id] &&
+            isLayoutBinId(b.hu_id) &&
+            !getOtherLockForHuId(b.hu_id)
+        )
+        .slice(0, MAX_OPEN_LAYOUT_BINS)
+        .map((b) => b.hu_id);
+
+      if (retryCandidates.length > 0) {
+        const retryRes = await acquireSelectionLocks(retryCandidates, modelNum, 'select');
+        if (retryRes.ok) {
+          setActiveSelectedBinHuIds(() => retryCandidates);
+          setSelectionLimitNotice(
+            `Skipped locked bin(s); selected ${retryCandidates.length} available bin(s).`
+          );
+          return;
+        }
+      }
+
+      setSelectionLimitNotice(
+        lockRes.error || 'One or more bins were locked by another operator.'
+      );
+      return;
+    }
+
     setActiveSelectedBinHuIds(() => candidates);
     setSelectionLimitNotice('');
   };
 
   const handleClearSelectedBins = () => {
     if (isProcessing) return;
+    const prevSelected =
+      pickMode === 'quick' ? selectedBinHuIdsRef.current : selectSelectedBinHuIdsRef.current;
     setActiveSelectedBinHuIds(() => []);
     setSelectionLimitNotice('');
+    if (prevSelected.length > 0) {
+      void releaseSelectionLocks(prevSelected);
+    }
   };
 
   // Direct SSE pick for NO_BIN / Outside units (no layout)
@@ -835,7 +1231,7 @@ export default function PickWorkstationPage() {
   };
 
   // Navigate to dedicated Bin Pick Layout workspace (1 to 10 selected bins, works for Mode 1 & Mode 2)
-  const openSelectedBinsLayout = (binsToOpen: PickPlanBin[]) => {
+  const openSelectedBinsLayout = async (binsToOpen: PickPlanBin[]) => {
     if (isProcessing || binsToOpen.length === 0) return;
 
     const layoutBins = binsToOpen.filter((b) => isLayoutBinId(b.hu_id));
@@ -851,6 +1247,16 @@ export default function PickWorkstationPage() {
       pickMode === 'quick'
         ? detectedModel || pickPlan?.resolvedModelNumber || barcodeInput.trim()
         : resolvedSelectModel || selectPickPlan?.resolvedModelNumber || selectModelInput.trim();
+
+    const huIdsToLock = cappedBins.map((b) => b.hu_id);
+    const lockRes = await acquireSelectionLocks(huIdsToLock, model, 'layout');
+    if (!lockRes.ok) {
+      setSelectionLimitNotice(
+        lockRes.error ||
+          'One or more selected bins are currently locked by another operator.'
+      );
+      return;
+    }
 
     if (activePlan) {
       const rankMap = new Map(activePlan.bins.map((b, idx) => [b.hu_id, idx + 1]));
@@ -883,6 +1289,7 @@ export default function PickWorkstationPage() {
         inventoryList,
         selectedSerialNumbers,
         pickPlan: activePlan,
+        lockedExternalBins: pickMode === 'quick' ? lockedExternalBins : [],
         pickedBins: activePickedBins,
         partialPickedSerialsByBin: activePartialMap,
         selectedBinHuIds: cappedBins.map((b) => b.hu_id),
@@ -891,6 +1298,7 @@ export default function PickWorkstationPage() {
       });
     }
 
+    isNavigatingToLayoutRef.current = true;
     const params = new URLSearchParams();
     params.set('bins', cappedBins.map((b) => b.hu_id).join(','));
     if (model) params.set('model', model);
@@ -970,10 +1378,13 @@ export default function PickWorkstationPage() {
       handleResetAll();
       return;
     }
+    void releaseSelectionLocks();
     if (pickMode === 'quick') {
+      setSelectedBinHuIds([]);
       setIsSessionFinished(true);
       setIsCompleted(true);
     } else {
+      setSelectSelectedBinHuIds([]);
       setSelectSessionFinished(true);
     }
     setFeedback({
@@ -1574,6 +1985,10 @@ export default function PickWorkstationPage() {
               aria-selected={pickMode === 'quick'}
               className={`mode-tab-btn ${pickMode === 'quick' ? 'active' : ''}`}
               onClick={() => {
+                if (pickMode !== 'quick' && selectSelectedBinHuIdsRef.current.length > 0) {
+                  void releaseSelectionLocks(selectSelectedBinHuIdsRef.current);
+                  setSelectSelectedBinHuIds([]);
+                }
                 setPickMode('quick');
                 setFeedback(null);
                 setErrorMsg('');
@@ -1594,6 +2009,10 @@ export default function PickWorkstationPage() {
               aria-selected={pickMode === 'select'}
               className={`mode-tab-btn ${pickMode === 'select' ? 'active' : ''}`}
               onClick={() => {
+                if (pickMode !== 'select' && selectedBinHuIdsRef.current.length > 0) {
+                  void releaseSelectionLocks(selectedBinHuIdsRef.current);
+                  setSelectedBinHuIds([]);
+                }
                 setPickMode('select');
                 setFeedback(null);
                 setErrorMsg('');
@@ -1946,6 +2365,7 @@ export default function PickWorkstationPage() {
                 key="quick-plan"
                 title="Bin Allocation Plan"
                 plan={pickPlan}
+                lockedExternalBins={lockedExternalBins}
                 pickedBins={pickedBins}
                 partialPickedSerialsByBin={partialPickedSerialsByBin}
                 selectedBinHuIds={selectedBinHuIds}
@@ -1970,6 +2390,7 @@ export default function PickWorkstationPage() {
                 copiedKey={copiedKey}
                 onCopyText={copyTextToClipboard}
                 sortFifoLabel="Sort: FIFO Priority"
+                lockedBinsByOther={lockedBinsByOther}
               />
             )}
           </div>
@@ -2223,10 +2644,14 @@ export default function PickWorkstationPage() {
                       item.serial_number.toUpperCase()
                     );
                     const isHold = item.pick_status === 'HOLD';
+                    const otherLock = getOtherLockForHuId(item.handling_unit?.hu_id);
+                    const isLockedByOther = Boolean(otherLock);
+                    const lockOwnerName =
+                      otherLock?.locked_by_name || otherLock?.locked_by_user_id || 'Another operator';
                     const isLockedAtLimit =
                       !isSelected &&
                       !isAlreadyPicked &&
-                      (isHold || selectedSerialNumbers.length >= selectTargetQty);
+                      (isHold || isLockedByOther || selectedSerialNumbers.length >= selectTargetQty);
 
                     return (
                       <div
@@ -2236,10 +2661,17 @@ export default function PickWorkstationPage() {
                         } ${isLockedAtLimit ? 'limit-disabled' : ''} ${
                           isHold ? 'border-danger-subtle' : ''
                         }`}
+                        style={
+                          isLockedByOther && !isAlreadyPicked
+                            ? { borderLeft: '3px solid #ea580c', background: '#fff7ed' }
+                            : undefined
+                        }
                         onClick={() => handleToggleSelectSerial(item)}
                         title={
                           isAlreadyPicked
                             ? 'Already picked in this session'
+                            : isLockedByOther
+                            ? `Bin ${item.handling_unit?.hu_id} is currently being worked on by ${lockOwnerName}`
                             : isHold
                             ? 'Serial is ON HOLD in MES and cannot be picked'
                             : isLockedAtLimit
@@ -2258,6 +2690,8 @@ export default function PickWorkstationPage() {
                         >
                           {isAlreadyPicked ? (
                             <Check size={16} />
+                          ) : isLockedByOther ? (
+                            <Lock size={15} style={{ color: '#c2410c' }} />
                           ) : isSelected ? (
                             <CheckSquare size={16} />
                           ) : (
@@ -2300,6 +2734,24 @@ export default function PickWorkstationPage() {
                               style={{ fontSize: '10px', fontWeight: 700 }}
                             >
                               PICKED ✓
+                            </span>
+                          )}
+
+                          {isLockedByOther && !isAlreadyPicked && (
+                            <span
+                              className="badge d-inline-flex align-items-center gap-1 py-0 px-1"
+                              style={{
+                                fontSize: '10px',
+                                backgroundColor: '#ffedd5',
+                                color: '#c2410c',
+                                border: '1px solid #fdba74',
+                                borderRadius: '4px',
+                                fontWeight: 700,
+                              }}
+                              title={`${lockOwnerName} is working on ${item.handling_unit?.hu_id}`}
+                            >
+                              <Lock size={10} />
+                              Working: {lockOwnerName}
                             </span>
                           )}
 
@@ -2429,6 +2881,7 @@ export default function PickWorkstationPage() {
                 copiedKey={copiedKey}
                 onCopyText={copyTextToClipboard}
                 sortFifoLabel="Sort: Default Order"
+                lockedBinsByOther={lockedBinsByOther}
               />
             )}
           </div>

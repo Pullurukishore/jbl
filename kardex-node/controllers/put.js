@@ -9,6 +9,7 @@ const { parseTextFile, mountNetworkDrive, getLatestTxtFromNetworkDrive } = requi
 const moment = require('moment');
 const { getPVStatusCheck, updateBoardHistory, getBoardHistory, getWipBySerialNumber } = require('../utils/api-call');
 const { safeOrder } = require('../utils/sqlSecurity');
+const { getLockedHandlingUnitPksForOtherUsers } = require('../utils/binLock');
 
 
 // In-memory cache for parsed PO files to eliminate redundant parsing
@@ -1126,7 +1127,29 @@ exports.findByModelAndQty = asyncHandler(async (req, res) => {
         };
 
         const reqQty = Number(quantity) || 0;
-        const totalCount = await db.put.count({ where });
+        const { otherLockMap, lockedHuPkIds } = await getLockedHandlingUnitPksForOtherUsers(req.user);
+        const totalStockCount = await db.put.count({ where });
+
+        const unlockedWhere = lockedHuPkIds.length > 0
+            ? {
+                ...where,
+                [Op.or]: [
+                    { handling_unit_id: { [Op.is]: null } },
+                    { handling_unit_id: { [Op.notIn]: lockedHuPkIds } }
+                ]
+            }
+            : where;
+
+        const unlockedCount = lockedHuPkIds.length > 0
+            ? await db.put.count({ where: unlockedWhere })
+            : totalStockCount;
+        const skippedLockedUnits = Math.max(0, totalStockCount - unlockedCount);
+
+        // Mode 1 (quantity > 0): skip bins actively locked by other operators when allocating FIFO stock
+        // Mode 2 (quantity === 0): return full list so UI can badge & disable locked bins cleanly
+        const effectiveWhere = reqQty > 0 ? unlockedWhere : where;
+        const totalCount = reqQty > 0 ? unlockedCount : totalStockCount;
+
         const maxQueryLimit = Math.max(10000, parseInt(process.env.MAX_PICK_QUANTITY, 10) || 10000);
         const limit = Math.min(Math.max(Number(size) || 20, 1), maxQueryLimit);
         const offset = (Number(page) - 1) * limit;
@@ -1142,7 +1165,7 @@ exports.findByModelAndQty = asyncHandler(async (req, res) => {
             : [['birth_date', 'ASC']];
 
         const rows = await db.put.findAll({
-            where,
+            where: effectiveWhere,
             include: [
                 { model: db.compartment, required: false },
                 { model: db.handling_unit, required: false }
@@ -1152,18 +1175,65 @@ exports.findByModelAndQty = asyncHandler(async (req, res) => {
             offset
         });
 
+        const enrichedRows = rows.map((r) => {
+            const plain = typeof r.get === 'function' ? r.get({ plain: true }) : r;
+            const huKey = plain.handling_unit?.hu_id ? String(plain.handling_unit.hu_id).trim().toUpperCase() : null;
+            const lockInfo = huKey ? otherLockMap[huKey] || null : null;
+            return {
+                ...plain,
+                bin_lock: lockInfo
+            };
+        });
+
+        let lockedData = [];
+        if (reqQty > 0 && lockedHuPkIds.length > 0) {
+            const rawLockedRows = await db.put.findAll({
+                where: {
+                    ...where,
+                    handling_unit_id: { [Op.in]: lockedHuPkIds }
+                },
+                include: [
+                    { model: db.compartment, required: false },
+                    { model: db.handling_unit, required: false }
+                ],
+                order: [['birth_date', 'ASC']]
+            });
+            lockedData = rawLockedRows.map((r) => {
+                const plain = typeof r.get === 'function' ? r.get({ plain: true }) : r;
+                const huKey = plain.handling_unit?.hu_id ? String(plain.handling_unit.hu_id).trim().toUpperCase() : null;
+                return {
+                    ...plain,
+                    bin_lock: huKey ? otherLockMap[huKey] || null : null
+                };
+            });
+        }
+
+        let message = null;
+        if (totalStockCount === 0) {
+            message = `No available inventory found for model "${resolvedModelNumber}".`;
+        } else if (reqQty > 0 && unlockedCount === 0 && skippedLockedUnits > 0) {
+            message = `All ${totalStockCount} unit(s) for model "${resolvedModelNumber}" are currently locked by other operators.`;
+        } else if (reqQty > 0 && skippedLockedUnits > 0 && totalCount < reqQty) {
+            message = `Only ${totalCount} unlocked unit(s) available (${skippedLockedUnits} locked by other operators).`;
+        } else if (reqQty > totalCount) {
+            message = `Only ${totalCount} available in stock (requested ${reqQty}).`;
+        }
+
         res.status(200).json({
             resolvedModelNumber,
             isFromSerial,
             seedSerial,
-            message: totalCount > 0
-                ? (reqQty > totalCount ? `Only ${totalCount} available in stock (requested ${reqQty}).` : null)
-                : `No available inventory found for model "${resolvedModelNumber}".`,
-            data: rows,
+            message,
+            data: enrichedRows,
+            lockedData,
             page: Number(page),
             totalPages: Math.ceil(totalCount / limit) || 1,
             totalItems: totalCount,
-            availableCount: totalCount
+            availableCount: totalCount,
+            totalStockCount,
+            unlockedCount,
+            skippedLockedUnits,
+            lockedBins: Object.values(otherLockMap)
         });
 
     } catch (err) {

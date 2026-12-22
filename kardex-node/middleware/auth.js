@@ -51,6 +51,9 @@ exports.authMiddleware = asyncHandler(async (req, res, next) => {
 
                 req.user = {
                     ...decoded,
+                    user_id: dbUser.user_id,
+                    first_name: dbUser.first_name,
+                    last_name: dbUser.last_name,
                     role: dbUser.role,
                     access_type: dbUser.role === 'ADMIN' ? 'BOTH' : (dbUser.access_type || 'BOTH')
                 };

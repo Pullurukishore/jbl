@@ -1,8 +1,9 @@
 'use client';
 
-import React, { useState, useMemo } from 'react';
+import React, { useState, useMemo, useCallback } from 'react';
 import {
   MAX_OPEN_LAYOUT_BINS,
+  BinLockInfo,
   PickPlanResponse,
   PickPlanBin,
   PickPlanItem,
@@ -25,11 +26,13 @@ import {
   CheckCheck,
   CheckCircle2,
   ArrowRight,
+  Lock,
 } from 'lucide-react';
 
 interface BinAllocationPlanCardProps {
   title?: string;
   plan: PickPlanResponse;
+  lockedExternalBins?: PickPlanBin[];
   pickedBins: Record<string, PickedBinRecord>;
   partialPickedSerialsByBin: Record<string, string[]>;
   selectedBinHuIds: string[];
@@ -50,11 +53,13 @@ interface BinAllocationPlanCardProps {
   copiedKey: string | null;
   onCopyText: (text: string, key: string) => void;
   sortFifoLabel?: string;
+  lockedBinsByOther?: Record<string, BinLockInfo>;
 }
 
 export const BinAllocationPlanCard: React.FC<BinAllocationPlanCardProps> = ({
   title = 'Bin Allocation Plan',
   plan,
+  lockedExternalBins = [],
   pickedBins,
   partialPickedSerialsByBin,
   selectedBinHuIds,
@@ -75,10 +80,11 @@ export const BinAllocationPlanCard: React.FC<BinAllocationPlanCardProps> = ({
   copiedKey,
   onCopyText,
   sortFifoLabel = 'Sort: FIFO Priority',
+  lockedBinsByOther = {},
 }) => {
   const [binSearchQuery, setBinSearchQuery] = useState('');
   const [binSortBy, setBinSortBy] = useState<'FIFO' | 'QTY_DESC' | 'QTY_ASC' | 'HU_ASC'>('FIFO');
-  const [binStatusFilter, setBinStatusFilter] = useState<'ALL' | 'UNPICKED' | 'SELECTED' | 'PICKED'>('ALL');
+  const [binStatusFilter, setBinStatusFilter] = useState<'ALL' | 'UNPICKED' | 'SELECTED' | 'PICKED' | 'LOCKED'>('ALL');
   const [expandedBinHuIds, setExpandedBinHuIds] = useState<string[]>([]);
 
   const toggleBinExpand = (huId: string) => {
@@ -105,16 +111,56 @@ export const BinAllocationPlanCard: React.FC<BinAllocationPlanCardProps> = ({
     [partialPickedSerialsByBin]
   );
 
+  const getLockForBin = useCallback(
+    (huId: string): BinLockInfo | null => {
+      const key = String(huId || '').trim().toUpperCase();
+      if (!key || key === 'NO_BIN') return null;
+      return lockedBinsByOther[key] || lockedBinsByOther[huId] || null;
+    },
+    [lockedBinsByOther]
+  );
+
+  const activeExternalLockedBins = useMemo(() => {
+    if (!lockedExternalBins || lockedExternalBins.length === 0) return [];
+    const planIds = new Set(plan.bins.map((b) => b.hu_id.toUpperCase()));
+    return lockedExternalBins.filter(
+      (b) =>
+        !planIds.has(b.hu_id.toUpperCase()) &&
+        !pickedBins[b.hu_id] &&
+        Boolean(getLockForBin(b.hu_id))
+    );
+  }, [lockedExternalBins, plan.bins, pickedBins, getLockForBin]);
+
+  const combinedPlanBins = useMemo(
+    () => [...plan.bins, ...activeExternalLockedBins],
+    [plan.bins, activeExternalLockedBins]
+  );
+
+  const getEarliestBirthMs = useCallback((bin: PickPlanBin) => {
+    let minMs = Number.MAX_SAFE_INTEGER;
+    for (const item of bin.items) {
+      if (!item.birth_date) continue;
+      const ms = Date.parse(item.birth_date);
+      if (!Number.isNaN(ms) && ms < minMs) {
+        minMs = ms;
+      }
+    }
+    return minMs;
+  }, []);
+
   const filteredPlanBins = useMemo(() => {
     const q = binSearchQuery.trim().toLowerCase();
 
-    const filtered = plan.bins.filter((b) => {
-      const isPicked = Boolean(pickedBins[b.hu_id]);
-      const isSelected = selectedBinHuIds.includes(b.hu_id);
+    const filtered = combinedPlanBins.filter((b) => {
+      const isExternalLocked = !fifoRankMap.has(b.hu_id);
+      const isPicked = !isExternalLocked && Boolean(pickedBins[b.hu_id]);
+      const isLockedByOther = !isPicked && Boolean(getLockForBin(b.hu_id));
+      const isSelected = !isPicked && !isLockedByOther && selectedBinHuIds.includes(b.hu_id);
 
-      if (binStatusFilter === 'UNPICKED' && isPicked) return false;
-      if (binStatusFilter === 'SELECTED' && (isPicked || !isSelected)) return false;
+      if (binStatusFilter === 'UNPICKED' && (isPicked || isLockedByOther)) return false;
+      if (binStatusFilter === 'SELECTED' && (isPicked || isLockedByOther || !isSelected)) return false;
       if (binStatusFilter === 'PICKED' && !isPicked) return false;
+      if (binStatusFilter === 'LOCKED' && !isLockedByOther) return false;
 
       if (!q) return true;
       return (
@@ -128,14 +174,16 @@ export const BinAllocationPlanCard: React.FC<BinAllocationPlanCardProps> = ({
       return [...filtered].sort(
         (a, b) =>
           b.qty - a.qty ||
-          (fifoRankMap.get(a.hu_id) || 0) - (fifoRankMap.get(b.hu_id) || 0)
+          (fifoRankMap.get(a.hu_id) ?? Number.MAX_SAFE_INTEGER) -
+            (fifoRankMap.get(b.hu_id) ?? Number.MAX_SAFE_INTEGER)
       );
     }
     if (binSortBy === 'QTY_ASC') {
       return [...filtered].sort(
         (a, b) =>
           a.qty - b.qty ||
-          (fifoRankMap.get(a.hu_id) || 0) - (fifoRankMap.get(b.hu_id) || 0)
+          (fifoRankMap.get(a.hu_id) ?? Number.MAX_SAFE_INTEGER) -
+            (fifoRankMap.get(b.hu_id) ?? Number.MAX_SAFE_INTEGER)
       );
     }
     if (binSortBy === 'HU_ASC') {
@@ -143,12 +191,37 @@ export const BinAllocationPlanCard: React.FC<BinAllocationPlanCardProps> = ({
         a.hu_id.localeCompare(b.hu_id, undefined, { numeric: true, sensitivity: 'base' })
       );
     }
-    return filtered;
-  }, [plan, binSearchQuery, binStatusFilter, binSortBy, pickedBins, selectedBinHuIds, fifoRankMap]);
+    return [...filtered].sort((a, b) => {
+      const rankA = fifoRankMap.get(a.hu_id);
+      const rankB = fifoRankMap.get(b.hu_id);
+      if (rankA !== undefined && rankB !== undefined) {
+        return rankA - rankB;
+      }
+      const timeDiff = getEarliestBirthMs(a) - getEarliestBirthMs(b);
+      if (timeDiff !== 0) return timeDiff;
+      return rankA === undefined ? -1 : 1;
+    });
+  }, [
+    combinedPlanBins,
+    binSearchQuery,
+    binStatusFilter,
+    binSortBy,
+    pickedBins,
+    selectedBinHuIds,
+    fifoRankMap,
+    getLockForBin,
+    getEarliestBirthMs,
+  ]);
 
   const planSelectionSummary = useMemo(() => {
     const unpicked = plan.bins.filter((b) => !pickedBins[b.hu_id]);
-    const unpickedLayoutBins = unpicked.filter((b) => isLayoutBinId(b.hu_id));
+    const lockedCount = combinedPlanBins.filter(
+      (b) => (!fifoRankMap.has(b.hu_id) || !pickedBins[b.hu_id]) && Boolean(getLockForBin(b.hu_id))
+    ).length;
+    const unpickedUnlockedCount = unpicked.filter((b) => !getLockForBin(b.hu_id)).length;
+    const unpickedLayoutBins = unpicked.filter(
+      (b) => isLayoutBinId(b.hu_id) && !getLockForBin(b.hu_id)
+    );
     const binById = new Map(unpickedLayoutBins.map((b) => [b.hu_id, b]));
     const selectedBins = selectedBinHuIds
       .map((id) => binById.get(id))
@@ -158,13 +231,22 @@ export const BinAllocationPlanCard: React.FC<BinAllocationPlanCardProps> = ({
       0
     );
     return {
-      unpickedCount: unpicked.length,
+      unpickedCount: unpickedUnlockedCount,
+      lockedCount,
       unpickedLayoutCount: unpickedLayoutBins.length,
       pickedCount: plan.bins.length - unpicked.length,
       selectedBins,
       selectedUnitsCount,
     };
-  }, [plan, pickedBins, selectedBinHuIds, getRemainingBinSerials]);
+  }, [
+    plan,
+    combinedPlanBins,
+    fifoRankMap,
+    pickedBins,
+    selectedBinHuIds,
+    getRemainingBinSerials,
+    getLockForBin,
+  ]);
 
   const sessionPickedSummary = useMemo(() => {
     let units = 0;
@@ -380,6 +462,16 @@ export const BinAllocationPlanCard: React.FC<BinAllocationPlanCardProps> = ({
           box-shadow: inset 3px 0 0 #16a34a;
         }
 
+        .bin-dense-table tbody tr.locked-row {
+          background: #fff7ed;
+          opacity: 0.85;
+          box-shadow: inset 3px 0 0 #ea580c;
+        }
+
+        .bin-dense-table tbody tr.locked-row:hover {
+          background: #ffedd5;
+        }
+
         .bin-dense-table td {
           padding: 7px 10px;
           vertical-align: middle;
@@ -548,6 +640,12 @@ export const BinAllocationPlanCard: React.FC<BinAllocationPlanCardProps> = ({
           border: 1px solid #e2e8f0;
         }
 
+        .bin-status-pill.locked {
+          background: #ffedd5;
+          color: #c2410c;
+          border: 1px solid #fdba74;
+        }
+
         .btn-pick-bin {
           background: #d97706;
           color: #ffffff;
@@ -704,7 +802,7 @@ export const BinAllocationPlanCard: React.FC<BinAllocationPlanCardProps> = ({
             <input
               type="text"
               className="field-input"
-              placeholder={`Search ${plan.bins.length} bins by Bin ID, serial, or #slot...`}
+              placeholder={`Search ${combinedPlanBins.length} bins by Bin ID, serial, or #slot...`}
               value={binSearchQuery}
               onChange={(e) => setBinSearchQuery(e.target.value)}
               style={{ height: '32px', fontSize: '12px' }}
@@ -738,10 +836,13 @@ export const BinAllocationPlanCard: React.FC<BinAllocationPlanCardProps> = ({
 
           <div className="bin-filter-pills" role="group" aria-label="Filter bins by status">
             {[
-              { key: 'ALL' as const, label: `All (${plan.bins.length})` },
+              { key: 'ALL' as const, label: `All (${combinedPlanBins.length})` },
               { key: 'UNPICKED' as const, label: `Pending (${planSelectionSummary.unpickedCount})` },
               { key: 'SELECTED' as const, label: `Selected (${planSelectionSummary.selectedBins.length})` },
               { key: 'PICKED' as const, label: `Picked (${planSelectionSummary.pickedCount})` },
+              ...(planSelectionSummary.lockedCount > 0
+                ? [{ key: 'LOCKED' as const, label: `In Use (${planSelectionSummary.lockedCount})` }]
+                : []),
             ].map((pill) => (
               <button
                 key={pill.key}
@@ -872,9 +973,14 @@ export const BinAllocationPlanCard: React.FC<BinAllocationPlanCardProps> = ({
               </tr>
             )}
             {filteredPlanBins.map((bin: PickPlanBin) => {
-              const isPicked = Boolean(pickedBins[bin.hu_id]);
+              const fifoRank = fifoRankMap.get(bin.hu_id);
+              const isPicked = fifoRank !== undefined && Boolean(pickedBins[bin.hu_id]);
+              const otherLock = !isPicked ? getLockForBin(bin.hu_id) : null;
+              const isLockedByOther = Boolean(otherLock);
+              const lockOwnerName =
+                otherLock?.locked_by_name || otherLock?.locked_by_user_id || 'Another user';
               const selectionIdx = selectedBinHuIds.indexOf(bin.hu_id);
-              const isSelected = selectionIdx >= 0;
+              const isSelected = !isLockedByOther && selectionIdx >= 0;
               const hasLayout = isLayoutBinId(bin.hu_id);
               const atSelectionLimit =
                 !isSelected && selectedBinHuIds.length >= MAX_OPEN_LAYOUT_BINS;
@@ -890,7 +996,6 @@ export const BinAllocationPlanCard: React.FC<BinAllocationPlanCardProps> = ({
                 (isPickingBin === bin.hu_id || pickingBinHuIds.includes(bin.hu_id));
               const isExpanded = expandedBinHuIds.includes(bin.hu_id);
               const pickedData = pickedBins[bin.hu_id];
-              const fifoRank = fifoRankMap.get(bin.hu_id);
               const holdCount = bin.items.filter((it) => it.pick_status === 'HOLD').length;
               const rtnCount = bin.items.filter(
                 (it) => it.pick_status !== 'HOLD' && it.process_status?.toUpperCase().includes('RTN')
@@ -899,18 +1004,34 @@ export const BinAllocationPlanCard: React.FC<BinAllocationPlanCardProps> = ({
               return (
                 <tr
                   key={bin.hu_id}
-                  className={`${isPicked ? 'completed-row' : isSelected || isCurrentlyPicking ? 'active-row' : ''}`}
+                  className={`${
+                    isPicked
+                      ? 'completed-row'
+                      : isLockedByOther
+                      ? 'locked-row'
+                      : isSelected || isCurrentlyPicking
+                      ? 'active-row'
+                      : ''
+                  }`}
                   onClick={() => {
-                    if (!isPicked) onToggleBinSelect(bin.hu_id);
+                    if (!isPicked && !isLockedByOther) onToggleBinSelect(bin.hu_id);
                   }}
                   style={{
-                    cursor: !isPicked && hasLayout ? 'pointer' : 'default',
+                    cursor: !isPicked && !isLockedByOther && hasLayout ? 'pointer' : 'default',
                     userSelect: 'none',
                   }}
                 >
                   <td style={{ textAlign: 'center' }}>
                     {!isPicked ? (
-                      hasLayout ? (
+                      isLockedByOther ? (
+                        <span
+                          className="d-inline-flex align-items-center justify-content-center"
+                          style={{ color: '#c2410c' }}
+                          title={`Others working: ${lockOwnerName}`}
+                        >
+                          <Lock size={14} />
+                        </span>
+                      ) : hasLayout ? (
                         <div
                           onClick={(e) => {
                             e.stopPropagation();
@@ -948,9 +1069,21 @@ export const BinAllocationPlanCard: React.FC<BinAllocationPlanCardProps> = ({
                   <td>
                     <div className="d-flex flex-column gap-1">
                       <div className="d-flex align-items-center gap-1">
-                        {fifoRank && (
+                        {fifoRank ? (
                           <span className="fifo-rank-tag" title={`Priority #${fifoRank}`}>
                             #{fifoRank}
+                          </span>
+                        ) : (
+                          <span
+                            className="fifo-rank-tag"
+                            style={{
+                              background: '#ffedd5',
+                              color: '#c2410c',
+                              borderColor: '#fdba74',
+                            }}
+                            title={`Currently in use by ${lockOwnerName}`}
+                          >
+                            IN USE
                           </span>
                         )}
                         <Boxes size={13} className={isPicked ? 'text-success' : isSelected ? 'text-warning' : 'text-secondary'} />
@@ -1101,6 +1234,14 @@ export const BinAllocationPlanCard: React.FC<BinAllocationPlanCardProps> = ({
                       <span className="bin-status-pill picked">
                         <Check size={10} />
                         <span>Picked ({pickedData?.lineCount})</span>
+                      </span>
+                    ) : isLockedByOther ? (
+                      <span
+                        className="bin-status-pill locked"
+                        title={`${lockOwnerName} is currently working on ${bin.hu_id}`}
+                      >
+                        <Lock size={10} />
+                        <span>Working: {lockOwnerName}</span>
                       </span>
                     ) : isCurrentlyPicking ? (
                       <span className="bin-status-pill picking">

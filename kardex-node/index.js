@@ -217,6 +217,11 @@ async function startServerWithDbRetry() {
       await db.sequelize.query('ALTER TABLE "log" ADD COLUMN IF NOT EXISTS "put_id" INTEGER;').catch(() => {});
       await db.sequelize.query('ALTER TABLE "log" ADD COLUMN IF NOT EXISTS "pick_id" INTEGER;').catch(() => {});
 
+      await db.sequelize.query('ALTER TABLE "bin_lock" ADD COLUMN IF NOT EXISTS "locked_by_user_id" VARCHAR(255);').catch(() => {});
+      await db.sequelize.query('ALTER TABLE "bin_lock" ADD COLUMN IF NOT EXISTS "locked_by_name" VARCHAR(255);').catch(() => {});
+      await db.sequelize.query('ALTER TABLE "bin_lock" ADD COLUMN IF NOT EXISTS "model_number" VARCHAR(255);').catch(() => {});
+      await db.sequelize.query('ALTER TABLE "bin_lock" ADD COLUMN IF NOT EXISTS "lock_mode" VARCHAR(255) NOT NULL DEFAULT \'layout\';').catch(() => {});
+
       // 2. Safe non-blocking index creation to prevent CPU spikes & full-table scans
       // Drop legacy shortened duplicates if they exist
       await db.sequelize.query('DROP INDEX IF EXISTS idx_put_serial;').catch(() => {});
@@ -242,6 +247,8 @@ async function startServerWithDbRetry() {
       await db.sequelize.query('CREATE INDEX IF NOT EXISTS idx_comp_serial ON "compartment" (serial_number);').catch(() => {});
       await db.sequelize.query('CREATE INDEX IF NOT EXISTS idx_hu_huid ON "handling_unit" (hu_id);').catch(() => {});
       await db.sequelize.query('CREATE INDEX IF NOT EXISTS idx_hu_storage_status ON "handling_unit" (storage_status, hu_status);').catch(() => {});
+      await db.sequelize.query('CREATE INDEX IF NOT EXISTS idx_bin_lock_expires_at ON "bin_lock" (expires_at);').catch(() => {});
+      await db.sequelize.query('CREATE INDEX IF NOT EXISTS idx_bin_lock_locked_by_id ON "bin_lock" (locked_by_id);').catch(() => {});
 
       // Log table indexes matching models/log.js
       await db.sequelize.query('CREATE INDEX IF NOT EXISTS idx_log_entity_number ON "log" (entity_number);').catch(() => {});

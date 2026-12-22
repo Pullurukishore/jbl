@@ -3,6 +3,19 @@ import { Compartment } from '@/types/hu';
 export const MAX_OPEN_LAYOUT_BINS = 10;
 const PICK_SESSION_STORAGE_KEY = 'kardex_pick_workstation_session_v1';
 
+export interface BinLockInfo {
+  hu_id: string;
+  handling_unit_id?: number | null;
+  locked_by_id: number | string;
+  locked_by_user_id?: string | null;
+  locked_by_name?: string | null;
+  model_number?: string | null;
+  lock_mode?: 'select' | 'layout' | string | null;
+  expires_at: string;
+  is_own?: boolean;
+  is_mine?: boolean;
+}
+
 export interface AvailableInventoryItem {
   id: number;
   serial_number: string;
@@ -12,6 +25,7 @@ export interface AvailableInventoryItem {
   pick_status?: string | null;
   compartment_id?: number | null;
   handling_unit_id?: number | null;
+  bin_lock?: BinLockInfo | null;
   compartment?: {
     compartment_number?: number | null;
   } | null;
@@ -79,6 +93,7 @@ export interface SavedPickWorkstationSession {
   inventoryList?: AvailableInventoryItem[];
   selectedSerialNumbers?: string[];
   pickPlan: PickPlanResponse;
+  lockedExternalBins?: PickPlanBin[];
   pickedBins: Record<string, PickedBinRecord>;
   partialPickedSerialsByBin: Record<string, string[]>;
   selectedBinHuIds: string[];
@@ -392,4 +407,21 @@ export function recordLayoutSerialPickInSession(
     selectedBinHuIds: nextSelectedIds,
     updatedAt: Date.now(),
   });
+}
+
+let pendingLockReleaseTimer: ReturnType<typeof setTimeout> | null = null;
+
+export function cancelPendingLockRelease() {
+  if (pendingLockReleaseTimer) {
+    clearTimeout(pendingLockReleaseTimer);
+    pendingLockReleaseTimer = null;
+  }
+}
+
+export function scheduleLockRelease(releaseFn: () => void, delayMs = 300) {
+  cancelPendingLockRelease();
+  pendingLockReleaseTimer = setTimeout(() => {
+    pendingLockReleaseTimer = null;
+    releaseFn();
+  }, delayMs);
 }
