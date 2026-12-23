@@ -27,6 +27,7 @@ import {
   CheckCircle2,
   ArrowRight,
   Lock,
+  MapPin,
 } from 'lucide-react';
 
 interface BinAllocationPlanCardProps {
@@ -83,7 +84,8 @@ export const BinAllocationPlanCard: React.FC<BinAllocationPlanCardProps> = ({
   lockedBinsByOther = {},
 }) => {
   const [binSearchQuery, setBinSearchQuery] = useState('');
-  const [binSortBy, setBinSortBy] = useState<'FIFO' | 'QTY_DESC' | 'QTY_ASC' | 'HU_ASC'>('FIFO');
+  const [binSortBy, setBinSortBy] = useState<'FIFO' | 'QTY_DESC' | 'QTY_ASC' | 'HU_ASC' | 'VLM_ASC'>('FIFO');
+  const [binVlmFilter, setBinVlmFilter] = useState<string>('ALL');
   const [binStatusFilter, setBinStatusFilter] = useState<'ALL' | 'UNPICKED' | 'SELECTED' | 'PICKED' | 'LOCKED'>('ALL');
   const [expandedBinHuIds, setExpandedBinHuIds] = useState<string[]>([]);
 
@@ -136,6 +138,23 @@ export const BinAllocationPlanCard: React.FC<BinAllocationPlanCardProps> = ({
     [plan.bins, activeExternalLockedBins]
   );
 
+  const availableVlms = useMemo(() => {
+    const counts = new Map<string, number>();
+    for (const b of combinedPlanBins) {
+      if (b.vlm_name) {
+        counts.set(b.vlm_name, (counts.get(b.vlm_name) || 0) + 1);
+      }
+    }
+    return Array.from(counts.entries())
+      .map(([vlm, count]) => ({ vlm, count }))
+      .sort((a, b) => a.vlm.localeCompare(b.vlm, undefined, { numeric: true }));
+  }, [combinedPlanBins]);
+
+  const effectiveVlmFilter =
+    binVlmFilter !== 'ALL' && !availableVlms.some((v) => v.vlm === binVlmFilter)
+      ? 'ALL'
+      : binVlmFilter;
+
   const getEarliestBirthMs = useCallback((bin: PickPlanBin) => {
     let minMs = Number.MAX_SAFE_INTEGER;
     for (const item of bin.items) {
@@ -161,15 +180,34 @@ export const BinAllocationPlanCard: React.FC<BinAllocationPlanCardProps> = ({
       if (binStatusFilter === 'SELECTED' && (isPicked || isLockedByOther || !isSelected)) return false;
       if (binStatusFilter === 'PICKED' && !isPicked) return false;
       if (binStatusFilter === 'LOCKED' && !isLockedByOther) return false;
+      if (effectiveVlmFilter !== 'ALL' && (b.vlm_name || '') !== effectiveVlmFilter) return false;
 
       if (!q) return true;
       return (
         b.hu_id.toLowerCase().includes(q) ||
+        (b.vlm_name || '').toLowerCase().includes(q) ||
+        (b.location_code || '').toLowerCase().includes(q) ||
         b.serials.some((s) => s.toLowerCase().includes(q)) ||
         b.compartments.some((c) => `#${c}`.includes(q) || String(c).includes(q))
       );
     });
 
+    if (binSortBy === 'VLM_ASC') {
+      return [...filtered].sort((a, b) => {
+        const va = a.vlm_name || 'ZZZ_UNMAPPED';
+        const vb = b.vlm_name || 'ZZZ_UNMAPPED';
+        const vlmCmp = va.localeCompare(vb, undefined, { numeric: true, sensitivity: 'base' });
+        if (vlmCmp !== 0) return vlmCmp;
+        const la = a.location_code || a.hu_id;
+        const lb = b.location_code || b.hu_id;
+        const locCmp = la.localeCompare(lb, undefined, { numeric: true, sensitivity: 'base' });
+        if (locCmp !== 0) return locCmp;
+        return (
+          (fifoRankMap.get(a.hu_id) ?? Number.MAX_SAFE_INTEGER) -
+          (fifoRankMap.get(b.hu_id) ?? Number.MAX_SAFE_INTEGER)
+        );
+      });
+    }
     if (binSortBy === 'QTY_DESC') {
       return [...filtered].sort(
         (a, b) =>
@@ -209,6 +247,7 @@ export const BinAllocationPlanCard: React.FC<BinAllocationPlanCardProps> = ({
     pickedBins,
     selectedBinHuIds,
     fifoRankMap,
+    effectiveVlmFilter,
     getLockForBin,
     getEarliestBirthMs,
   ]);
@@ -230,10 +269,18 @@ export const BinAllocationPlanCard: React.FC<BinAllocationPlanCardProps> = ({
       (sum, b) => sum + getRemainingBinSerials(b).length,
       0
     );
+    const visibleUnpickedLayoutCount = filteredPlanBins.filter(
+      (b) =>
+        fifoRankMap.has(b.hu_id) &&
+        !pickedBins[b.hu_id] &&
+        isLayoutBinId(b.hu_id) &&
+        !getLockForBin(b.hu_id)
+    ).length;
     return {
       unpickedCount: unpickedUnlockedCount,
       lockedCount,
       unpickedLayoutCount: unpickedLayoutBins.length,
+      visibleUnpickedLayoutCount,
       pickedCount: plan.bins.length - unpicked.length,
       selectedBins,
       selectedUnitsCount,
@@ -241,6 +288,7 @@ export const BinAllocationPlanCard: React.FC<BinAllocationPlanCardProps> = ({
   }, [
     plan,
     combinedPlanBins,
+    filteredPlanBins,
     fifoRankMap,
     pickedBins,
     selectedBinHuIds,
@@ -346,16 +394,15 @@ export const BinAllocationPlanCard: React.FC<BinAllocationPlanCardProps> = ({
         }
 
         .bin-controls-grid {
-          display: grid;
-          grid-template-columns: minmax(190px, 1fr) auto auto;
+          display: flex;
+          flex-wrap: wrap;
           gap: 8px;
           align-items: center;
         }
 
-        @media (max-width: 900px) {
-          .bin-controls-grid {
-            grid-template-columns: 1fr;
-          }
+        .bin-controls-search {
+          flex: 1 1 220px;
+          min-width: 190px;
         }
 
         .bin-sort-select {
@@ -422,7 +469,7 @@ export const BinAllocationPlanCard: React.FC<BinAllocationPlanCardProps> = ({
 
         .bin-dense-table {
           width: 100%;
-          min-width: 620px;
+          min-width: 740px;
           border-collapse: collapse;
           font-size: 12.5px;
         }
@@ -797,12 +844,12 @@ export const BinAllocationPlanCard: React.FC<BinAllocationPlanCardProps> = ({
       {/* Multi-Bin Search, Sort & Manual Selection Toolbar */}
       <div className="d-flex flex-column gap-2 p-2 bg-white rounded border">
         <div className="bin-controls-grid">
-          <div className="field-input-box" style={{ height: '32px' }}>
+          <div className="field-input-box bin-controls-search" style={{ height: '32px' }}>
             <Search size={14} className="field-icon" />
             <input
               type="text"
               className="field-input"
-              placeholder={`Search ${combinedPlanBins.length} bins by Bin ID, serial, or #slot...`}
+              placeholder={`Search ${combinedPlanBins.length} bins by Bin ID, VLM, serial, or #slot...`}
               value={binSearchQuery}
               onChange={(e) => setBinSearchQuery(e.target.value)}
               style={{ height: '32px', fontSize: '12px' }}
@@ -819,15 +866,41 @@ export const BinAllocationPlanCard: React.FC<BinAllocationPlanCardProps> = ({
             )}
           </div>
 
+          {availableVlms.length > 0 && (
+            <div className="d-inline-flex align-items-center gap-1">
+              <MapPin size={13} color="#2563eb" />
+              <select
+                className="bin-sort-select"
+                value={effectiveVlmFilter}
+                onChange={(e) => setBinVlmFilter(e.target.value)}
+                title="Filter bins by VLM Machine"
+              >
+                <option value="ALL">All VLMs ({availableVlms.length})</option>
+                {availableVlms.map((item) => (
+                  <option key={item.vlm} value={item.vlm}>
+                    VLM {item.vlm} ({item.count})
+                  </option>
+                ))}
+              </select>
+            </div>
+          )}
+
           <div className="d-inline-flex align-items-center gap-1">
             <ArrowUpDown size={13} color="#64748b" />
             <select
               className="bin-sort-select"
               value={binSortBy}
-              onChange={(e) => setBinSortBy(e.target.value as 'FIFO' | 'QTY_DESC' | 'QTY_ASC' | 'HU_ASC')}
+              onChange={(e) =>
+                setBinSortBy(
+                  e.target.value as 'FIFO' | 'QTY_DESC' | 'QTY_ASC' | 'HU_ASC' | 'VLM_ASC'
+                )
+              }
               title="Sort bins"
             >
               <option value="FIFO">{sortFifoLabel}</option>
+              {availableVlms.length > 0 && (
+                <option value="VLM_ASC">Sort: VLM Machine &amp; Location</option>
+              )}
               <option value="QTY_DESC">Sort: Highest Qty First</option>
               <option value="QTY_ASC">Sort: Lowest Qty First</option>
               <option value="HU_ASC">Sort: Bin ID (A → Z)</option>
@@ -862,7 +935,7 @@ export const BinAllocationPlanCard: React.FC<BinAllocationPlanCardProps> = ({
               Select up to {MAX_OPEN_LAYOUT_BINS} bins to open layout &amp; pick any bin in any order
             </span>
 
-            {planSelectionSummary.unpickedLayoutCount > 0 && (
+            {planSelectionSummary.visibleUnpickedLayoutCount > 0 && (
               <button
                 type="button"
                 className="btn btn-sm btn-outline-primary py-0 px-2"
@@ -871,7 +944,7 @@ export const BinAllocationPlanCard: React.FC<BinAllocationPlanCardProps> = ({
                 disabled={isProcessing}
                 title={`Select up to ${MAX_OPEN_LAYOUT_BINS} unpicked bins from the current view`}
               >
-                Select {Math.min(MAX_OPEN_LAYOUT_BINS, planSelectionSummary.unpickedLayoutCount)} Bins
+                Select {Math.min(MAX_OPEN_LAYOUT_BINS, planSelectionSummary.visibleUnpickedLayoutCount)} Bins
               </button>
             )}
 
@@ -953,6 +1026,7 @@ export const BinAllocationPlanCard: React.FC<BinAllocationPlanCardProps> = ({
                 Sel
               </th>
               <th style={{ width: '176px' }}>Bin ID</th>
+              <th style={{ width: '150px' }}>VLM / Location</th>
               <th style={{ width: '58px', textAlign: 'center' }}>Qty</th>
               <th>Serial Numbers &amp; Slots</th>
               <th style={{ width: '115px', textAlign: 'center' }}>Status</th>
@@ -965,10 +1039,10 @@ export const BinAllocationPlanCard: React.FC<BinAllocationPlanCardProps> = ({
           <tbody>
             {filteredPlanBins.length === 0 && (
               <tr>
-                <td colSpan={showActionColumn ? 7 : 6} className="text-center py-4 text-muted">
+                <td colSpan={showActionColumn ? 8 : 7} className="text-center py-4 text-muted">
                   {binSearchQuery
                     ? `No bins match "${binSearchQuery}".`
-                    : 'No bins match the selected status filter.'}
+                    : 'No bins match the selected filter.'}
                 </td>
               </tr>
             )}
@@ -1140,6 +1214,45 @@ export const BinAllocationPlanCard: React.FC<BinAllocationPlanCardProps> = ({
                         </div>
                       )}
                     </div>
+                  </td>
+
+                  <td>
+                    {bin.vlm_name || bin.location_code ? (
+                      <div className="d-flex flex-column gap-0.5">
+                        {bin.vlm_name && (
+                          <div>
+                            <span
+                              className="badge d-inline-flex align-items-center gap-1"
+                              style={{
+                                fontSize: '11px',
+                                padding: '2px 7px',
+                                background: '#eff6ff',
+                                color: '#1d4ed8',
+                                border: '1px solid #bfdbfe',
+                                fontWeight: 800,
+                              }}
+                              title={bin.location_code ? `VLM ${bin.vlm_name} (${bin.location_code})` : `VLM ${bin.vlm_name}`}
+                            >
+                              <MapPin size={10} />
+                              <span>{bin.vlm_name}</span>
+                            </span>
+                          </div>
+                        )}
+                        {bin.location_code && (
+                          <span
+                            className="font-monospace text-muted"
+                            style={{ fontSize: '10px', lineHeight: 1.25 }}
+                            title={bin.location_code}
+                          >
+                            {bin.location_code}
+                          </span>
+                        )}
+                      </div>
+                    ) : (
+                      <span className="text-muted" style={{ fontSize: '11px' }}>
+                        —
+                      </span>
+                    )}
                   </td>
 
                   <td style={{ textAlign: 'center' }}>

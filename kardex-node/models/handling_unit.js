@@ -34,6 +34,22 @@ module.exports = (sequelize, DataTypes) => {
             type: DataTypes.INTEGER,
             allowNull: false,
             defaultValue: 0
+        },
+        vlm_name: {
+            type: DataTypes.STRING,
+            allowNull: true
+        },
+        location_code: {
+            type: DataTypes.STRING,
+            allowNull: true
+        },
+        location_updated_at: {
+            type: DataTypes.DATE,
+            allowNull: true
+        },
+        location_updated_by: {
+            type: DataTypes.STRING,
+            allowNull: true
         }
     }, {
         engine: 'InnoDB',

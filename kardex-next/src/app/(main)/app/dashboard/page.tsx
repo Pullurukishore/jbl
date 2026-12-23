@@ -7,6 +7,7 @@ import { PartScanLogsModal } from '@/components/dashboard/PartScanLogsModal';
 import { ScanModal } from '@/components/dashboard/ScanModal';
 import { ScanAndStoreModal } from '@/components/dashboard/ScanAndStoreModal';
 import { HUPutModal } from '@/components/dashboard/HUPutModal';
+import { DumpHULocationsModal } from '@/components/bins/DumpHULocationsModal';
 import { DateRangePicker } from '@/components/shared/DateRangePicker';
 import { Pagination } from '@/components/shared/Pagination';
 import { Loader } from '@/components/shared/Loader';
@@ -34,6 +35,7 @@ import {
   Loader2,
   Eye,
   ExternalLink,
+  FileSpreadsheet,
 } from 'lucide-react';
 
 function renderProcessStatusBadge(status?: string | null) {
@@ -181,6 +183,7 @@ export default function DashboardPage() {
 
   // Modals
   const [isHUPutModalOpen, setIsHUPutModalOpen] = useState(false);
+  const [isDumpExcelModalOpen, setIsDumpExcelModalOpen] = useState(false);
   const [isPutModalOpen, setIsPutModalOpen] = useState(false);
   const [isPickModalOpen, setIsPickModalOpen] = useState(false);
   const [partLogSerial, setPartLogSerial] = useState<string | undefined>(undefined);
@@ -390,6 +393,17 @@ export default function DashboardPage() {
           box-shadow: 0 4px 14px -1px rgba(245, 158, 11, 0.28);
           transform: translateY(-1px);
         }
+        .scan-btn-dump {
+          background: linear-gradient(135deg, #062b1e 0%, #0f172a 100%);
+          border: 1px solid rgba(16, 185, 129, 0.32);
+          box-shadow: 0 1px 3px rgba(0, 0, 0, 0.12), 0 1px 2px rgba(16, 185, 129, 0.08);
+        }
+        .scan-btn-dump:hover {
+          background: linear-gradient(135deg, #0a3c2a 0%, #132520 100%);
+          border-color: rgba(16, 185, 129, 0.6);
+          box-shadow: 0 4px 14px -1px rgba(16, 185, 129, 0.28);
+          transform: translateY(-1px);
+        }
         .scan-icon-pill {
           width: 28px;
           height: 28px;
@@ -408,6 +422,11 @@ export default function DashboardPage() {
           background: rgba(245, 158, 11, 0.16);
           color: #fbbf24;
           border: 1px solid rgba(245, 158, 11, 0.25);
+        }
+        .dump-pill {
+          background: rgba(16, 185, 129, 0.16);
+          color: #34d399;
+          border: 1px solid rgba(16, 185, 129, 0.25);
         }
         .scan-btn-title {
           color: #f8fafc;
@@ -432,6 +451,11 @@ export default function DashboardPage() {
           background: rgba(245, 158, 11, 0.18);
           color: #fcd34d;
           border: 1px solid rgba(245, 158, 11, 0.35);
+        }
+        .dump-badge {
+          background: rgba(16, 185, 129, 0.18);
+          color: #6ee7b7;
+          border: 1px solid rgba(16, 185, 129, 0.35);
         }
         .table-card {
           background: #ffffff;
@@ -635,6 +659,21 @@ export default function DashboardPage() {
               </div>
               <span className="scan-btn-title">Pick Workstation</span>
               <span className="scan-type-badge pick-badge">PICK</span>
+            </button>
+          )}
+
+          {(canPut || canPick) && (
+            <button
+              type="button"
+              className="scan-action-btn scan-btn-dump"
+              onClick={() => setIsDumpExcelModalOpen(true)}
+              title="Dump HU Excel (.xls / .xlsx) to match bins with VLM machine & location"
+            >
+              <div className="scan-icon-pill dump-pill">
+                <FileSpreadsheet size={16} />
+              </div>
+              <span className="scan-btn-title">Dump HU Excel</span>
+              <span className="scan-type-badge dump-badge">VLM</span>
             </button>
           )}
 
@@ -1156,6 +1195,15 @@ export default function DashboardPage() {
       <HUPutModal
         isOpen={isHUPutModalOpen}
         onClose={() => setIsHUPutModalOpen(false)}
+        onSuccess={() => {
+          fetchCounts();
+          fetchPuts(1);
+        }}
+      />
+
+      <DumpHULocationsModal
+        isOpen={isDumpExcelModalOpen}
+        onClose={() => setIsDumpExcelModalOpen(false)}
         onSuccess={() => {
           fetchCounts();
           fetchPuts(1);

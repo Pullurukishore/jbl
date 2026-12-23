@@ -32,6 +32,8 @@ export interface AvailableInventoryItem {
   handling_unit?: {
     hu_id?: string | null;
     storage_status?: string | null;
+    vlm_name?: string | null;
+    location_code?: string | null;
   } | null;
 }
 
@@ -50,6 +52,8 @@ export interface PickPlanBin {
   hu_id: string;
   handling_unit_id: number | null;
   storage_status?: string;
+  vlm_name?: string | null;
+  location_code?: string | null;
   qty: number;
   serials: string[];
   compartments: number[];
@@ -123,6 +127,8 @@ export function buildPickPlanFromItems(
         hu_id: huId,
         handling_unit_id: item.handling_unit_id ?? null,
         storage_status: item.handling_unit?.storage_status || 'IN_KARDEX',
+        vlm_name: item.handling_unit?.vlm_name || null,
+        location_code: item.handling_unit?.location_code || null,
         qty: 0,
         serials: [],
         compartments: [],

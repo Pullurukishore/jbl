@@ -36,8 +36,51 @@ export interface HandlingUnit {
   created_at: string;
   updated_at: string;
   put_order_seq?: number;
+  vlm_name?: string | null;
+  location_code?: string | null;
+  location_updated_at?: string | null;
+  location_updated_by?: string | null;
   bin_type?: BinType;
   compartments?: Compartment[];
+}
+
+export interface VlmCountItem {
+  vlm: string;
+  count: number;
+}
+
+export interface HUDumpSummary {
+  totalBins: number;
+  locatedBins: number;
+  unlocatedBins: number;
+  vlmCounts: VlmCountItem[];
+  lastDump: {
+    fileName: string;
+    dumpedAt: string;
+    dumpedBy: string;
+    totalRowsInFile: number;
+    uniqueBinsInFile: number;
+    matchedCount: number;
+    locatedCount: number;
+    notApplicableCount: number;
+    unmatchedCount: number;
+    vlmBreakdown: VlmCountItem[];
+  } | null;
+}
+
+export interface HUDumpResponse {
+  message: string;
+  fileName: string;
+  dumpedAt: string;
+  dumpedBy: string;
+  totalRowsInFile: number;
+  uniqueBinsInFile: number;
+  matchedCount: number;
+  locatedCount: number;
+  notApplicableCount: number;
+  unmatchedCount: number;
+  unmatchedSample: string[];
+  vlmBreakdown: VlmCountItem[];
 }
 
 export interface HUStats {
@@ -55,6 +98,7 @@ export interface HUListResponse {
   totalItems: number;
   totalPages: number;
   page: number;
+  vlmCounts?: VlmCountItem[];
   stats?: HUStats;
 }
 

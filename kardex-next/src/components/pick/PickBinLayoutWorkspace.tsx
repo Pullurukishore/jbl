@@ -33,6 +33,7 @@ import {
   Zap,
   CheckCircle2,
   X,
+  MapPin,
 } from 'lucide-react';
 
 export interface BinTargetConfig {
@@ -41,6 +42,8 @@ export interface BinTargetConfig {
   requestedQty?: number;
   allocatedSerials?: string[];
   fifoRank?: number;
+  vlmName?: string | null;
+  locationCode?: string | null;
 }
 
 interface PickBinLayoutWorkspaceProps {
@@ -1287,11 +1290,29 @@ export const PickBinLayoutWorkspace: React.FC<PickBinLayoutWorkspaceProps> = ({
                       {b.fifoRank ? `#${b.fifoRank} ` : `${idx + 1}. `}
                       {b.huId}
                     </span>
-                    {isDone ? (
-                      <CheckCircle2 size={13} className="text-success flex-shrink-0" />
-                    ) : isError ? (
-                      <AlertCircle size={13} className="text-danger flex-shrink-0" />
-                    ) : null}
+                    <div className="d-flex align-items-center gap-1 flex-shrink-0">
+                      {(st?.hu?.vlm_name || b.vlmName) && (
+                        <span
+                          className="badge"
+                          style={{
+                            fontSize: '9.5px',
+                            padding: '1px 5px',
+                            background: '#eff6ff',
+                            color: '#1d4ed8',
+                            border: '1px solid #bfdbfe',
+                            fontWeight: 800,
+                          }}
+                          title={st?.hu?.location_code || b.locationCode || st?.hu?.vlm_name || b.vlmName || undefined}
+                        >
+                          {st?.hu?.vlm_name || b.vlmName}
+                        </span>
+                      )}
+                      {isDone ? (
+                        <CheckCircle2 size={13} className="text-success flex-shrink-0" />
+                      ) : isError ? (
+                        <AlertCircle size={13} className="text-danger flex-shrink-0" />
+                      ) : null}
+                    </div>
                   </div>
                   <div className="d-flex align-items-center justify-content-between gap-1" style={{ fontSize: '10.5px' }}>
                     <span
@@ -1430,6 +1451,32 @@ export const PickBinLayoutWorkspace: React.FC<PickBinLayoutWorkspaceProps> = ({
 
               <HUStatusBadge status={currentHu.hu_status} />
             </>
+          )}
+
+          {(currentHu?.vlm_name || currentHu?.location_code || activeBinState.config.vlmName || activeBinState.config.locationCode) && (
+            <span
+              className="meta-chip"
+              style={{
+                background: '#eff6ff',
+                borderColor: '#bfdbfe',
+                color: '#1d4ed8',
+              }}
+              title={
+                currentHu?.location_code ||
+                activeBinState.config.locationCode ||
+                currentHu?.vlm_name ||
+                activeBinState.config.vlmName ||
+                undefined
+              }
+            >
+              <MapPin size={12} />
+              <strong>{currentHu?.vlm_name || activeBinState.config.vlmName || 'VLM'}</strong>
+              {(currentHu?.location_code || activeBinState.config.locationCode) && (
+                <span className="font-monospace" style={{ fontSize: '11px', color: '#334155' }}>
+                  · {currentHu?.location_code || activeBinState.config.locationCode}
+                </span>
+              )}
+            </span>
           )}
 
           {currentModelFilter && (

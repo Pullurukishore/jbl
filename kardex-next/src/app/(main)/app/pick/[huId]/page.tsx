@@ -61,6 +61,8 @@ export default function PickBinLayoutPage({ params }: PickBinLayoutPageProps) {
           requestedQty: allocatedSerials ? allocatedSerials.length : requestedQty,
           allocatedSerials,
           fifoRank: planBinIndex >= 0 ? planBinIndex + 1 : undefined,
+          vlmName: planBin?.vlm_name ?? null,
+          locationCode: planBin?.location_code ?? null,
         },
       ]);
     });

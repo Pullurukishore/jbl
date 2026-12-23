@@ -932,6 +932,9 @@ export default function PickWorkstationPage() {
         (item.process_status && item.process_status.toLowerCase().includes(query)) ||
         (item.pick_status && item.pick_status.toLowerCase().includes(query)) ||
         (item.handling_unit?.hu_id && item.handling_unit.hu_id.toLowerCase().includes(query)) ||
+        (item.handling_unit?.vlm_name && item.handling_unit.vlm_name.toLowerCase().includes(query)) ||
+        (item.handling_unit?.location_code &&
+          item.handling_unit.location_code.toLowerCase().includes(query)) ||
         (item.compartment?.compartment_number &&
           String(item.compartment.compartment_number).includes(query))
     );
@@ -2635,7 +2638,7 @@ export default function PickWorkstationPage() {
                   <input
                     type="text"
                     className="field-input"
-                    placeholder="Filter serials, bin ID, status (HOLD / RTN) or slot..."
+                    placeholder="Filter serials, bin ID, VLM (K09), status (HOLD / RTN) or slot..."
                     value={inventorySearch}
                     onChange={(e) => setInventorySearch(e.target.value)}
                     style={{ height: '34px', fontSize: '12px' }}
@@ -2826,6 +2829,22 @@ export default function PickWorkstationPage() {
                             {item.handling_unit?.hu_id || 'Outside'} (Slot #
                             {item.compartment?.compartment_number || '-'})
                           </span>
+                          {item.handling_unit?.vlm_name && (
+                            <span
+                              className="badge"
+                              style={{
+                                fontSize: '9.5px',
+                                padding: '1px 5px',
+                                background: '#eff6ff',
+                                color: '#1d4ed8',
+                                border: '1px solid #bfdbfe',
+                                fontWeight: 800,
+                              }}
+                              title={item.handling_unit.location_code || item.handling_unit.vlm_name}
+                            >
+                              {item.handling_unit.vlm_name}
+                            </span>
+                          )}
                           {item.handling_unit?.hu_id && (
                             <button
                               type="button"

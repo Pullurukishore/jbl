@@ -1,7 +1,7 @@
 const express = require("express");
 const router = express.Router();
 const ctrl = require("../controllers/hu");
-const { requireAccess, authorize } = require("../middleware/auth");
+const { requireAccess, requireAnyAccess, authorize } = require("../middleware/auth");
 
 // Bin Types
 router.get('/bin-types', ctrl.getBinTypes);
@@ -11,6 +11,8 @@ router.delete('/bin-types/:id', authorize('ADMIN'), ctrl.deleteBinType);
 
 // HU Management — static routes MUST come before /:huId dynamic routes
 router.post('/register', requireAccess('PUT'), ctrl.registerHU);
+router.post('/dump-locations', requireAnyAccess('PUT', 'PICK'), ctrl.dumpLocations);
+router.get('/dump-summary', ctrl.getDumpSummary);
 router.post('/list', ctrl.getAllHUs);
 router.get('/draft', ctrl.getDraftHUs);
 router.get('/in-kardex', ctrl.getInKardexHUs);

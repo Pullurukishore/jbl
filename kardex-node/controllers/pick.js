@@ -813,6 +813,8 @@ exports.getPickPlan = asyncHandler(async (req, res) => {
                     hu_id: huId,
                     handling_unit_id: huPk,
                     storage_status: item.handling_unit?.storage_status || 'UNKNOWN',
+                    vlm_name: item.handling_unit?.vlm_name || null,
+                    location_code: item.handling_unit?.location_code || null,
                     qty: 0,
                     serials: [],
                     compartments: [],

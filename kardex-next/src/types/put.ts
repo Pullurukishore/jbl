@@ -34,6 +34,8 @@ export interface Put {
     status: string;
     storage_status?: string;
     hu_status?: string;
+    vlm_name?: string | null;
+    location_code?: string | null;
     capacity: number;
     bin_type?: {
       id: number;

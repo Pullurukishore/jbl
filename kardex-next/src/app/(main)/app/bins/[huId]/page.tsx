@@ -30,6 +30,7 @@ import {
   FileText,
   X,
   Eye,
+  MapPin,
 } from 'lucide-react';
 
 interface HUDetailPageProps {
@@ -660,6 +661,26 @@ export default function HUDetailPage({ params }: HUDetailPageProps) {
             <Layers size={12} className="text-primary" />
             <span>{hu.bin_type?.name || 'Bin Carrier'}</span>
           </span>
+
+          {(hu.vlm_name || hu.location_code) && (
+            <span
+              className="meta-chip"
+              style={{
+                background: '#eff6ff',
+                borderColor: '#bfdbfe',
+                color: '#1d4ed8',
+              }}
+              title={hu.location_code ? `VLM Location: ${hu.location_code}` : 'VLM Machine'}
+            >
+              <MapPin size={12} />
+              <strong>{hu.vlm_name || 'VLM'}</strong>
+              {hu.location_code && (
+                <span className="font-monospace" style={{ fontSize: '11px', color: '#334155' }}>
+                  · {hu.location_code}
+                </span>
+              )}
+            </span>
+          )}
 
           <HUStatusBadge status={hu.hu_status} />
         </div>

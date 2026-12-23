@@ -6,12 +6,13 @@ import { apiPost, apiGet } from '@/lib/api';
 import { copyToClipboard } from '@/lib/clipboard';
 import { formatIndianDate } from '@/lib/date';
 import { useAuth } from '@/context/AuthContext';
-import { HandlingUnit, StorageStatus, HUStatus, HUListResponse, HUStats, BinType } from '@/types/hu';
+import { HandlingUnit, StorageStatus, HUStatus, HUListResponse, HUStats, BinType, VlmCountItem } from '@/types/hu';
 import { HUStatusBadge } from '@/components/bins/HUStatusBadge';
 import { RegisterBinModal } from '@/components/bins/RegisterBinModal';
 import { ManageBinTypesModal } from '@/components/bins/ManageBinTypesModal';
 import { EditBinSpecificationModal } from '@/components/bins/EditBinSpecificationModal';
 import { DeleteBinModal } from '@/components/bins/DeleteBinModal';
+import { DumpHULocationsModal } from '@/components/bins/DumpHULocationsModal';
 import { Loader } from '@/components/shared/Loader';
 import { EmptyState } from '@/components/shared/EmptyState';
 import { Pagination } from '@/components/shared/Pagination';
@@ -38,6 +39,8 @@ import {
   Edit2,
   Trash2,
   Sliders,
+  FileSpreadsheet,
+  MapPin,
 } from 'lucide-react';
 
 const PAGE_SIZE = 20;
@@ -45,9 +48,10 @@ const PAGE_SIZE = 20;
 type SortOption = 'HU_ASC' | 'HU_DESC' | 'CAPACITY_DESC' | 'CAPACITY_ASC' | 'DATE_DESC';
 
 export default function BinsMasterPage() {
-  const { canPut, isAdmin } = useAuth();
+  const { canPut, canPick, isAdmin } = useAuth();
   const [hus, setHus] = useState<HandlingUnit[]>([]);
   const [binTypes, setBinTypes] = useState<BinType[]>([]);
+  const [vlmCounts, setVlmCounts] = useState<VlmCountItem[]>([]);
   const [loading, setLoading] = useState(true);
   const [page, setPage] = useState(1);
   const [totalPages, setTotalPages] = useState(1);
@@ -56,6 +60,7 @@ export default function BinsMasterPage() {
   // Filters, Search & Sort
   const [storageFilter, setStorageFilter] = useState<StorageStatus | 'ALL'>('ALL');
   const [huStatusFilter, setHuStatusFilter] = useState<HUStatus | 'ALL'>('ALL');
+  const [vlmFilter, setVlmFilter] = useState<string>('ALL');
   const [searchQuery, setSearchQuery] = useState('');
   const [sortBy, setSortBy] = useState<SortOption>('HU_ASC');
   const [copiedHuId, setCopiedHuId] = useState<string | null>(null);
@@ -74,6 +79,7 @@ export default function BinsMasterPage() {
   // Modals
   const [isRegisterOpen, setIsRegisterOpen] = useState(false);
   const [isManageTypesOpen, setIsManageTypesOpen] = useState(false);
+  const [isDumpExcelOpen, setIsDumpExcelOpen] = useState(false);
 
   // Edit bin specification modal & delete bin modal (Handling Unit)
   const [selectedHUForSpecEdit, setSelectedHUForSpecEdit] = useState<HandlingUnit | null>(null);
@@ -105,7 +111,8 @@ export default function BinsMasterPage() {
       pageNum = page,
       storage = storageFilter,
       huStatus = huStatusFilter,
-      search = searchQuery
+      search = searchQuery,
+      vlm = vlmFilter
     ) => {
       try {
         setLoading(true);
@@ -115,6 +122,7 @@ export default function BinsMasterPage() {
         };
         if (storage !== 'ALL') body.storage_status = storage;
         if (huStatus !== 'ALL') body.hu_status = huStatus;
+        if (vlm && vlm !== 'ALL') body.vlm_name = vlm;
         if (search.trim()) body.search = search.trim();
 
         const res = await apiPost<HUListResponse>('/hu/list', body);
@@ -123,6 +131,9 @@ export default function BinsMasterPage() {
         setTotalItems(res.totalItems || 0);
         setPage(res.page || 1);
 
+        if (res.vlmCounts) {
+          setVlmCounts(res.vlmCounts);
+        }
         if (res.stats) {
           setStats(res.stats);
         }
@@ -132,7 +143,7 @@ export default function BinsMasterPage() {
         setLoading(false);
       }
     },
-    [page, storageFilter, huStatusFilter, searchQuery]
+    [page, storageFilter, huStatusFilter, searchQuery, vlmFilter]
   );
 
   useEffect(() => {
@@ -140,13 +151,13 @@ export default function BinsMasterPage() {
   }, []);
 
   useEffect(() => {
-    fetchHUs(1, storageFilter, huStatusFilter, searchQuery);
-  }, [storageFilter, huStatusFilter]);
+    fetchHUs(1, storageFilter, huStatusFilter, searchQuery, vlmFilter);
+  }, [storageFilter, huStatusFilter, vlmFilter]);
 
   // Debounced search
   useEffect(() => {
     const timer = setTimeout(() => {
-      fetchHUs(1, storageFilter, huStatusFilter, searchQuery);
+      fetchHUs(1, storageFilter, huStatusFilter, searchQuery, vlmFilter);
     }, 300);
     return () => clearTimeout(timer);
   }, [searchQuery]);
@@ -159,18 +170,18 @@ export default function BinsMasterPage() {
   };
 
   const handleRefresh = () => {
-    fetchHUs(page, storageFilter, huStatusFilter, searchQuery);
+    fetchHUs(page, storageFilter, huStatusFilter, searchQuery, vlmFilter);
     fetchBinTypes();
   };
 
   const handleSuccess = () => {
-    fetchHUs(page, storageFilter, huStatusFilter, searchQuery);
+    fetchHUs(page, storageFilter, huStatusFilter, searchQuery, vlmFilter);
     fetchBinTypes();
   };
 
   const handleBinTypeMutated = () => {
     fetchBinTypes();
-    fetchHUs(page, storageFilter, huStatusFilter, searchQuery);
+    fetchHUs(page, storageFilter, huStatusFilter, searchQuery, vlmFilter);
   };
 
   // Client-side sorting
@@ -1020,6 +1031,17 @@ export default function BinsMasterPage() {
               <span className="bintypes-badge">{binTypes.length}</span>
             </button>
           )}
+          {(canPut || canPick) && (
+            <button
+              className="btn-manage-types"
+              style={{ borderColor: '#059669', color: '#047857', background: '#ecfdf5' }}
+              onClick={() => setIsDumpExcelOpen(true)}
+              title="Dump HU Location Excel (.xls / .xlsx) to sync VLM machine & location"
+            >
+              <FileSpreadsheet size={15} />
+              <span>Dump HU Excel</span>
+            </button>
+          )}
           {canPut && (
             <button className="btn-register-primary" onClick={() => setIsRegisterOpen(true)}>
               <PackagePlus size={16} /> Register New Bin
@@ -1175,6 +1197,22 @@ export default function BinsMasterPage() {
               <option value="FULL">Only 100% Full</option>
             </select>
 
+            {/* VLM Machine Filter */}
+            <select
+              className="select-filter-control"
+              value={vlmFilter}
+              onChange={(e) => setVlmFilter(e.target.value)}
+              title="Filter bins by dumped VLM Machine"
+            >
+              <option value="ALL">All VLM Machines</option>
+              {vlmCounts.map((vc) => (
+                <option key={vc.vlm} value={vc.vlm}>
+                  VLM {vc.vlm} ({vc.count})
+                </option>
+              ))}
+              <option value="__UNASSIGNED__">Unassigned / Not Applicable</option>
+            </select>
+
             {/* Sort Control */}
             <select
               className="select-filter-control"
@@ -1197,7 +1235,7 @@ export default function BinsMasterPage() {
               <input
                 type="text"
                 className="search-input-field"
-                placeholder="Search Handling Unit ID or spec..."
+                placeholder="Search Bin ID, VLM (K09), or Location..."
                 value={searchQuery}
                 onChange={(e) => setSearchQuery(e.target.value)}
               />
@@ -1293,30 +1331,61 @@ export default function BinsMasterPage() {
 
                   return (
                     <tr key={hu.id} className="table-row-item">
-                      {/* Handling Unit ID Capsule */}
+                      {/* Handling Unit ID Capsule + VLM/Location */}
                       <td>
-                        <div className="d-flex align-items-center gap-2">
-                          <div className="hu-id-capsule">
-                            <Barcode size={13} className="text-primary flex-shrink-0" />
-                            <Link
-                              href={`/app/bins/${hu.hu_id}`}
-                              className="hu-id-link"
-                              title="Open physical bin compartments"
+                        <div className="d-flex flex-column gap-1">
+                          <div className="d-flex align-items-center gap-2">
+                            <div className="hu-id-capsule">
+                              <Barcode size={13} className="text-primary flex-shrink-0" />
+                              <Link
+                                href={`/app/bins/${hu.hu_id}`}
+                                className="hu-id-link"
+                                title="Open physical bin compartments"
+                              >
+                                {hu.hu_id}
+                              </Link>
+                            </div>
+                            <button
+                              className="copy-icon-btn"
+                              onClick={(e) => handleCopyId(hu.hu_id, e)}
+                              title="Copy Handling Unit ID"
                             >
-                              {hu.hu_id}
-                            </Link>
+                              {copiedHuId === hu.hu_id ? (
+                                <Check size={12} className="text-success" />
+                              ) : (
+                                <Copy size={12} />
+                              )}
+                            </button>
                           </div>
-                          <button
-                            className="copy-icon-btn"
-                            onClick={(e) => handleCopyId(hu.hu_id, e)}
-                            title="Copy Handling Unit ID"
-                          >
-                            {copiedHuId === hu.hu_id ? (
-                              <Check size={12} className="text-success" />
-                            ) : (
-                              <Copy size={12} />
-                            )}
-                          </button>
+                          {(hu.vlm_name || hu.location_code) && (
+                            <div className="d-flex align-items-center gap-1 flex-wrap">
+                              {hu.vlm_name && (
+                                <span
+                                  className="badge d-inline-flex align-items-center gap-1"
+                                  style={{
+                                    fontSize: '10px',
+                                    padding: '2px 6px',
+                                    background: '#eff6ff',
+                                    color: '#1d4ed8',
+                                    border: '1px solid #bfdbfe',
+                                    fontWeight: 800,
+                                  }}
+                                >
+                                  <MapPin size={9} />
+                                  {hu.vlm_name}
+                                </span>
+                              )}
+                              {hu.location_code && (
+                                <span
+                                  className="font-monospace text-muted"
+                                  style={{ fontSize: '10.5px' }}
+                                  title={`Location: ${hu.location_code}`}
+                                >
+                                  {hu.location_code}
+                                </span>
+                              )}
+                            </div>
+                          )}
                         </div>
                       </td>
 
@@ -1449,7 +1518,7 @@ export default function BinsMasterPage() {
             totalPages={totalPages}
             onPageChange={(p) => {
               setPage(p);
-              fetchHUs(p, storageFilter, huStatusFilter, searchQuery);
+              fetchHUs(p, storageFilter, huStatusFilter, searchQuery, vlmFilter);
             }}
             totalItems={totalItems}
             pageSize={PAGE_SIZE}
@@ -1486,6 +1555,13 @@ export default function BinsMasterPage() {
       <RegisterBinModal
         isOpen={isRegisterOpen}
         onClose={() => setIsRegisterOpen(false)}
+        onSuccess={handleSuccess}
+      />
+
+      {/* Dump HU Locations Excel Modal */}
+      <DumpHULocationsModal
+        isOpen={isDumpExcelOpen}
+        onClose={() => setIsDumpExcelOpen(false)}
         onSuccess={handleSuccess}
       />
     </div>

@@ -99,3 +99,23 @@ exports.requireAccess = (operation) => {
         next();
     };
 };
+
+exports.requireAnyAccess = (...operations) => {
+    return (req, res, next) => {
+        if (!req.user) {
+            return next(new ErrorResponse(`Authentication required`, 401));
+        }
+        if (req.user.role === 'ADMIN') {
+            return next();
+        }
+        const access = req.user.access_type || 'BOTH';
+        const allowed =
+            access === 'BOTH' ||
+            operations.some((op) => (op === 'PUT' && access === 'PUT_ONLY') || (op === 'PICK' && access === 'PICK_ONLY'));
+
+        if (!allowed) {
+            return next(new ErrorResponse(`Access denied: ${operations.join(' or ')} permission required.`, 403));
+        }
+        next();
+    };
+};

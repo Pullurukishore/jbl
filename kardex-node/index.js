@@ -213,6 +213,10 @@ async function startServerWithDbRetry() {
 
       await db.sequelize.query('ALTER TABLE "handling_unit" ADD COLUMN IF NOT EXISTS "bin_type_id" INTEGER;').catch(() => {});
       await db.sequelize.query('ALTER TABLE "handling_unit" ADD COLUMN IF NOT EXISTS "put_order_seq" INTEGER DEFAULT 0;').catch(() => {});
+      await db.sequelize.query('ALTER TABLE "handling_unit" ADD COLUMN IF NOT EXISTS "vlm_name" VARCHAR(255);').catch(() => {});
+      await db.sequelize.query('ALTER TABLE "handling_unit" ADD COLUMN IF NOT EXISTS "location_code" VARCHAR(255);').catch(() => {});
+      await db.sequelize.query('ALTER TABLE "handling_unit" ADD COLUMN IF NOT EXISTS "location_updated_at" TIMESTAMP WITH TIME ZONE;').catch(() => {});
+      await db.sequelize.query('ALTER TABLE "handling_unit" ADD COLUMN IF NOT EXISTS "location_updated_by" VARCHAR(255);').catch(() => {});
 
       await db.sequelize.query('ALTER TABLE "log" ADD COLUMN IF NOT EXISTS "put_id" INTEGER;').catch(() => {});
       await db.sequelize.query('ALTER TABLE "log" ADD COLUMN IF NOT EXISTS "pick_id" INTEGER;').catch(() => {});
@@ -246,7 +250,9 @@ async function startServerWithDbRetry() {
       await db.sequelize.query('CREATE INDEX IF NOT EXISTS idx_comp_hu_id ON "compartment" (handling_unit_id);').catch(() => {});
       await db.sequelize.query('CREATE INDEX IF NOT EXISTS idx_comp_serial ON "compartment" (serial_number);').catch(() => {});
       await db.sequelize.query('CREATE INDEX IF NOT EXISTS idx_hu_huid ON "handling_unit" (hu_id);').catch(() => {});
+      await db.sequelize.query('CREATE INDEX IF NOT EXISTS idx_hu_vlm_name ON "handling_unit" (vlm_name);').catch(() => {});
       await db.sequelize.query('CREATE INDEX IF NOT EXISTS idx_hu_storage_status ON "handling_unit" (storage_status, hu_status);').catch(() => {});
+      await db.sequelize.query('ALTER TABLE "app_setting" ALTER COLUMN "value" TYPE TEXT;').catch(() => {});
       await db.sequelize.query('CREATE INDEX IF NOT EXISTS idx_bin_lock_expires_at ON "bin_lock" (expires_at);').catch(() => {});
       await db.sequelize.query('CREATE INDEX IF NOT EXISTS idx_bin_lock_locked_by_id ON "bin_lock" (locked_by_id);').catch(() => {});
 

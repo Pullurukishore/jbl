@@ -223,11 +223,274 @@ exports.getPartialHUs = asyncHandler(async (req, res) => {
     return res.status(200).json(data);
 });
 
+const HU_LOCATION_DUMP_SETTING_KEY = 'LAST_HU_LOCATION_DUMP';
+
+// ─────────────────────────────────────────────────────────────────────────────
+// Helper: parse VLM machine name & Location from Excel dump values
+// Examples:
+//   "B1600_K09-035-3B-" -> { location_code: "B1600_K09-035-3B-", vlm_name: "K09" }
+//   "Not applicable"    -> { location_code: null, vlm_name: null }
+// ─────────────────────────────────────────────────────────────────────────────
+function extractVlmAndLocation(rawLocation, rawVlm) {
+    const locTrimmed = String(rawLocation ?? '').trim();
+    const isNaLoc = !locTrimmed || /^(not\s*applicable|n\/?a|none|-)$/i.test(locTrimmed);
+    const location_code = isNaLoc ? null : locTrimmed;
+
+    const vlmTrimmed = String(rawVlm ?? '').trim().toUpperCase();
+    const isNaVlm = !vlmTrimmed || /^(NOT\s*APPLICABLE|N\/?A|NONE|-)$/i.test(vlmTrimmed);
+    let vlm_name = isNaVlm ? null : vlmTrimmed;
+
+    if (!vlm_name && location_code) {
+        const underscoreIdx = location_code.indexOf('_');
+        if (underscoreIdx >= 0 && underscoreIdx < location_code.length - 1) {
+            const afterWarehouse = location_code.slice(underscoreIdx + 1);
+            const dashIdx = afterWarehouse.indexOf('-');
+            const candidate = (dashIdx >= 0 ? afterWarehouse.slice(0, dashIdx) : afterWarehouse).trim().toUpperCase();
+            if (candidate) vlm_name = candidate;
+        }
+        if (!vlm_name) {
+            const match = location_code.match(/(?:^|[_-])([A-Z]+\d+)(?:-|_|$)/i);
+            if (match && match[1]) {
+                vlm_name = match[1].toUpperCase();
+            }
+        }
+        if (!vlm_name) {
+            const firstSeg = location_code.split('-')[0].trim().toUpperCase();
+            if (firstSeg && /^[A-Z0-9]+$/.test(firstSeg)) {
+                vlm_name = firstSeg;
+            }
+        }
+    }
+
+    return { location_code, vlm_name };
+}
+
+// ─────────────────────────────────────────────────────────────────────────────
+// POST /dump-locations
+// Matches dumped Excel Handling Unit bin IDs against existing registered bins
+// and updates their VLM machine name and Location code.
+// ─────────────────────────────────────────────────────────────────────────────
+exports.dumpLocations = asyncHandler(async (req, res) => {
+    const { rows, fileName } = req.body || {};
+
+    if (!Array.isArray(rows) || rows.length === 0) {
+        return res.status(400).json({ error: 'Excel rows are required. Please upload a valid Handling Unit Excel file.' });
+    }
+    if (rows.length > 50000) {
+        return res.status(400).json({ error: 'Excel file exceeds maximum 50,000 rows per upload.' });
+    }
+
+    // Deduplicate rows by normalized HU ID:
+    // 1. Prefer rows with a real VLM/Location over "Not applicable"
+    // 2. Break ties by higher #Contents / Total quantity
+    const dedupedMap = new Map();
+    let validRowsCount = 0;
+
+    for (const rawRow of rows) {
+        if (!rawRow || typeof rawRow !== 'object') continue;
+        const huId = String(rawRow.hu_id ?? rawRow['Handling Unit'] ?? '').trim().toUpperCase();
+        if (!huId) continue;
+
+        validRowsCount += 1;
+        const { location_code, vlm_name } = extractVlmAndLocation(
+            rawRow.location_code ?? rawRow.Location,
+            rawRow.vlm_name ?? rawRow.VLM
+        );
+        const contentsCount = Number(rawRow.contents_count ?? rawRow['#Contents'] ?? rawRow['Total quantity'] ?? 0) || 0;
+        const hasLocation = Boolean(vlm_name || location_code);
+
+        const existing = dedupedMap.get(huId);
+        if (!existing) {
+            dedupedMap.set(huId, { hu_id: huId, location_code, vlm_name, contents_count: contentsCount, hasLocation });
+        } else if (hasLocation && !existing.hasLocation) {
+            dedupedMap.set(huId, { hu_id: huId, location_code, vlm_name, contents_count: contentsCount, hasLocation });
+        } else if (hasLocation === existing.hasLocation && contentsCount > existing.contents_count) {
+            dedupedMap.set(huId, { hu_id: huId, location_code, vlm_name, contents_count: contentsCount, hasLocation });
+        }
+    }
+
+    if (dedupedMap.size === 0) {
+        return res.status(400).json({ error: 'No valid Handling Unit / Bin ID rows found in the uploaded Excel file.' });
+    }
+
+    const existingHus = await db.handling_unit.findAll({
+        attributes: ['id', 'hu_id'],
+        raw: true
+    });
+
+    const dbHuMap = new Map();
+    for (const h of existingHus) {
+        if (h.hu_id) {
+            dbHuMap.set(String(h.hu_id).trim().toUpperCase(), h.id);
+        }
+    }
+
+    const matchedUpdates = [];
+    const unmatchedIds = [];
+    const vlmCountMap = new Map();
+    let locatedCount = 0;
+    let notApplicableCount = 0;
+
+    for (const entry of dedupedMap.values()) {
+        const dbId = dbHuMap.get(entry.hu_id);
+        if (!dbId) {
+            unmatchedIds.push(entry.hu_id);
+            continue;
+        }
+        matchedUpdates.push({
+            id: dbId,
+            hu_id: entry.hu_id,
+            vlm_name: entry.vlm_name,
+            location_code: entry.location_code
+        });
+        if (entry.vlm_name || entry.location_code) {
+            locatedCount += 1;
+            const vlmKey = entry.vlm_name || 'UNKNOWN';
+            vlmCountMap.set(vlmKey, (vlmCountMap.get(vlmKey) || 0) + 1);
+        } else {
+            notApplicableCount += 1;
+        }
+    }
+
+    const now = new Date();
+    const updatedBy = req.user?.user_id || req.user?.first_name || 'SYSTEM';
+    const isPostgres = db.sequelize.getDialect() === 'postgres';
+
+    if (matchedUpdates.length > 0) {
+        await db.sequelize.transaction(async (transaction) => {
+            if (isPostgres) {
+                const CHUNK_SIZE = 1000;
+                for (let i = 0; i < matchedUpdates.length; i += CHUNK_SIZE) {
+                    const chunk = matchedUpdates.slice(i, i + CHUNK_SIZE);
+                    const binds = [now, updatedBy];
+                    const valuePlaceholders = chunk.map((row) => {
+                        const idIdx = binds.push(row.id);
+                        const vlmIdx = binds.push(row.vlm_name);
+                        const locIdx = binds.push(row.location_code);
+                        return `($${idIdx}::integer, $${vlmIdx}::text, $${locIdx}::text)`;
+                    });
+                    const sql = `
+                        UPDATE "handling_unit" AS hu
+                        SET
+                            "vlm_name" = v.vlm_name,
+                            "location_code" = v.location_code,
+                            "location_updated_at" = $1,
+                            "location_updated_by" = $2
+                        FROM (VALUES ${valuePlaceholders.join(', ')}) AS v(id, vlm_name, location_code)
+                        WHERE hu.id = v.id
+                    `;
+                    await db.sequelize.query(sql, { bind: binds, transaction });
+                }
+            } else {
+                for (const row of matchedUpdates) {
+                    await db.handling_unit.update(
+                        {
+                            vlm_name: row.vlm_name,
+                            location_code: row.location_code,
+                            location_updated_at: now,
+                            location_updated_by: updatedBy
+                        },
+                        { where: { id: row.id }, transaction }
+                    );
+                }
+            }
+        });
+    }
+
+    const vlmBreakdown = Array.from(vlmCountMap.entries())
+        .map(([vlm, count]) => ({ vlm, count }))
+        .sort((a, b) => a.vlm.localeCompare(b.vlm, undefined, { numeric: true }));
+
+    const summaryMeta = {
+        fileName: String(fileName || 'Excel Dump').slice(0, 200),
+        dumpedAt: now.toISOString(),
+        dumpedBy: updatedBy,
+        totalRowsInFile: validRowsCount,
+        uniqueBinsInFile: dedupedMap.size,
+        matchedCount: matchedUpdates.length,
+        locatedCount,
+        notApplicableCount,
+        unmatchedCount: unmatchedIds.length,
+        vlmBreakdown
+    };
+
+    try {
+        if (db.app_setting) {
+            const existingSetting = await db.app_setting.findOne({ where: { key: HU_LOCATION_DUMP_SETTING_KEY } });
+            const serialized = JSON.stringify(summaryMeta);
+            if (existingSetting) {
+                await existingSetting.update({ value: serialized, updated_by: updatedBy });
+            } else {
+                await db.app_setting.create({
+                    key: HU_LOCATION_DUMP_SETTING_KEY,
+                    value: serialized,
+                    updated_by: updatedBy
+                });
+            }
+        }
+    } catch (settingErr) {
+        console.warn('Could not persist LAST_HU_LOCATION_DUMP summary:', settingErr.message);
+    }
+
+    return res.status(200).json({
+        message: matchedUpdates.length > 0
+            ? `Matched ${matchedUpdates.length} bin(s): ${locatedCount} assigned VLM locations${notApplicableCount > 0 ? `, ${notApplicableCount} marked Not applicable` : ''}.`
+            : `No matching bins found in system out of ${dedupedMap.size} unique bin(s) in Excel.`,
+        ...summaryMeta,
+        unmatchedSample: unmatchedIds.slice(0, 25)
+    });
+});
+
+// ─────────────────────────────────────────────────────────────────────────────
+// GET /dump-summary
+// Returns live VLM location sync counts across registered bins & last dump info
+// ─────────────────────────────────────────────────────────────────────────────
+exports.getDumpSummary = asyncHandler(async (req, res) => {
+    const [totalBins, locatedBins, vlmRows, lastSetting] = await Promise.all([
+        db.handling_unit.count().catch(() => 0),
+        db.handling_unit.count({ where: { vlm_name: { [Op.ne]: null } } }).catch(() => 0),
+        db.handling_unit.findAll({
+            attributes: [
+                'vlm_name',
+                [db.sequelize.fn('COUNT', db.sequelize.col('id')), 'count']
+            ],
+            where: { vlm_name: { [Op.ne]: null } },
+            group: ['vlm_name'],
+            raw: true
+        }).catch(() => []),
+        db.app_setting
+            ? db.app_setting.findOne({ where: { key: HU_LOCATION_DUMP_SETTING_KEY } }).catch(() => null)
+            : Promise.resolve(null)
+    ]);
+
+    let lastDump = null;
+    if (lastSetting?.value) {
+        try {
+            lastDump = JSON.parse(lastSetting.value);
+        } catch (_) {
+            lastDump = null;
+        }
+    }
+
+    const vlmCounts = vlmRows
+        .filter((r) => r.vlm_name)
+        .map((r) => ({ vlm: r.vlm_name, count: parseInt(r.count, 10) || 0 }))
+        .sort((a, b) => a.vlm.localeCompare(b.vlm, undefined, { numeric: true }));
+
+    return res.status(200).json({
+        totalBins,
+        locatedBins,
+        unlocatedBins: Math.max(0, totalBins - locatedBins),
+        vlmCounts,
+        lastDump
+    });
+});
+
 // ─────────────────────────────────────────────────────────────────────────────
 // POST /list  (paginated)
 // ─────────────────────────────────────────────────────────────────────────────
 exports.getAllHUs = asyncHandler(async (req, res) => {
-    const { page = 1, size = 20, search = '', hu_status, storage_status } = req.body;
+    const { page = 1, size = 20, search = '', hu_status, storage_status, vlm_name } = req.body;
     const where = {};
     if (hu_status) {
         if (Array.isArray(hu_status)) where.hu_status = { [Op.in]: hu_status };
@@ -237,15 +500,27 @@ exports.getAllHUs = asyncHandler(async (req, res) => {
         if (Array.isArray(storage_status)) where.storage_status = { [Op.in]: storage_status };
         else where.storage_status = storage_status;
     }
+    if (vlm_name && vlm_name !== 'ALL') {
+        if (vlm_name === '__UNASSIGNED__') {
+            where.vlm_name = { [Op.is]: null };
+        } else {
+            where.vlm_name = String(vlm_name).trim().toUpperCase();
+        }
+    }
     if (search && search.trim()) {
         const likeOp = Op.iLike || Op.like;
-        where.hu_id = { [likeOp]: `%${search.trim()}%` };
+        const term = `%${search.trim()}%`;
+        where[Op.or] = [
+            { hu_id: { [likeOp]: term } },
+            { vlm_name: { [likeOp]: term } },
+            { location_code: { [likeOp]: term } }
+        ];
     }
 
     const offset = (page - 1) * size;
     const limit = parseInt(size, 10);
 
-    const [{ rows, count }, inKardexCount, draftCount, outsideKardexCount, emptyCount, partialCount, fullCount, totalAll] = await Promise.all([
+    const [{ rows, count }, inKardexCount, draftCount, outsideKardexCount, emptyCount, partialCount, fullCount, totalAll, vlmRows] = await Promise.all([
         db.handling_unit.findAndCountAll({
             where,
             include: huIncludes(),
@@ -260,14 +535,29 @@ exports.getAllHUs = asyncHandler(async (req, res) => {
         db.handling_unit.count({ where: { hu_status: 'EMPTY' } }).catch(() => 0),
         db.handling_unit.count({ where: { hu_status: 'PARTIALLY_FILLED' } }).catch(() => 0),
         db.handling_unit.count({ where: { hu_status: 'FULL' } }).catch(() => 0),
-        db.handling_unit.count().catch(() => 0)
+        db.handling_unit.count().catch(() => 0),
+        db.handling_unit.findAll({
+            attributes: [
+                'vlm_name',
+                [db.sequelize.fn('COUNT', db.sequelize.col('id')), 'count']
+            ],
+            where: { vlm_name: { [Op.ne]: null } },
+            group: ['vlm_name'],
+            raw: true
+        }).catch(() => [])
     ]);
+
+    const vlmCounts = vlmRows
+        .filter((r) => r.vlm_name)
+        .map((r) => ({ vlm: r.vlm_name, count: parseInt(r.count, 10) || 0 }))
+        .sort((a, b) => a.vlm.localeCompare(b.vlm, undefined, { numeric: true }));
 
     return res.status(200).json({
         data: rows,
         totalItems: count,
         totalPages: Math.ceil(count / size),
         page: parseInt(page, 10),
+        vlmCounts,
         stats: {
             total: totalAll,
             inKardex: inKardexCount,
