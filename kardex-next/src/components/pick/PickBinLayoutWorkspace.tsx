@@ -15,6 +15,7 @@ import {
   CompletedPickRecord,
   classifyCompartments,
   recordLayoutSerialPickInSession,
+  clearPickWorkstationSession,
   cancelPendingLockRelease,
   scheduleLockRelease,
 } from '@/lib/pickSession';
@@ -25,6 +26,7 @@ import {
   RefreshCw,
   Copy,
   Check,
+  CheckCheck,
   Layers,
   Barcode,
   PackageMinus,
@@ -112,6 +114,7 @@ export const PickBinLayoutWorkspace: React.FC<PickBinLayoutWorkspaceProps> = ({
   >({});
 
   const [isScanProcessing, setIsScanProcessing] = useState(false);
+  const [isFinishingPick, setIsFinishingPick] = useState(false);
   const [autoSwitchOnScan, setAutoSwitchOnScan] = useState(true);
   const [switchBanner, setSwitchBanner] = useState<string | null>(null);
   const [binScanQuery, setBinScanQuery] = useState('');
@@ -205,7 +208,7 @@ export const PickBinLayoutWorkspace: React.FC<PickBinLayoutWorkspaceProps> = ({
                 huIds: unlockedHuIds,
                 modelNumber: modelForLock,
                 mode: 'layout',
-              }).catch(() => {});
+              }).catch(() => { });
             }
           } catch {
             const fallbackMsg =
@@ -272,7 +275,7 @@ export const PickBinLayoutWorkspace: React.FC<PickBinLayoutWorkspaceProps> = ({
     return () => {
       if (explicitExitRef.current || huIdsToRelease.length === 0) return;
       scheduleLockRelease(() => {
-        void apiPost('/pick/bin-locks/release', { huIds: huIdsToRelease }).catch(() => {});
+        void apiPost('/pick/bin-locks/release', { huIds: huIdsToRelease }).catch(() => { });
       });
     };
     // eslint-disable-next-line react-hooks/exhaustive-deps
@@ -390,10 +393,10 @@ export const PickBinLayoutWorkspace: React.FC<PickBinLayoutWorkspaceProps> = ({
         const st = computedByBin[b.huId];
         return Boolean(
           st &&
-            st.hu &&
-            !st.error &&
-            st.remainingNeededCount === 0 &&
-            (st.completedHistory.length > 0 || st.totalTargetCount === 0)
+          st.hu &&
+          !st.error &&
+          st.remainingNeededCount === 0 &&
+          (st.completedHistory.length > 0 || st.totalTargetCount === 0)
         );
       })
       .map((b) => b.huId)
@@ -410,7 +413,7 @@ export const PickBinLayoutWorkspace: React.FC<PickBinLayoutWorkspaceProps> = ({
     for (const id of toRelease) {
       releasedCompletedBinsRef.current.add(id.toUpperCase());
     }
-    void apiPost('/pick/bin-locks/release', { huIds: toRelease }).catch(() => {});
+    void apiPost('/pick/bin-locks/release', { huIds: toRelease }).catch(() => { });
   }, [canPick, completedReleaseIdsKey]);
 
   // Heartbeat 5-min layout locks every 25s for bins with remaining targets
@@ -475,6 +478,23 @@ export const PickBinLayoutWorkspace: React.FC<PickBinLayoutWorkspaceProps> = ({
     }
     router.push('/app/pick');
   }, [bins, router]);
+
+  const handleFinishPickNow = useCallback(async () => {
+    if (isFinishingPick || isScanProcessing) return;
+    setIsFinishingPick(true);
+    explicitExitRef.current = true;
+    cancelPendingLockRelease();
+    const allHuIds = bins.map((b) => b.huId).filter(Boolean);
+    if (allHuIds.length > 0) {
+      try {
+        await apiPost('/pick/bin-locks/release', { huIds: allHuIds });
+      } catch {
+        // Ignore release errors when finishing pick
+      }
+    }
+    clearPickWorkstationSession();
+    router.push('/app/pick');
+  }, [bins, isFinishingPick, isScanProcessing, router]);
 
   const activeBinState = computedByBin[activeHuId] || computedByBin[bins[0]?.huId];
 
@@ -813,9 +833,12 @@ export const PickBinLayoutWorkspace: React.FC<PickBinLayoutWorkspaceProps> = ({
   const currentPct =
     activeBinState.totalTargetCount > 0
       ? Math.round(
-          (activeBinState.completedHistory.length / activeBinState.totalTargetCount) * 100
-        )
+        (activeBinState.completedHistory.length / activeBinState.totalTargetCount) * 100
+      )
       : 0;
+  const canFinishPartialPick =
+    batchSummary.totalPickedUnits > 0 &&
+    batchSummary.totalPickedUnits < batchSummary.totalUnits;
 
   return (
     <div className="pick-bin-layout-page">
@@ -1182,6 +1205,24 @@ export const PickBinLayoutWorkspace: React.FC<PickBinLayoutWorkspaceProps> = ({
                 <span>Pick Workstation</span>
               </button>
 
+              {canFinishPartialPick && (
+                <button
+                  type="button"
+                  onClick={() => void handleFinishPickNow()}
+                  disabled={isScanProcessing || isFinishingPick}
+                  className="btn btn-sm btn-success fw-bold d-inline-flex align-items-center gap-1"
+                  style={{ fontSize: '12px', padding: '4px 10px', borderRadius: '7px' }}
+                  title={`Finish now with ${batchSummary.totalPickedUnits} picked unit(s), release unpicked bins & pick next`}
+                >
+                  <CheckCheck size={13} />
+                  <span>
+                    {isFinishingPick
+                      ? 'Finishing...'
+                      : `Finish Pick (${batchSummary.totalPickedUnits} Picked)`}
+                  </span>
+                </button>
+              )}
+
               <div className="d-flex align-items-center gap-2">
                 <Boxes size={15} className="text-warning" />
                 <strong style={{ fontSize: '12.5px', color: '#0f172a' }}>
@@ -1190,12 +1231,11 @@ export const PickBinLayoutWorkspace: React.FC<PickBinLayoutWorkspaceProps> = ({
               </div>
 
               <span
-                className={`badge ${
-                  batchSummary.completedBinsCount === batchSummary.totalBins &&
+                className={`badge ${batchSummary.completedBinsCount === batchSummary.totalBins &&
                   batchSummary.totalBins > 0
-                    ? 'bg-success text-white'
-                    : 'bg-warning-subtle text-warning-emphasis border border-warning-subtle'
-                }`}
+                  ? 'bg-success text-white'
+                  : 'bg-warning-subtle text-warning-emphasis border border-warning-subtle'
+                  }`}
                 style={{ fontSize: '11px' }}
               >
                 {batchSummary.completedBinsCount} / {batchSummary.totalBins} Bins Completed
@@ -1320,17 +1360,17 @@ export const PickBinLayoutWorkspace: React.FC<PickBinLayoutWorkspaceProps> = ({
                         isError
                           ? 'text-danger fw-bold'
                           : isDone
-                          ? 'text-success fw-bold'
-                          : isActive
-                          ? 'text-warning-emphasis fw-bold'
-                          : 'text-muted'
+                            ? 'text-success fw-bold'
+                            : isActive
+                              ? 'text-warning-emphasis fw-bold'
+                              : 'text-muted'
                       }
                     >
                       {isError
                         ? 'Load error'
                         : isDone
-                        ? `Done (${pickedCount}/${totalCount})`
-                        : `${pickedCount}/${totalCount} picked`}
+                          ? `Done (${pickedCount}/${totalCount})`
+                          : `${pickedCount}/${totalCount} picked`}
                     </span>
                     {isActive && (
                       <span
@@ -1409,15 +1449,35 @@ export const PickBinLayoutWorkspace: React.FC<PickBinLayoutWorkspaceProps> = ({
       <div className="top-command-bar">
         <div className="cmd-left">
           {!showBatchStrip && (
-            <button
-              type="button"
-              onClick={() => void navigateBackToPlan()}
-              className="btn-nav-chip"
-              title="Back to Pick Workstation"
-            >
-              <ArrowLeft size={13} />
-              <span>Pick Workstation</span>
-            </button>
+            <>
+              <button
+                type="button"
+                onClick={() => void navigateBackToPlan()}
+                className="btn-nav-chip"
+                title="Back to Pick Workstation"
+              >
+                <ArrowLeft size={13} />
+                <span>Pick Workstation</span>
+              </button>
+
+              {canFinishPartialPick && (
+                <button
+                  type="button"
+                  onClick={() => void handleFinishPickNow()}
+                  disabled={isScanProcessing || isFinishingPick}
+                  className="btn btn-sm btn-success fw-bold d-inline-flex align-items-center gap-1"
+                  style={{ fontSize: '12px', padding: '4px 10px', borderRadius: '7px' }}
+                  title={`Finish now with ${batchSummary.totalPickedUnits} picked unit(s), release unpicked bins & pick next`}
+                >
+                  <CheckCheck size={13} />
+                  <span>
+                    {isFinishingPick
+                      ? 'Finishing...'
+                      : `Finish Pick (${batchSummary.totalPickedUnits} Picked)`}
+                  </span>
+                </button>
+              )}
+            </>
           )}
 
           <div className="hu-id-box">
@@ -1506,19 +1566,18 @@ export const PickBinLayoutWorkspace: React.FC<PickBinLayoutWorkspaceProps> = ({
                 currentRequestedQty > 0 || hasLockedTargets
                   ? `Picking ${activeBinState.totalTargetCount} allocated unit(s) of ${currentModelFilter}`
                   : activeBinState.showAllModels
-                  ? `Showing all models in bin (${activeBinState.totalOccupiedCount}). Click to filter to ${currentModelFilter}.`
-                  : `Filtered to ${currentModelFilter}. Click to show all occupied parts in bin.`
+                    ? `Showing all models in bin (${activeBinState.totalOccupiedCount}). Click to filter to ${currentModelFilter}.`
+                    : `Filtered to ${currentModelFilter}. Click to show all occupied parts in bin.`
               }
             >
               <Eye size={11} />
               <span>
                 {activeBinState.showAllModels
                   ? `All Models (${activeBinState.totalOccupiedCount})`
-                  : `Model: ${currentModelFilter}${
-                      activeBinState.otherModelCount > 0
-                        ? ` (+${activeBinState.otherModelCount} other)`
-                        : ''
-                    }`}
+                  : `Model: ${currentModelFilter}${activeBinState.otherModelCount > 0
+                    ? ` (+${activeBinState.otherModelCount} other)`
+                    : ''
+                  }`}
               </span>
             </button>
           )}
@@ -1637,8 +1696,8 @@ export const PickBinLayoutWorkspace: React.FC<PickBinLayoutWorkspaceProps> = ({
                     {Math.max(
                       0,
                       activeBinState.compartments.length -
-                        activeBinState.totalOccupiedCount -
-                        activeBinState.completedHistory.length
+                      activeBinState.totalOccupiedCount -
+                      activeBinState.completedHistory.length
                     )}
                     )
                   </span>
@@ -1699,9 +1758,9 @@ export const PickBinLayoutWorkspace: React.FC<PickBinLayoutWorkspaceProps> = ({
               pendingAutoPick={
                 pendingAutoPick && pendingAutoPick.huId === currentHu.hu_id
                   ? {
-                      serialNumber: pendingAutoPick.serialNumber,
-                      nonce: pendingAutoPick.nonce,
-                    }
+                    serialNumber: pendingAutoPick.serialNumber,
+                    nonce: pendingAutoPick.nonce,
+                  }
                   : null
               }
               onConsumeAutoPick={handleConsumeAutoPick}

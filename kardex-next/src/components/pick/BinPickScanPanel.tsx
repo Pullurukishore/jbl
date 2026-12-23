@@ -921,13 +921,12 @@ export const BinPickScanPanel: React.FC<BinPickScanPanelProps> = ({
                 {logs.map((log, idx) => (
                   <div
                     key={`${log.activity}-${idx}`}
-                    className={`py-1 ${
-                      log.status === 'FAILED'
-                        ? 'text-danger fw-bold'
-                        : log.status === 'SUCCESS'
+                    className={`py-1 ${log.status === 'FAILED'
+                      ? 'text-danger fw-bold'
+                      : log.status === 'SUCCESS'
                         ? 'text-success'
                         : 'text-primary'
-                    }`}
+                      }`}
                   >
                     [{log.status}] {log.activity}: {log.message || 'Processed'}
                   </div>
