@@ -10,7 +10,7 @@ export function getApiBase(): string {
   return process.env.NEXT_PUBLIC_API_BASE_URL || 'http://localhost:5005/api';
 }
 
-interface FetchOptions extends RequestInit {
+export interface FetchOptions extends RequestInit {
   skipAuth?: boolean;
 }
 
@@ -70,19 +70,20 @@ export async function apiFetch<T>(
   return res.json();
 }
 
-export function apiGet<T>(endpoint: string, params?: Record<string, string>): Promise<T> {
+export function apiGet<T>(endpoint: string, params?: Record<string, string>, options?: FetchOptions): Promise<T> {
   let url = endpoint;
   if (params) {
     const searchParams = new URLSearchParams(params);
     url += `?${searchParams.toString()}`;
   }
-  return apiFetch<T>(url, { method: 'GET' });
+  return apiFetch<T>(url, { method: 'GET', ...options });
 }
 
-export function apiPost<T>(endpoint: string, body?: unknown): Promise<T> {
+export function apiPost<T>(endpoint: string, body?: unknown, options?: FetchOptions): Promise<T> {
   return apiFetch<T>(endpoint, {
     method: 'POST',
     body: body ? JSON.stringify(body) : undefined,
+    ...options,
   });
 }
 

@@ -1,11 +1,12 @@
 'use client';
 
-import React, { useState, useEffect, useRef, useCallback, useMemo } from 'react';
+import React, { useState, useEffect, useRef, useCallback, useMemo, useDeferredValue } from 'react';
 import { useRouter } from 'next/navigation';
 import { useAuth } from '@/context/AuthContext';
 import { TimelineProgress } from '@/components/shared/TimelineProgress';
 import { Modal } from '@/components/shared/Modal';
 import { BinAllocationPlanCard } from '@/components/pick/BinAllocationPlanCard';
+import { SelectableInventoryList } from '@/components/pick/SelectableInventoryList';
 import { connectSSE, connectPostSSE, apiGet, apiPost, apiPut } from '@/lib/api';
 import {
   MAX_OPEN_LAYOUT_BINS,
@@ -35,16 +36,12 @@ import {
   Barcode,
   Loader2,
   ArrowRight,
-  MapPin,
   Check,
   Zap,
   ListChecks,
-  CheckSquare,
-  Square,
   Copy,
   Sliders,
   Edit2,
-  Lock,
 } from 'lucide-react';
 
 const PICK_STEPS = [
@@ -99,8 +96,10 @@ export default function PickWorkstationPage() {
   const [selectTargetInput, setSelectTargetInput] = useState<string>('1');
   const [isLoadingInventory, setIsLoadingInventory] = useState(false);
   const [inventoryList, setInventoryList] = useState<AvailableInventoryItem[]>([]);
+  const [selectInventoryVersion, setSelectInventoryVersion] = useState(0);
   const [selectedSerialNumbers, setSelectedSerialNumbers] = useState<string[]>([]);
   const [inventorySearch, setInventorySearch] = useState('');
+  const deferredInventorySearch = useDeferredValue(inventorySearch);
 
   const [selectPickedBins, setSelectPickedBins] = useState<Record<string, PickedBinRecord>>({});
   const selectPickedBinsRef = useRef<Record<string, PickedBinRecord>>({});
@@ -134,6 +133,9 @@ export default function PickWorkstationPage() {
   const autoCheckTimeoutRef = useRef<NodeJS.Timeout | null>(null);
   const selectTargetQtyRef = useRef<number>(1);
   const copyTimerRef = useRef<NodeJS.Timeout | null>(null);
+  const quickAbortControllerRef = useRef<AbortController | null>(null);
+  const selectAbortControllerRef = useRef<AbortController | null>(null);
+  const loadedSelectQueryRef = useRef<string | null>(null);
   const lastLoadedPlanKeyRef = useRef<string | null>(null);
   const isNavigatingToLayoutRef = useRef(false);
   const pickModeRef = useRef<'quick' | 'select'>('quick');
@@ -169,6 +171,24 @@ export default function PickWorkstationPage() {
         if (upper) normalized[upper] = v;
       }
     }
+    const prev = lockedBinsByOtherRef.current;
+    const prevKeys = Object.keys(prev);
+    const nextKeys = Object.keys(normalized);
+    const isUnchanged =
+      prevKeys.length === nextKeys.length &&
+      nextKeys.every((key) => {
+        const a = prev[key];
+        const b = normalized[key];
+        return (
+          Boolean(a) &&
+          a.locked_by_id === b.locked_by_id &&
+          a.lock_mode === b.lock_mode &&
+          a.updated_at === b.updated_at &&
+          a.expires_at === b.expires_at
+        );
+      });
+    if (isUnchanged) return;
+
     lockedBinsByOtherRef.current = normalized;
     setLockedBinsByOther(normalized);
 
@@ -317,6 +337,10 @@ export default function PickWorkstationPage() {
     };
   }, [authLoading, canPick]);
 
+  const loadInventoryAutoRef = useRef<
+    ((raw: string, options?: { preserveSelection?: boolean; force?: boolean }) => Promise<void>) | null
+  >(null);
+
   // Restore saved session (Mode 1 or Mode 2) when returning from bin layout workspace
   useEffect(() => {
     let cancelled = false;
@@ -336,6 +360,8 @@ export default function PickWorkstationPage() {
         saved.pickPlan.bins.every((b) => Boolean(restoredPicked[b.hu_id]));
 
       if (saved.pickMode === 'select') {
+        const restoredModelQuery = (saved.resolvedSelectModel || saved.selectModelInput || '').trim();
+        loadedSelectQueryRef.current = restoredModelQuery || null;
         setPickMode('select');
         setSelectModelInput(saved.selectModelInput || '');
         setResolvedSelectModel(saved.resolvedSelectModel ?? null);
@@ -344,12 +370,22 @@ export default function PickWorkstationPage() {
         setSelectTargetQty(restoredTarget);
         setSelectTargetInput(String(restoredTarget));
         setInventoryList(saved.inventoryList || []);
+        setSelectInventoryVersion((v) => v + 1);
         setSelectedSerialNumbers(saved.selectedSerialNumbers || []);
         selectPickedBinsRef.current = restoredPicked;
         setSelectPickedBins(restoredPicked);
         setSelectPartialSerialsByBin(restoredPartial);
         setSelectSelectedBinHuIds(restoredSelected);
         if (allDone) setSelectSessionFinished(true);
+        if (
+          (saved.needsInventoryReload || !saved.inventoryList || saved.inventoryList.length === 0) &&
+          restoredModelQuery
+        ) {
+          void loadInventoryAutoRef.current?.(restoredModelQuery, {
+            preserveSelection: true,
+            force: true,
+          });
+        }
       } else {
         setPickMode('quick');
         setBarcodeInput(saved.barcodeInput);
@@ -402,6 +438,9 @@ export default function PickWorkstationPage() {
   useEffect(() => {
     return () => {
       if (copyTimerRef.current) clearTimeout(copyTimerRef.current);
+      if (autoCheckTimeoutRef.current) clearTimeout(autoCheckTimeoutRef.current);
+      quickAbortControllerRef.current?.abort();
+      selectAbortControllerRef.current?.abort();
     };
   }, []);
 
@@ -421,6 +460,12 @@ export default function PickWorkstationPage() {
 
   const handleResetAll = () => {
     clearPickWorkstationSession();
+    if (autoCheckTimeoutRef.current) clearTimeout(autoCheckTimeoutRef.current);
+    quickAbortControllerRef.current?.abort();
+    quickAbortControllerRef.current = null;
+    selectAbortControllerRef.current?.abort();
+    selectAbortControllerRef.current = null;
+    loadedSelectQueryRef.current = null;
     lastLoadedPlanKeyRef.current = null;
     void releaseSelectionLocks();
     setLockedExternalBins([]);
@@ -477,11 +522,19 @@ export default function PickWorkstationPage() {
   const fetchPickPlanInBackground = useCallback(async (raw: string, qty: number) => {
     const clean = raw.trim();
     if (!clean || clean.length < 2) {
+      quickAbortControllerRef.current?.abort();
+      quickAbortControllerRef.current = null;
+      setIsCheckingStock(false);
+      setIsLoadingPlan(false);
       setDetectedModel(null);
       setAvailableStock(null);
       setPickPlan(null);
       return;
     }
+
+    quickAbortControllerRef.current?.abort();
+    const controller = new AbortController();
+    quickAbortControllerRef.current = controller;
 
     try {
       setIsCheckingStock(true);
@@ -497,12 +550,19 @@ export default function PickWorkstationPage() {
         lockedBins?: BinLockInfo[];
         data?: AvailableInventoryItem[];
         lockedData?: AvailableInventoryItem[];
-      }>('/put/find-by-model-and-qty', {
-        partNumber: clean,
-        quantity: qty,
-        page: 1,
-        size: Math.min(maxPickQuantityRef.current, Math.max(1, qty)),
-      });
+      }>(
+        '/put/find-by-model-and-qty',
+        {
+          partNumber: clean,
+          quantity: qty,
+          page: 1,
+          size: Math.min(maxPickQuantityRef.current, Math.max(1, qty)),
+          compact: true,
+        },
+        { signal: controller.signal }
+      );
+
+      if (controller.signal.aborted) return;
 
       const totalItems = res?.totalItems ?? res?.availableCount ?? 0;
       const modelNum = res?.resolvedModelNumber || clean;
@@ -560,6 +620,7 @@ export default function PickWorkstationPage() {
         setPickingBinHuIds([]);
       }
     } catch (err) {
+      if (err instanceof Error && err.name === 'AbortError') return;
       console.error('Error fetching stock plan:', err);
       lastLoadedPlanKeyRef.current = null;
       setAvailableStock(0);
@@ -570,8 +631,10 @@ export default function PickWorkstationPage() {
       setSelectionLimitNotice('');
       setPickingBinHuIds([]);
     } finally {
-      setIsCheckingStock(false);
-      setIsLoadingPlan(false);
+      if (quickAbortControllerRef.current === controller) {
+        setIsCheckingStock(false);
+        setIsLoadingPlan(false);
+      }
     }
   }, [fetchActiveBinLocks]);
 
@@ -690,77 +753,130 @@ export default function PickWorkstationPage() {
   // -------------------------------------------------------------
   // Mode 2: Auto-Load Inventory Checklist & Derived Selected-Bins Plan
   // -------------------------------------------------------------
-  const loadInventoryAuto = useCallback(async (raw: string) => {
-    const clean = raw.trim();
-    if (!clean || clean.length < 2) {
-      setInventoryList([]);
-      setResolvedSelectModel(null);
-      setSelectedSerialNumbers([]);
-      selectPickedBinsRef.current = {};
-      setSelectPickedBins({});
-      setSelectPartialSerialsByBin({});
-      setSelectSelectedBinHuIds([]);
-      setSelectSessionFinished(false);
-      return;
-    }
+  const loadInventoryAuto = useCallback(
+    async (
+      raw: string,
+      options?: { preserveSelection?: boolean; force?: boolean }
+    ) => {
+      const clean = raw.trim();
+      const preserveSelection = Boolean(options?.preserveSelection);
 
-    try {
-      setIsLoadingInventory(true);
-      setErrorMsg('');
-      setFeedback(null);
-
-      const res = await apiPost<{
-        resolvedModelNumber?: string;
-        data?: AvailableInventoryItem[];
-      }>('/put/find-by-model-and-qty', {
-        partNumber: clean,
-        quantity: 0,
-        page: 1,
-        size: HARD_MAX_PICK_QUANTITY,
-      });
-
-      const model = res?.resolvedModelNumber || clean;
-      setResolvedSelectModel(model);
-      setSelectedSerialNumbers([]);
-      selectPickedBinsRef.current = {};
-      setSelectPickedBins({});
-      setSelectPartialSerialsByBin({});
-      setSelectSelectedBinHuIds([]);
-      setSelectSessionFinished(false);
-
-      if (res?.data && res.data.length > 0) {
-        setInventoryList(res.data);
-        const seedMap: Record<string, BinLockInfo> = {};
-        for (const row of res.data) {
-          if (row.bin_lock && !row.bin_lock.is_mine && row.bin_lock.hu_id) {
-            seedMap[row.bin_lock.hu_id.toUpperCase()] = row.bin_lock;
-          }
+      if (!clean || clean.length < 2) {
+        selectAbortControllerRef.current?.abort();
+        selectAbortControllerRef.current = null;
+        loadedSelectQueryRef.current = null;
+        setIsLoadingInventory(false);
+        if (!preserveSelection) {
+          setInventoryList([]);
+          setSelectInventoryVersion((v) => v + 1);
+          setResolvedSelectModel(null);
+          setSelectedSerialNumbers([]);
+          selectPickedBinsRef.current = {};
+          setSelectPickedBins({});
+          setSelectPartialSerialsByBin({});
+          setSelectSelectedBinHuIds([]);
+          setSelectSessionFinished(false);
         }
-        applyOtherLockMap(seedMap);
-        void fetchActiveBinLocks();
-
-        const eligibleCount = res.data.filter(
-          (it) =>
-            it.pick_status !== 'HOLD' &&
-            !(it.bin_lock && !it.bin_lock.is_mine)
-        ).length;
-        const maxAllowed = Math.min(maxPickQuantityRef.current, Math.max(1, eligibleCount));
-        const clampedTarget = Math.min(Math.max(1, selectTargetQtyRef.current), maxAllowed);
-        selectTargetQtyRef.current = clampedTarget;
-        setSelectTargetQty(clampedTarget);
-        setSelectTargetInput(String(clampedTarget));
-      } else {
-        setInventoryList([]);
-        selectTargetQtyRef.current = 1;
-        setSelectTargetQty(1);
-        setSelectTargetInput('1');
+        return;
       }
-    } catch {
-      setInventoryList([]);
-    } finally {
-      setIsLoadingInventory(false);
-    }
-  }, [applyOtherLockMap, fetchActiveBinLocks]);
+
+      if (!options?.force && loadedSelectQueryRef.current === clean) {
+        return;
+      }
+
+      selectAbortControllerRef.current?.abort();
+      const controller = new AbortController();
+      selectAbortControllerRef.current = controller;
+
+      try {
+        setIsLoadingInventory(true);
+        if (!preserveSelection) {
+          setErrorMsg('');
+          setFeedback(null);
+        }
+
+        const res = await apiPost<{
+          resolvedModelNumber?: string;
+          data?: AvailableInventoryItem[];
+        }>(
+          '/put/find-by-model-and-qty',
+          {
+            partNumber: clean,
+            quantity: 0,
+            page: 1,
+            size: HARD_MAX_PICK_QUANTITY,
+            compact: true,
+            includeMeta: true,
+          },
+          { signal: controller.signal }
+        );
+
+        if (controller.signal.aborted) return;
+
+        loadedSelectQueryRef.current = clean;
+        const model = res?.resolvedModelNumber || clean;
+        setResolvedSelectModel(model);
+
+        if (!preserveSelection) {
+          setSelectedSerialNumbers([]);
+          selectPickedBinsRef.current = {};
+          setSelectPickedBins({});
+          setSelectPartialSerialsByBin({});
+          setSelectSelectedBinHuIds([]);
+          setSelectSessionFinished(false);
+        }
+
+        if (res?.data && res.data.length > 0) {
+          setInventoryList(res.data);
+          setSelectInventoryVersion((v) => v + 1);
+          const seedMap: Record<string, BinLockInfo> = {};
+          for (const row of res.data) {
+            if (row.bin_lock && !row.bin_lock.is_mine && row.bin_lock.hu_id) {
+              seedMap[row.bin_lock.hu_id.toUpperCase()] = row.bin_lock;
+            }
+          }
+          if (Object.keys(seedMap).length > 0) {
+            applyOtherLockMap(seedMap);
+          }
+          void fetchActiveBinLocks();
+
+          if (!preserveSelection) {
+            const eligibleCount = res.data.filter(
+              (it) =>
+                it.pick_status !== 'HOLD' &&
+                !(it.bin_lock && !it.bin_lock.is_mine)
+            ).length;
+            const maxAllowed = Math.min(maxPickQuantityRef.current, Math.max(1, eligibleCount));
+            const clampedTarget = Math.min(Math.max(1, selectTargetQtyRef.current), maxAllowed);
+            selectTargetQtyRef.current = clampedTarget;
+            setSelectTargetQty(clampedTarget);
+            setSelectTargetInput(String(clampedTarget));
+          }
+        } else if (!preserveSelection) {
+          setInventoryList([]);
+          setSelectInventoryVersion((v) => v + 1);
+          selectTargetQtyRef.current = 1;
+          setSelectTargetQty(1);
+          setSelectTargetInput('1');
+        }
+      } catch (err) {
+        if (err instanceof Error && err.name === 'AbortError') return;
+        if (!preserveSelection) {
+          setInventoryList([]);
+          setSelectInventoryVersion((v) => v + 1);
+        }
+      } finally {
+        if (selectAbortControllerRef.current === controller) {
+          setIsLoadingInventory(false);
+        }
+      }
+    },
+    [applyOtherLockMap, fetchActiveBinLocks]
+  );
+
+  useEffect(() => {
+    loadInventoryAutoRef.current = loadInventoryAuto;
+  }, [loadInventoryAuto]);
 
   const handleSelectModelInputChange = (val: string) => {
     clearPickWorkstationSession();
@@ -769,9 +885,16 @@ export default function PickWorkstationPage() {
     }
     setSelectModelInput(val);
     if (autoCheckTimeoutRef.current) clearTimeout(autoCheckTimeoutRef.current);
+
+    if (val.trim().length < 2) {
+      void loadInventoryAuto(val);
+      return;
+    }
+
+    selectAbortControllerRef.current?.abort();
     autoCheckTimeoutRef.current = setTimeout(() => {
-      loadInventoryAuto(val);
-    }, 400);
+      void loadInventoryAuto(val);
+    }, 350);
   };
 
   const eligibleInventoryCount = useMemo(
@@ -800,11 +923,20 @@ export default function PickWorkstationPage() {
     return set;
   }, [selectPickedBins, selectPartialSerialsByBin]);
 
+  const selectedSerialSet = useMemo(
+    () => new Set(selectedSerialNumbers),
+    [selectedSerialNumbers]
+  );
+
+  const selectedSerialUpperSet = useMemo(
+    () => new Set(selectedSerialNumbers.map((s) => s.toUpperCase())),
+    [selectedSerialNumbers]
+  );
+
   const selectPickPlan = useMemo<PickPlanResponse | null>(() => {
-    if (!resolvedSelectModel || selectedSerialNumbers.length === 0) return null;
-    const selectedSet = new Set(selectedSerialNumbers.map((s) => s.toUpperCase()));
+    if (!resolvedSelectModel || selectedSerialUpperSet.size === 0) return null;
     const selectedItems = inventoryList.filter((it) =>
-      selectedSet.has(it.serial_number.toUpperCase())
+      selectedSerialUpperSet.has(it.serial_number.toUpperCase())
     );
     if (selectedItems.length === 0) return null;
     return buildPickPlanFromItems(
@@ -813,7 +945,7 @@ export default function PickWorkstationPage() {
       selectedItems.length,
       inventoryList.length
     );
-  }, [resolvedSelectModel, selectedSerialNumbers, inventoryList]);
+  }, [resolvedSelectModel, selectedSerialUpperSet, inventoryList]);
 
   const effectiveSelectSelectedBinHuIds = useMemo(() => {
     if (!selectPickPlan) return [];
@@ -891,54 +1023,82 @@ export default function PickWorkstationPage() {
     });
   };
 
-  const handleToggleSelectSerial = (item: AvailableInventoryItem) => {
-    if (isProcessing) return;
-    if (item.pick_status === 'HOLD') {
-      setErrorMsg(`Serial ${item.serial_number} is ON HOLD in MES and cannot be picked.`);
-      return;
-    }
-    const otherLock = getOtherLockForHuId(item.handling_unit?.hu_id);
-    if (otherLock) {
-      const owner = otherLock.locked_by_name || otherLock.locked_by_user_id || 'another operator';
-      setErrorMsg(
-        `Bin ${item.handling_unit?.hu_id} is currently being worked on by ${owner} — select serials from another bin.`
-      );
-      return;
-    }
-    if (selectPickedSerialSet.has(item.serial_number.toUpperCase())) {
-      return;
-    }
-    setSelectSessionFinished(false);
-    setErrorMsg('');
-    setSelectedSerialNumbers((prev) => {
-      if (prev.includes(item.serial_number)) {
-        const next = prev.filter((s) => s !== item.serial_number);
-        pruneAndReleaseUnrepresentedSelectBins(next);
-        return next;
+  const selectPickedSerialSetRef = useRef<Set<string>>(new Set());
+  useEffect(() => {
+    selectPickedSerialSetRef.current = selectPickedSerialSet;
+  }, [selectPickedSerialSet]);
+
+  const handleToggleSelectSerial = useCallback(
+    (item: AvailableInventoryItem) => {
+      if (isProcessing) return;
+      if (item.pick_status === 'HOLD') {
+        setErrorMsg(`Serial ${item.serial_number} is ON HOLD in MES and cannot be picked.`);
+        return;
       }
-      if (prev.length >= selectTargetQty) {
-        return prev;
+      const otherLock = getOtherLockForHuId(item.handling_unit?.hu_id);
+      if (otherLock) {
+        const owner = otherLock.locked_by_name || otherLock.locked_by_user_id || 'another operator';
+        setErrorMsg(
+          `Bin ${item.handling_unit?.hu_id} is currently being worked on by ${owner} — select serials from another bin.`
+        );
+        return;
       }
-      return [...prev, item.serial_number];
-    });
-  };
+      if (selectPickedSerialSetRef.current.has(item.serial_number.toUpperCase())) {
+        return;
+      }
+      setSelectSessionFinished(false);
+      setErrorMsg('');
+      setSelectedSerialNumbers((prev) => {
+        if (prev.includes(item.serial_number)) {
+          const next = prev.filter((s) => s !== item.serial_number);
+          pruneAndReleaseUnrepresentedSelectBins(next);
+          return next;
+        }
+        if (prev.length >= selectTargetQtyRef.current) {
+          return prev;
+        }
+        return [...prev, item.serial_number];
+      });
+    },
+    [isProcessing, getOtherLockForHuId, pruneAndReleaseUnrepresentedSelectBins]
+  );
+
+  const indexedInventory = useMemo(
+    () =>
+      inventoryList.map((item) => ({
+        item,
+        searchText: [
+          item.serial_number,
+          item.revision?.trim() || 'N/A',
+          item.batch_id?.trim() || 'N/A',
+          item.family_text?.trim() || 'N/A',
+          item.process_status,
+          item.pick_status,
+          item.handling_unit?.hu_id,
+          item.handling_unit?.vlm_name,
+          item.handling_unit?.location_code,
+          item.compartment?.compartment_number != null
+            ? `#${item.compartment.compartment_number} ${item.compartment.compartment_number}`
+            : '',
+        ]
+          .filter(Boolean)
+          .join('\0')
+          .toLowerCase(),
+      })),
+    [inventoryList]
+  );
 
   const filteredInventory = useMemo(() => {
-    if (!inventorySearch.trim()) return inventoryList;
-    const query = inventorySearch.toLowerCase();
-    return inventoryList.filter(
-      (item) =>
-        item.serial_number.toLowerCase().includes(query) ||
-        (item.process_status && item.process_status.toLowerCase().includes(query)) ||
-        (item.pick_status && item.pick_status.toLowerCase().includes(query)) ||
-        (item.handling_unit?.hu_id && item.handling_unit.hu_id.toLowerCase().includes(query)) ||
-        (item.handling_unit?.vlm_name && item.handling_unit.vlm_name.toLowerCase().includes(query)) ||
-        (item.handling_unit?.location_code &&
-          item.handling_unit.location_code.toLowerCase().includes(query)) ||
-        (item.compartment?.compartment_number &&
-          String(item.compartment.compartment_number).includes(query))
-    );
-  }, [inventoryList, inventorySearch]);
+    const query = deferredInventorySearch.trim().toLowerCase();
+    if (!query) return inventoryList;
+    const matches: AvailableInventoryItem[] = [];
+    for (let i = 0; i < indexedInventory.length; i++) {
+      if (indexedInventory[i].searchText.includes(query)) {
+        matches.push(indexedInventory[i].item);
+      }
+    }
+    return matches;
+  }, [inventoryList, indexedInventory, deferredInventorySearch]);
 
   const handleSelectFirstN = () => {
     if (isProcessing) return;
@@ -1281,6 +1441,12 @@ export default function PickWorkstationPage() {
         };
       }
 
+      const shouldTrimSessionInventory =
+        pickMode === 'select' && inventoryList.length > 500;
+      const sessionInventoryList = shouldTrimSessionInventory
+        ? inventoryList.filter((it) => selectedSerialUpperSet.has(it.serial_number.toUpperCase()))
+        : inventoryList;
+
       savePickWorkstationSession({
         pickMode,
         barcodeInput,
@@ -1290,7 +1456,8 @@ export default function PickWorkstationPage() {
         selectModelInput,
         resolvedSelectModel,
         selectTargetQty,
-        inventoryList,
+        inventoryList: sessionInventoryList,
+        needsInventoryReload: shouldTrimSessionInventory,
         selectedSerialNumbers,
         pickPlan: activePlan,
         lockedExternalBins: pickMode === 'quick' ? lockedExternalBins : [],
@@ -1310,7 +1477,7 @@ export default function PickWorkstationPage() {
   };
 
   // Copy Bin ID helper
-  const copyTextToClipboard = async (text: string, key: string) => {
+  const copyTextToClipboard = useCallback(async (text: string, key: string) => {
     let copied = false;
     try {
       if (typeof navigator !== 'undefined' && navigator.clipboard && window.isSecureContext) {
@@ -1345,18 +1512,31 @@ export default function PickWorkstationPage() {
     } else {
       setErrorMsg('Clipboard copy failed in this browser.');
     }
-  };
+  }, []);
 
-  const handleCopyBinName = (rawHuId: string, scopeKey?: string) => {
-    const label = rawHuId === 'NO_BIN' ? 'Outside' : rawHuId;
-    void copyTextToClipboard(label, scopeKey || `bin:${rawHuId}`);
-  };
+  const handleCopySerialInList = useCallback(
+    (serialNumber: string) => {
+      void copyTextToClipboard(serialNumber, `m2-sn:${serialNumber}`);
+    },
+    [copyTextToClipboard]
+  );
+
+  const handleCopyBinName = useCallback(
+    (rawHuId: string, scopeKey?: string) => {
+      const label = rawHuId === 'NO_BIN' ? 'Outside' : rawHuId;
+      void copyTextToClipboard(label, scopeKey || `bin:${rawHuId}`);
+    },
+    [copyTextToClipboard]
+  );
 
   const handleCopyFilteredInventory = () => {
     if (filteredInventory.length === 0) return;
     const cleanCell = (val: string) => val.replace(/[\t\r\n]+/g, ' ').trim();
-    const header = 'Serial Number\tModel\tBin ID\tSlot\tStatus';
+    const header = 'Serial Number\tModel\tRevision\tBatch ID\tFamily\tBin ID\tSlot\tStatus';
     const rows = filteredInventory.map((item) => {
+      const revisionLabel = item.revision?.trim() || 'N/A';
+      const batchLabel = item.batch_id?.trim() || 'N/A';
+      const familyLabel = item.family_text?.trim() || 'N/A';
       const binLabel = item.handling_unit?.hu_id || 'Outside';
       const slotLabel = item.compartment?.compartment_number
         ? `#${item.compartment.compartment_number}`
@@ -1369,6 +1549,9 @@ export default function PickWorkstationPage() {
       return [
         cleanCell(item.serial_number),
         cleanCell(item.model_number || resolvedSelectModel || ''),
+        cleanCell(revisionLabel),
+        cleanCell(batchLabel),
+        cleanCell(familyLabel),
         cleanCell(binLabel),
         cleanCell(slotLabel),
         cleanCell(statusLabel),
@@ -1806,49 +1989,6 @@ export default function PickWorkstationPage() {
           border-color: #d97706;
         }
 
-        .inventory-table-container {
-          max-height: 280px;
-          overflow-y: auto;
-          border: 1px solid #e2e8f0;
-          border-radius: 8px;
-          background: #ffffff;
-        }
-
-        .inventory-row {
-          display: flex;
-          align-items: center;
-          padding: 8px 12px;
-          border-bottom: 1px solid #f1f5f9;
-          gap: 10px;
-          font-size: 12.5px;
-          cursor: pointer;
-          transition: background 0.1s ease;
-        }
-
-        .inventory-row:hover {
-          background: #f8fafc;
-        }
-
-        .inventory-row.selected {
-          background: #fffbeb;
-          border-left: 3px solid #d97706;
-        }
-
-        .inventory-row.picked-done {
-          background: #f0fdf4;
-          border-left: 3px solid #16a34a;
-          cursor: default;
-        }
-
-        .inventory-row.limit-disabled {
-          opacity: 0.55;
-          cursor: not-allowed;
-        }
-
-        .inventory-row.limit-disabled:hover {
-          background: transparent;
-        }
-
         .btn-pick-execute {
           background: linear-gradient(135deg, #d97706 0%, #b45309 100%);
           color: #ffffff;
@@ -2191,7 +2331,12 @@ export default function PickWorkstationPage() {
                 </div>
 
                 <div className="field-input-box">
-                  <Barcode size={18} className="field-icon" />
+                  <span
+                    className="field-icon d-inline-flex align-items-center"
+                    style={{ pointerEvents: 'none' }}
+                  >
+                    <Barcode size={18} />
+                  </span>
                   <input
                     ref={barcodeInputRef}
                     type="text"
@@ -2431,7 +2576,12 @@ export default function PickWorkstationPage() {
               </div>
 
               <div className="field-input-box">
-                <Search size={18} className="field-icon" />
+                <span
+                  className="field-icon d-inline-flex align-items-center"
+                  style={{ pointerEvents: 'none' }}
+                >
+                  <Search size={18} />
+                </span>
                 <input
                   ref={selectModelInputRef}
                   type="text"
@@ -2439,6 +2589,13 @@ export default function PickWorkstationPage() {
                   placeholder="Enter model number (e.g. SA005157)..."
                   value={selectModelInput}
                   onChange={(e) => handleSelectModelInputChange(e.target.value)}
+                  onKeyDown={(e) => {
+                    if (e.key === 'Enter') {
+                      e.preventDefault();
+                      if (autoCheckTimeoutRef.current) clearTimeout(autoCheckTimeoutRef.current);
+                      void loadInventoryAuto(selectModelInput, { force: true });
+                    }
+                  }}
                   disabled={isProcessing}
                   autoFocus
                 />
@@ -2634,245 +2791,35 @@ export default function PickWorkstationPage() {
                 </div>
 
                 <div className="field-input-box">
-                  <Search size={14} className="field-icon" />
+                  <span
+                    className="field-icon d-inline-flex align-items-center"
+                    style={{ pointerEvents: 'none' }}
+                  >
+                    <Search size={14} />
+                  </span>
                   <input
                     type="text"
                     className="field-input"
-                    placeholder="Filter serials, bin ID, VLM (K09), status (HOLD / RTN) or slot..."
+                    placeholder="Filter serials, revision, batch, family, bin ID, VLM (K09), status (HOLD / RTN) or slot..."
                     value={inventorySearch}
                     onChange={(e) => setInventorySearch(e.target.value)}
                     style={{ height: '34px', fontSize: '12px' }}
                   />
                 </div>
 
-                <div className="inventory-table-container">
-                  {filteredInventory.map((item) => {
-                    const isSelected = selectedSerialNumbers.includes(item.serial_number);
-                    const isAlreadyPicked = selectPickedSerialSet.has(
-                      item.serial_number.toUpperCase()
-                    );
-                    const isHold = item.pick_status === 'HOLD';
-                    const otherLock = getOtherLockForHuId(item.handling_unit?.hu_id);
-                    const isLockedByOther = Boolean(otherLock);
-                    const lockOwnerName =
-                      otherLock?.locked_by_name || otherLock?.locked_by_user_id || 'Another operator';
-                    const isLockedAtLimit =
-                      !isSelected &&
-                      !isAlreadyPicked &&
-                      (isHold || isLockedByOther || selectedSerialNumbers.length >= selectTargetQty);
-
-                    return (
-                      <div
-                        key={item.serial_number}
-                        className={`inventory-row ${
-                          isAlreadyPicked ? 'picked-done' : isSelected ? 'selected' : ''
-                        } ${isLockedAtLimit ? 'limit-disabled' : ''} ${
-                          isHold ? 'border-danger-subtle' : ''
-                        }`}
-                        style={
-                          isLockedByOther && !isAlreadyPicked
-                            ? { borderLeft: '3px solid #ea580c', background: '#fff7ed' }
-                            : undefined
-                        }
-                        onClick={() => handleToggleSelectSerial(item)}
-                        title={
-                          isAlreadyPicked
-                            ? 'Already picked in this session'
-                            : isLockedByOther
-                            ? `Bin ${item.handling_unit?.hu_id} is currently being worked on by ${lockOwnerName}`
-                            : isHold
-                            ? 'Serial is ON HOLD in MES and cannot be picked'
-                            : isLockedAtLimit
-                            ? `Target limit reached (${selectTargetQty}). Uncheck a serial or increase Target.`
-                            : undefined
-                        }
-                      >
-                        <div
-                          className={`${
-                            isAlreadyPicked
-                              ? 'text-success'
-                              : isLockedAtLimit
-                              ? 'text-secondary'
-                              : 'text-primary'
-                          } flex-shrink-0`}
-                        >
-                          {isAlreadyPicked ? (
-                            <Check size={16} />
-                          ) : isLockedByOther ? (
-                            <Lock size={15} style={{ color: '#c2410c' }} />
-                          ) : isSelected ? (
-                            <CheckSquare size={16} />
-                          ) : (
-                            <Square size={16} />
-                          )}
-                        </div>
-
-                        <div className="d-flex align-items-center gap-1 flex-1 flex-wrap">
-                          <span
-                            className="font-monospace fw-bold text-dark"
-                            style={isAlreadyPicked ? { textDecoration: 'line-through', color: '#15803d' } : undefined}
-                          >
-                            {item.serial_number}
-                          </span>
-                          <button
-                            type="button"
-                            className={`btn-inline-copy ${
-                              copiedKey === `m2-sn:${item.serial_number}` ? 'copied' : ''
-                            }`}
-                            onClick={(e) => {
-                              e.stopPropagation();
-                              void copyTextToClipboard(
-                                item.serial_number,
-                                `m2-sn:${item.serial_number}`
-                              );
-                            }}
-                            title={`Copy Serial (${item.serial_number})`}
-                            aria-label={`Copy Serial ${item.serial_number}`}
-                          >
-                            {copiedKey === `m2-sn:${item.serial_number}` ? (
-                              <Check size={11} />
-                            ) : (
-                              <Copy size={11} />
-                            )}
-                          </button>
-
-                          {isAlreadyPicked && (
-                            <span
-                              className="badge bg-success-subtle text-success border border-success-subtle py-0 px-1"
-                              style={{ fontSize: '10px', fontWeight: 700 }}
-                            >
-                              PICKED ✓
-                            </span>
-                          )}
-
-                          {isLockedByOther && !isAlreadyPicked && (
-                            <span
-                              className="badge d-inline-flex align-items-center gap-1 py-0 px-1"
-                              style={{
-                                fontSize: '10px',
-                                backgroundColor: '#ffedd5',
-                                color: '#c2410c',
-                                border: '1px solid #fdba74',
-                                borderRadius: '4px',
-                                fontWeight: 700,
-                              }}
-                              title={`${lockOwnerName} is working on ${item.handling_unit?.hu_id}`}
-                            >
-                              <Lock size={10} />
-                              Working: {lockOwnerName}
-                            </span>
-                          )}
-
-                          {isHold && (
-                            <span
-                              className="badge d-inline-flex align-items-center gap-1 py-0 px-1"
-                              style={{
-                                fontSize: '10px',
-                                backgroundColor: '#fee2e2',
-                                color: '#b91c1c',
-                                border: '1px solid #fca5a5',
-                                borderRadius: '4px',
-                                fontWeight: 700,
-                              }}
-                              title="Serial is currently on HOLD in MES"
-                            >
-                              <AlertCircle size={10} />
-                              ON HOLD
-                            </span>
-                          )}
-
-                          {item.process_status &&
-                            item.process_status.toUpperCase().includes('RTN') && (
-                              <span
-                                className="badge d-inline-flex align-items-center gap-1 py-0 px-1"
-                                style={{
-                                  fontSize: '10px',
-                                  backgroundColor: '#f3e8ff',
-                                  color: '#7e22ce',
-                                  border: '1px solid #d8b4fe',
-                                  borderRadius: '4px',
-                                  fontWeight: 600,
-                                }}
-                                title="Kanban Return Flow"
-                              >
-                                <RotateCcw size={10} />
-                                KANBAN-RTN
-                              </span>
-                            )}
-
-                          {item.process_status &&
-                            (item.process_status.toUpperCase() === 'KANBAN_IN' ||
-                              item.process_status.toUpperCase() === 'KANBAN-IN') &&
-                            !isHold && (
-                              <span
-                                className="badge d-inline-flex align-items-center gap-1 py-0 px-1"
-                                style={{
-                                  fontSize: '10px',
-                                  backgroundColor: '#eff6ff',
-                                  color: '#1d4ed8',
-                                  border: '1px solid #bfdbfe',
-                                  borderRadius: '4px',
-                                  fontWeight: 500,
-                                }}
-                              >
-                                KANBAN-IN
-                              </span>
-                            )}
-                        </div>
-
-                        <div
-                          className="d-flex align-items-center gap-1 text-muted"
-                          style={{ fontSize: '11px' }}
-                        >
-                          <MapPin size={11} />
-                          <span>
-                            {item.handling_unit?.hu_id || 'Outside'} (Slot #
-                            {item.compartment?.compartment_number || '-'})
-                          </span>
-                          {item.handling_unit?.vlm_name && (
-                            <span
-                              className="badge"
-                              style={{
-                                fontSize: '9.5px',
-                                padding: '1px 5px',
-                                background: '#eff6ff',
-                                color: '#1d4ed8',
-                                border: '1px solid #bfdbfe',
-                                fontWeight: 800,
-                              }}
-                              title={item.handling_unit.location_code || item.handling_unit.vlm_name}
-                            >
-                              {item.handling_unit.vlm_name}
-                            </span>
-                          )}
-                          {item.handling_unit?.hu_id && (
-                            <button
-                              type="button"
-                              className={`btn-inline-copy ${
-                                copiedKey === `m2-bin:${item.serial_number}` ? 'copied' : ''
-                              }`}
-                              onClick={(e) => {
-                                e.stopPropagation();
-                                handleCopyBinName(
-                                  item.handling_unit!.hu_id!,
-                                  `m2-bin:${item.serial_number}`
-                                );
-                              }}
-                              title={`Copy Bin ID (${item.handling_unit.hu_id})`}
-                              aria-label={`Copy Bin ID ${item.handling_unit.hu_id}`}
-                            >
-                              {copiedKey === `m2-bin:${item.serial_number}` ? (
-                                <Check size={11} />
-                              ) : (
-                                <Copy size={11} />
-                              )}
-                            </button>
-                          )}
-                        </div>
-                      </div>
-                    );
-                  })}
-                </div>
+                <SelectableInventoryList
+                  key={`${selectInventoryVersion}:${deferredInventorySearch}`}
+                  items={filteredInventory}
+                  selectedSerialSet={selectedSerialSet}
+                  pickedSerialSet={selectPickedSerialSet}
+                  lockedBinsByOther={lockedBinsByOther}
+                  selectTargetQty={selectTargetQty}
+                  copiedKey={copiedKey}
+                  searchQuery={deferredInventorySearch}
+                  onToggleSelect={handleToggleSelectSerial}
+                  onCopySerial={handleCopySerialInList}
+                  onCopyBin={handleCopyBinName}
+                />
               </div>
             )}
 

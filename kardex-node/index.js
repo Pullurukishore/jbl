@@ -245,6 +245,7 @@ async function startServerWithDbRetry() {
       await db.sequelize.query('CREATE INDEX IF NOT EXISTS idx_put_birth_date ON "put" (birth_date);').catch(() => { });
       await db.sequelize.query('CREATE INDEX IF NOT EXISTS idx_put_pick_status_scanned_at ON "put" (pick_status, scanned_at);').catch(() => { });
       await db.sequelize.query('CREATE INDEX IF NOT EXISTS idx_put_model_status ON "put" (model_number, pick_status);').catch(() => { });
+      await db.sequelize.query('CREATE INDEX IF NOT EXISTS idx_put_model_unpicked_birth ON "put" (model_number, birth_date ASC) WHERE pick_id IS NULL;').catch(() => { });
       await db.sequelize.query('CREATE INDEX IF NOT EXISTS idx_put_handling_unit_id ON "put" (handling_unit_id);').catch(() => { });
       await db.sequelize.query('CREATE INDEX IF NOT EXISTS idx_put_compartment_id ON "put" (compartment_id);').catch(() => { });
       await db.sequelize.query('CREATE INDEX IF NOT EXISTS idx_put_pick_id ON "put" (pick_id);').catch(() => { });

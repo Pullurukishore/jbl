@@ -12,6 +12,7 @@ export interface BinLockInfo {
   model_number?: string | null;
   lock_mode?: 'select' | 'layout' | string | null;
   expires_at: string;
+  updated_at?: string | null;
   is_own?: boolean;
   is_mine?: boolean;
 }
@@ -101,6 +102,7 @@ export interface SavedPickWorkstationSession {
   resolvedSelectModel?: string | null;
   selectTargetQty?: number;
   inventoryList?: AvailableInventoryItem[];
+  needsInventoryReload?: boolean;
   selectedSerialNumbers?: string[];
   pickPlan: PickPlanResponse;
   lockedExternalBins?: PickPlanBin[];
@@ -346,7 +348,19 @@ export function savePickWorkstationSession(session: SavedPickWorkstationSession)
   try {
     window.sessionStorage.setItem(PICK_SESSION_STORAGE_KEY, JSON.stringify(session));
   } catch {
-    // Ignore storage quota errors
+    // Retry without full inventoryList if storage quota is exceeded
+    if (session.inventoryList && session.inventoryList.length > 0) {
+      try {
+        const slimSession: SavedPickWorkstationSession = {
+          ...session,
+          inventoryList: [],
+          needsInventoryReload: true,
+        };
+        window.sessionStorage.setItem(PICK_SESSION_STORAGE_KEY, JSON.stringify(slimSession));
+      } catch {
+        // Ignore storage quota errors
+      }
+    }
   }
 }
 

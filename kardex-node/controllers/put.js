@@ -1109,17 +1109,25 @@ exports.findByModelAndQty = asyncHandler(async (req, res) => {
             size = 5,
             partNumber,
             quantity = 0,
+            compact = false,
+            includeMeta = false,
         } = req.body;
 
+        const useCompact = compact === true || compact === 'true';
+        const reqQty = Number(quantity) || 0;
+        const includeMetadata =
+            includeMeta === true || includeMeta === 'true' || reqQty === 0;
         const cleanInput = String(partNumber || '').trim();
         let resolvedModelNumber = cleanInput;
         let isFromSerial = false;
         let seedSerial = null;
 
         if (cleanInput) {
-            // Check if input is a serial number
+            // Check if input is a serial number (raw attribute lookup avoids ORM hydration)
             const serialCheck = await db.put.findOne({
-                where: { serial_number: cleanInput }
+                attributes: ['model_number'],
+                where: { serial_number: cleanInput },
+                raw: true
             });
             if (serialCheck && serialCheck.model_number) {
                 resolvedModelNumber = serialCheck.model_number;
@@ -1133,9 +1141,7 @@ exports.findByModelAndQty = asyncHandler(async (req, res) => {
             pick_id: null
         };
 
-        const reqQty = Number(quantity) || 0;
         const { otherLockMap, lockedHuPkIds } = await getLockedHandlingUnitPksForOtherUsers(req.user);
-        const totalStockCount = await db.put.count({ where });
 
         const unlockedWhere = lockedHuPkIds.length > 0
             ? {
@@ -1147,15 +1153,9 @@ exports.findByModelAndQty = asyncHandler(async (req, res) => {
             }
             : where;
 
-        const unlockedCount = lockedHuPkIds.length > 0
-            ? await db.put.count({ where: unlockedWhere })
-            : totalStockCount;
-        const skippedLockedUnits = Math.max(0, totalStockCount - unlockedCount);
-
         // Mode 1 (quantity > 0): skip bins actively locked by other operators when allocating FIFO stock
         // Mode 2 (quantity === 0): return full list so UI can badge & disable locked bins cleanly
         const effectiveWhere = reqQty > 0 ? unlockedWhere : where;
-        const totalCount = reqQty > 0 ? unlockedCount : totalStockCount;
 
         const maxQueryLimit = Math.max(10000, parseInt(process.env.MAX_PICK_QUANTITY, 10) || 10000);
         const limit = Math.min(Math.max(Number(size) || 20, 1), maxQueryLimit);
@@ -1171,54 +1171,92 @@ exports.findByModelAndQty = asyncHandler(async (req, res) => {
             ]
             : [['birth_date', 'ASC']];
 
-        const rows = await db.put.findAll({
-            where: effectiveWhere,
-            include: [
-                { model: db.compartment, required: false },
-                { model: db.handling_unit, required: false }
-            ],
-            order: orderClause,
-            limit,
-            offset
-        });
+        const compactAttributes = [
+            'id',
+            'serial_number',
+            'model_number',
+            ...(includeMetadata ? ['revision', 'batch_id', 'family_text'] : []),
+            'birth_date',
+            'process_status',
+            'pick_status',
+            'handling_unit_id',
+            'compartment_id'
+        ];
 
-        const enrichedRows = rows.map((r) => {
-            const plain = typeof r.get === 'function' ? r.get({ plain: true }) : r;
-            const huKey = plain.handling_unit?.hu_id ? String(plain.handling_unit.hu_id).trim().toUpperCase() : null;
-            const lockInfo = huKey ? otherLockMap[huKey] || null : null;
-            return {
-                ...plain,
-                bin_lock: lockInfo
-            };
-        });
-
-        let lockedData = [];
-        if (reqQty > 0 && lockedHuPkIds.length > 0) {
-            const rawLockedRows = await db.put.findAll({
-                where: {
-                    ...where,
-                    handling_unit_id: { [Op.in]: lockedHuPkIds }
-                },
+        const queryOptions = useCompact
+            ? {
+                attributes: compactAttributes,
+                include: [
+                    { model: db.compartment, attributes: ['compartment_number'], required: false },
+                    { model: db.handling_unit, attributes: ['hu_id', 'storage_status', 'vlm_name', 'location_code'], required: false }
+                ]
+            }
+            : {
                 include: [
                     { model: db.compartment, required: false },
                     { model: db.handling_unit, required: false }
-                ],
-                order: [['birth_date', 'ASC']]
-            });
-            lockedData = rawLockedRows.map((r) => {
-                const plain = typeof r.get === 'function' ? r.get({ plain: true }) : r;
-                const huKey = plain.handling_unit?.hu_id ? String(plain.handling_unit.hu_id).trim().toUpperCase() : null;
-                return {
-                    ...plain,
-                    bin_lock: huKey ? otherLockMap[huKey] || null : null
-                };
-            });
-        }
+                ]
+            };
+
+        const formatInventoryRow = (r) => {
+            const hasCompartment = r.compartment && (
+                useCompact ? r.compartment.compartment_number != null : r.compartment.id != null
+            );
+            const hasHandlingUnit = r.handling_unit && (
+                useCompact ? Boolean(r.handling_unit.hu_id) : r.handling_unit.id != null
+            );
+            const huObj = hasHandlingUnit ? r.handling_unit : null;
+            const huKey = huObj?.hu_id ? String(huObj.hu_id).trim().toUpperCase() : null;
+            const lockInfo = huKey ? otherLockMap[huKey] || null : null;
+
+            const base = {
+                ...r,
+                compartment: hasCompartment ? r.compartment : null,
+                handling_unit: huObj,
+            };
+            if (!useCompact || lockInfo) {
+                base.bin_lock = lockInfo;
+            }
+            return base;
+        };
+
+        const [totalStockCount, unlockedCount, rows, rawLockedRows] = await Promise.all([
+            db.put.count({ where }),
+            lockedHuPkIds.length > 0 ? db.put.count({ where: unlockedWhere }) : Promise.resolve(null),
+            db.put.findAll({
+                ...queryOptions,
+                where: effectiveWhere,
+                order: orderClause,
+                limit,
+                offset,
+                raw: true,
+                nest: true
+            }),
+            reqQty > 0 && lockedHuPkIds.length > 0
+                ? db.put.findAll({
+                    ...queryOptions,
+                    where: {
+                        ...where,
+                        handling_unit_id: { [Op.in]: lockedHuPkIds }
+                    },
+                    order: [['birth_date', 'ASC']],
+                    raw: true,
+                    nest: true
+                })
+                : Promise.resolve([])
+        ]);
+
+        const effectiveUnlockedCount = unlockedCount === null ? totalStockCount : unlockedCount;
+        const skippedLockedUnits = Math.max(0, totalStockCount - effectiveUnlockedCount);
+        const totalCount = reqQty > 0 ? effectiveUnlockedCount : totalStockCount;
+
+        const enrichedRows = rows.map(formatInventoryRow);
+        const lockedData = rawLockedRows.map(formatInventoryRow);
 
         let message = null;
         if (totalStockCount === 0) {
             message = `No available inventory found for model "${resolvedModelNumber}".`;
-        } else if (reqQty > 0 && unlockedCount === 0 && skippedLockedUnits > 0) {
+        } else if (reqQty > 0 && effectiveUnlockedCount === 0 && skippedLockedUnits > 0) {
             message = `All ${totalStockCount} unit(s) for model "${resolvedModelNumber}" are currently locked by other operators.`;
         } else if (reqQty > 0 && skippedLockedUnits > 0 && totalCount < reqQty) {
             message = `Only ${totalCount} unlocked unit(s) available (${skippedLockedUnits} locked by other operators).`;
@@ -1238,7 +1276,7 @@ exports.findByModelAndQty = asyncHandler(async (req, res) => {
             totalItems: totalCount,
             availableCount: totalCount,
             totalStockCount,
-            unlockedCount,
+            unlockedCount: effectiveUnlockedCount,
             skippedLockedUnits,
             lockedBins: Object.values(otherLockMap)
         });
