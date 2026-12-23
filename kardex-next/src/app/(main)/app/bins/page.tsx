@@ -1409,7 +1409,7 @@ export default function BinsMasterPage() {
                                 >
                                   <Edit2 size={11} />
                                 </button>
-                                {occupied === 0 && (
+                                {occupied === 0 && hu.storage_status !== 'IN_KARDEX' && (
                                   <button
                                     type="button"
                                     className="btn-table-spec-action btn-table-spec-delete"

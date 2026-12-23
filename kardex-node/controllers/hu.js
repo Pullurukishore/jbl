@@ -7,6 +7,29 @@ const uuid4 = require('uuid4');
 const moment = require('moment');
 const { getBoardHistory, getPVStatusCheck, getWipBySerialNumber, updateBoardHistory, extractBoardMetadata } = require('../utils/api-call');
 
+const EMPTY_BIN_MATERIAL_SETTING_KEY = 'EMPTY_BIN_PLACEHOLDER_MATERIAL';
+const DEFAULT_EMPTY_BIN_MATERIAL = 'SA005157';
+
+/**
+ * Resolve the placeholder material name required by Kardex Power Pick CEU
+ * when generating a Quantity = 0 empty Handling Unit PUT order.
+ */
+async function resolveEmptyBinMaterialName(explicitMaterial) {
+    const manual = typeof explicitMaterial === 'string' ? explicitMaterial.trim() : '';
+    if (manual) return manual;
+
+    try {
+        if (db.app_setting) {
+            const setting = await db.app_setting.findOne({ where: { key: EMPTY_BIN_MATERIAL_SETTING_KEY } });
+            const configured = setting?.value ? String(setting.value).trim() : '';
+            if (configured) return configured;
+        }
+    } catch (_) { }
+
+    const envVal = process.env.EMPTY_BIN_MATERIAL ? String(process.env.EMPTY_BIN_MATERIAL).trim() : '';
+    return envVal || DEFAULT_EMPTY_BIN_MATERIAL;
+}
+
 // ─────────────────────────────────────────────────────────────────────────────
 // Helper: recalculate hu_status based on compartment states
 // ─────────────────────────────────────────────────────────────────────────────
@@ -945,19 +968,29 @@ exports.sendToKardex = asyncHandler(async (req, res) => {
     const occupiedCompartments = (hu.compartments || [])
         .filter(c => c.status === 'OCCUPIED')
         .sort((a, b) => a.compartment_number - b.compartment_number);
-    if (occupiedCompartments.length === 0) {
-        return res.status(400).json({ error: 'No occupied compartments. Cannot send empty HU to Kardex.' });
+    const isEmptyPut = occupiedCompartments.length === 0;
+
+    if (isEmptyPut && !hu.bin_type?.bin_name) {
+        return res.status(400).json({ error: 'Bin specification PPS code (bin_name) is required to send an empty bin to Kardex.' });
     }
 
     // Sequence number for this bin PUT order batch
     const nextSeq = (hu.put_order_seq || 0) + 1;
     const orderNumber = `${hu.hu_id}-PUT`;
-    const totalCount = occupiedCompartments.length;
+    const totalCount = isEmptyPut ? 1 : occupiedCompartments.length;
 
-    // Build file content: all rows in this PUT batch share <BIN>-PUT with total batch count
-    const lines = occupiedCompartments.map((c) => {
-        return `${orderNumber}|${hu.hu_id}@${c.compartment_number}|${c.material_name || ''}|1|${hu.bin_type ? hu.bin_type.bin_name : ''}|${c.serial_number || ''}|${hu.hu_id}|${totalCount}`;
-    });
+    let placeholderMaterial = null;
+    let lines;
+    if (isEmptyPut) {
+        // Power Pick allows Quantity = 0 PUT when PutLocation has HU=<hu>@1 and creates an empty Handling Unit with no stock added
+        placeholderMaterial = await resolveEmptyBinMaterialName(req.body?.materialName);
+        lines = [`${orderNumber}|${hu.hu_id}@1|${placeholderMaterial}|0|${hu.bin_type.bin_name}||${hu.hu_id}|1`];
+    } else {
+        // Build file content: all rows in this PUT batch share <BIN>-PUT with total batch count
+        lines = occupiedCompartments.map((c) => {
+            return `${orderNumber}|${hu.hu_id}@${c.compartment_number}|${c.material_name || ''}|1|${hu.bin_type ? hu.bin_type.bin_name : ''}|${c.serial_number || ''}|${hu.hu_id}|${totalCount}`;
+        });
+    }
     const fileContent = lines.join('\r\n');
     const timestamp = Date.now();
     const fileName = `PUT_${hu.hu_id}_${nextSeq}_${timestamp}.txt`;
@@ -1005,11 +1038,13 @@ exports.sendToKardex = asyncHandler(async (req, res) => {
     }
 
     return res.status(200).json({
-        message: 'HU sent to Kardex successfully.',
+        message: isEmptyPut ? 'Empty HU sent to Kardex successfully.' : 'HU sent to Kardex successfully.',
         orderNumber,
         orderRange: orderNumber,
         file: { name: fileName, path: uploadFilePath, id: fileRecord.id },
-        lineCount: lines.length
+        lineCount: lines.length,
+        isEmpty: isEmptyPut,
+        ...(isEmptyPut ? { placeholderMaterial } : {})
     });
 });
 

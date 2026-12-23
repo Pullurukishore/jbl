@@ -8,6 +8,7 @@ import { copyToClipboard } from '@/lib/clipboard';
 import { useAuth } from '@/context/AuthContext';
 import { HandlingUnit, Compartment } from '@/types/hu';
 import { HUStatusBadge } from '@/components/bins/HUStatusBadge';
+import { StorageStatusBadge } from '@/components/bins/StorageStatusBadge';
 import { CompartmentGrid } from '@/components/bins/CompartmentGrid';
 import { ScanModal } from '@/components/dashboard/ScanModal';
 import { SendToKardexModal } from '@/components/bins/SendToKardexModal';
@@ -249,23 +250,24 @@ export default function HUDetailPage({ params }: HUDetailPageProps) {
   const emptyCount = totalCount - occupiedCount - pickedCount;
   const fillPct = totalCount > 0 ? Math.round((occupiedCount / totalCount) * 100) : 0;
   const isBinFull = totalCount > 0 && emptyCount === 0;
+  const isEmptyBin = occupiedCount === 0;
   const isFloorBin = hu.storage_status === 'DRAFT' || hu.storage_status === 'OUTSIDE_KARDEX';
-  const canSendToKardex = canPut && occupiedCount > 0;
+  const canSendToKardex = canPut;
 
   // Distinguish newly scanned/unsent serial numbers vs units already included in a prior Kardex PUT order
   const unsentUnitsCount = occupiedCompartments.filter((c) => !c.put?.text_file_id).length;
   const alreadySentUnitsCount = occupiedCompartments.filter((c) => Boolean(c.put?.text_file_id)).length;
   const hasNewUnits = unsentUnitsCount > 0;
 
-  // It is ONLY considered a Resend if ALL occupied units in this bin have already been dispatched before,
-  // there are NO new units, and the bin has a recorded prior PUT dispatch.
+  // Treat a bin as already sent when currently stored IN_KARDEX (including empty bins)
+  // or when all occupied parts were previously dispatched via PUT without new scans.
   const isAlreadySent =
-    occupiedCount > 0 &&
-    !hasNewUnits &&
-    alreadySentUnitsCount > 0 &&
-    (hu.storage_status === 'IN_KARDEX' ||
-      hu.last_transaction === 'PUT' ||
-      Boolean(hu.put_order_seq && hu.put_order_seq > 0));
+    hu.storage_status === 'IN_KARDEX' ||
+    (occupiedCount > 0 &&
+      !hasNewUnits &&
+      alreadySentUnitsCount > 0 &&
+      (hu.last_transaction === 'PUT' ||
+        Boolean(hu.put_order_seq && hu.put_order_seq > 0)));
 
   const isLocked = !canPut;
 
@@ -683,6 +685,7 @@ export default function HUDetailPage({ params }: HUDetailPageProps) {
           )}
 
           <HUStatusBadge status={hu.hu_status} />
+          <StorageStatusBadge status={hu.storage_status} />
         </div>
 
         {/* Center: Inline Allocation Progress Meter */}
@@ -721,19 +724,21 @@ export default function HUDetailPage({ params }: HUDetailPageProps) {
             <button
               className={`btn btn-sm fw-bold d-flex align-items-center gap-1 ${isAlreadySent ? 'btn-warning' : 'btn-success'}`}
               onClick={handleInitiateSend}
-              disabled={occupiedCount === 0}
               title={
                 isAlreadySent
-                  ? 'All occupied parts were previously sent to Kardex. Click to initiate re-dispatch confirmation.'
-                  : hasNewUnits && alreadySentUnitsCount > 0
-                    ? `Transmit PUT order file to Kardex (${unsentUnitsCount} new part(s), ${alreadySentUnitsCount} previously sent)`
-                    : 'Transmit PUT order file and store bin in Kardex'
+                  ? isEmptyBin
+                    ? 'Empty bin is already marked IN_KARDEX. Click to initiate re-dispatch confirmation.'
+                    : 'All occupied parts were previously sent to Kardex. Click to initiate re-dispatch confirmation.'
+                  : isEmptyBin
+                    ? 'Transmit Empty Bin PUT file (Qty = 0) and store empty bin in Kardex'
+                    : hasNewUnits && alreadySentUnitsCount > 0
+                      ? `Transmit PUT order file to Kardex (${unsentUnitsCount} new part(s), ${alreadySentUnitsCount} previously sent)`
+                      : 'Transmit PUT order file and store bin in Kardex'
               }
               style={{
                 fontSize: '11.5px',
                 padding: '4px 12px',
                 borderRadius: '7px',
-                opacity: occupiedCount === 0 ? 0.6 : 1,
                 background: isAlreadySent
                   ? 'linear-gradient(135deg, #d97706 0%, #b45309 100%)'
                   : 'linear-gradient(135deg, #16a34a 0%, #15803d 100%)',
@@ -747,10 +752,14 @@ export default function HUDetailPage({ params }: HUDetailPageProps) {
               {isAlreadySent ? <RotateCw size={13} /> : <Send size={13} />}
               <span>
                 {isAlreadySent
-                  ? `Resend to Kardex (${occupiedCount})`
-                  : hasNewUnits && alreadySentUnitsCount > 0
-                    ? `Send to Kardex (${occupiedCount} • ${unsentUnitsCount} new)`
-                    : `Send to Kardex (${occupiedCount})`}
+                  ? isEmptyBin
+                    ? 'Resend Empty Bin to Kardex'
+                    : `Resend to Kardex (${occupiedCount})`
+                  : isEmptyBin
+                    ? 'Send Empty Bin to Kardex'
+                    : hasNewUnits && alreadySentUnitsCount > 0
+                      ? `Send to Kardex (${occupiedCount} • ${unsentUnitsCount} new)`
+                      : `Send to Kardex (${occupiedCount})`}
               </span>
             </button>
           )}
@@ -985,7 +994,9 @@ export default function HUDetailPage({ params }: HUDetailPageProps) {
               </div>
               <p className="mb-0" style={{ fontSize: '12.5px', color: '#78350f' }}>
                 Storage status is currently <strong>{hu.storage_status}</strong> and last transaction was <strong>{hu.last_transaction || 'PUT'}</strong>.
-                Resending will generate a <strong>new PUT sequence order batch</strong> and re-transmit all <strong>{occupiedCount} occupied part(s)</strong> to the Kardex PPS shuttle.
+                {isEmptyBin
+                  ? ' Resending will generate a new Empty Bin PUT sequence order (Qty = 0). If Power Pick still holds this Handling Unit in storage, pick it out first to avoid a duplicate Handling Unit error.'
+                  : <> Resending will generate a <strong>new PUT sequence order batch</strong> and re-transmit all <strong>{occupiedCount} occupied part(s)</strong> to the Kardex PPS shuttle.</>}
               </p>
             </div>
 
@@ -1012,7 +1023,9 @@ export default function HUDetailPage({ params }: HUDetailPageProps) {
               </div>
               <div className="d-flex justify-content-between">
                 <span className="text-muted">Occupied Parts to Dispatch:</span>
-                <strong className="text-success">{occupiedCount} parts</strong>
+                <strong className={isEmptyBin ? 'text-primary' : 'text-success'}>
+                  {isEmptyBin ? '0 parts (Empty Bin PUT · Qty = 0)' : `${occupiedCount} parts`}
+                </strong>
               </div>
               {hu.put_order_seq != null && (
                 <div className="d-flex justify-content-between">

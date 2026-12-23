@@ -1335,8 +1335,8 @@ export default function HUPutPage() {
 
                   const isAtStation =
                     hu.storage_status === 'DRAFT' || hu.storage_status === 'OUTSIDE_KARDEX';
-                  const canSendToKardex = isAtStation && occupied > 0;
                   const isInKardex = hu.storage_status === 'IN_KARDEX';
+                  const canSendToKardex = isAtStation;
 
                   // Dynamic gradient fill for progress gauge
                   const fillGradient =
@@ -1412,7 +1412,7 @@ export default function HUPutPage() {
                               >
                                 <Edit2 size={11} />
                               </button>
-                              {occupied === 0 && (
+                              {occupied === 0 && !isInKardex && (
                                 <button
                                   type="button"
                                   className="btn-table-spec-action btn-table-spec-delete"
@@ -1476,16 +1476,20 @@ export default function HUPutPage() {
                       {/* Operator Actions */}
                       <td>
                         <div className="single-line-actions">
-                          {/* Dispatch button if parts are loaded and bin is outside */}
+                          {/* Dispatch button when bin is outside Kardex (both empty and loaded bins) */}
                           {canSendToKardex && (
                             <button
                               type="button"
                               className="btn-dispatch-kardex"
                               onClick={() => setDispatchModalHU(hu)}
-                              title="Generate Kardex transfer file and dispatch bin"
+                              title={
+                                occupied > 0
+                                  ? 'Generate Kardex transfer file and dispatch bin'
+                                  : 'Generate empty-bin PUT file (Qty = 0) and store empty bin in Kardex'
+                              }
                             >
                               <Send size={12} />
-                              <span>Dispatch</span>
+                              <span>{occupied > 0 ? 'Dispatch' : 'Send Empty'}</span>
                             </button>
                           )}
 
@@ -1585,11 +1589,14 @@ export default function HUPutPage() {
           onClose={() => setDispatchModalHU(null)}
           hu={dispatchModalHU}
           onSuccess={(result) => {
-            const fileName = result?.fileName || result?.file_name;
+            const fileName = result?.file?.name || result?.fileName || result?.file_name;
+            const binLabel = result?.isEmpty
+              ? `Empty Handling Unit ${dispatchModalHU.hu_id}`
+              : `Handling Unit ${dispatchModalHU.hu_id}`;
             setSuccessBanner(
               fileName
-                ? `Handling Unit ${dispatchModalHU.hu_id} dispatched to Kardex shuttle! Transfer order file "${fileName}" created.`
-                : `Handling Unit ${dispatchModalHU.hu_id} dispatched to Kardex shuttle successfully.`
+                ? `${binLabel} dispatched to Kardex shuttle! Transfer order file "${fileName}" created.`
+                : `${binLabel} dispatched to Kardex shuttle successfully.`
             );
             setDispatchModalHU(null);
             fetchHUs(page, pageSize, searchQuery);

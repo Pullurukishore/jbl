@@ -29,6 +29,8 @@ interface SendResult {
   lineCount?: number;
   orderNumber?: string;
   orderRange?: string;
+  isEmpty?: boolean;
+  placeholderMaterial?: string;
   file?: { name: string; path?: string; id?: number };
 }
 
@@ -53,6 +55,7 @@ export const SendToKardexModal: React.FC<SendToKardexModalProps> = ({
   const [sending, setSending] = useState(false);
   const [error, setError] = useState('');
   const [copiedFile, setCopiedFile] = useState(false);
+  const [emptyMaterialName, setEmptyMaterialName] = useState('');
   const [sendResult, setSendResult] = useState<SendResult | null>(null);
 
   const handleClose = () => {
@@ -61,6 +64,7 @@ export const SendToKardexModal: React.FC<SendToKardexModalProps> = ({
     setError('');
     setSendResult(null);
     setCopiedFile(false);
+    setEmptyMaterialName('');
     onClose();
   };
 
@@ -73,12 +77,20 @@ export const SendToKardexModal: React.FC<SendToKardexModalProps> = ({
   const occupiedCompartments: Compartment[] = (hu.compartments || []).filter(
     (c) => c.status === 'OCCUPIED'
   );
+  const isEmptyBin = occupiedCompartments.length === 0;
 
   const handleSendToKardex = async () => {
     try {
       setSending(true);
       setError('');
-      const res = await apiPost<SendResult>(`/hu/${encodeURIComponent(hu.hu_id)}/send-to-kardex`);
+      const payload =
+        isEmptyBin && emptyMaterialName.trim()
+          ? { materialName: emptyMaterialName.trim() }
+          : undefined;
+      const res = await apiPost<SendResult>(
+        `/hu/${encodeURIComponent(hu.hu_id)}/send-to-kardex`,
+        payload
+      );
       setSendResult(res);
       setStep('sent');
       // Intentionally keep modal open on 'sent' step so operator clearly sees the success screen!
@@ -95,8 +107,12 @@ export const SendToKardexModal: React.FC<SendToKardexModalProps> = ({
     sendResult?.fileName ||
     `PUT_${hu.hu_id}.txt`;
 
+  const resolvedIsEmpty = sendResult?.isEmpty ?? isEmptyBin;
+
   const resolvedLineCount =
-    sendResult?.line_count ?? sendResult?.lineCount ?? occupiedCompartments.length;
+    sendResult?.line_count ??
+    sendResult?.lineCount ??
+    (resolvedIsEmpty ? 1 : occupiedCompartments.length);
 
   const resolvedOrderNumber =
     sendResult?.orderNumber || sendResult?.orderRange || `${hu.hu_id}-PUT`;
@@ -162,7 +178,9 @@ export const SendToKardexModal: React.FC<SendToKardexModalProps> = ({
               <div style={{ fontSize: '12px', color: isResend ? '#b45309' : '#64748b', marginTop: '1px' }}>
                 {isResend
                   ? 'Re-generating PUT file and re-transmitting to Kardex PPS'
-                  : 'Generate PUT file and store bin in Kardex'}
+                  : isEmptyBin
+                    ? 'Generate empty-bin PUT file (Qty = 0) and store bin in Kardex'
+                    : 'Generate PUT file and store bin in Kardex'}
               </div>
             </div>
           </div>
@@ -519,19 +537,68 @@ export const SendToKardexModal: React.FC<SendToKardexModalProps> = ({
               </div>
               <div className="info-row">
                 <span className="info-label">Occupied Slots to Send</span>
-                <span className="info-value" style={{ color: '#16a34a', fontWeight: 800 }}>
-                  {occupiedCompartments.length} / {(hu.compartments || []).length} parts
-                  {occupiedCompartments.some((c) => !c.put?.text_file_id) &&
-                    occupiedCompartments.some((c) => Boolean(c.put?.text_file_id)) && (
-                      <span style={{ fontSize: '11.5px', color: '#0369a1', marginLeft: '6px', fontWeight: 600 }}>
-                        ({occupiedCompartments.filter((c) => !c.put?.text_file_id).length} new)
-                      </span>
-                    )}
-                </span>
+                {isEmptyBin ? (
+                  <span className="info-value" style={{ color: '#0369a1', fontWeight: 800 }}>
+                    0 / {(hu.compartments || []).length} parts (Empty Bin PUT · Qty = 0)
+                  </span>
+                ) : (
+                  <span className="info-value" style={{ color: '#16a34a', fontWeight: 800 }}>
+                    {occupiedCompartments.length} / {(hu.compartments || []).length} parts
+                    {occupiedCompartments.some((c) => !c.put?.text_file_id) &&
+                      occupiedCompartments.some((c) => Boolean(c.put?.text_file_id)) && (
+                        <span style={{ fontSize: '11.5px', color: '#0369a1', marginLeft: '6px', fontWeight: 600 }}>
+                          ({occupiedCompartments.filter((c) => !c.put?.text_file_id).length} new)
+                        </span>
+                      )}
+                  </span>
+                )}
               </div>
             </div>
 
-            {occupiedCompartments.length > 0 && (
+            {isEmptyBin ? (
+              <div
+                style={{
+                  background: '#f0f9ff',
+                  border: '1.5px solid #bae6fd',
+                  borderRadius: '10px',
+                  padding: '12px 14px',
+                  display: 'flex',
+                  flexDirection: 'column',
+                  gap: '10px',
+                }}
+              >
+                <div style={{ fontSize: '12.5px', color: '#0c4a6e', lineHeight: 1.45 }}>
+                  <strong>Empty Bin Storage Mode (Quantity = 0):</strong> Generates a 1-line Handling Unit PUT order (
+                  <code>
+                    {`${hu.hu_id}-PUT|${hu.hu_id}@1|${emptyMaterialName.trim() || 'SA005157'}|0|${hu.bin_type?.bin_name || 'CON_BINC'}||${hu.hu_id}|1`}
+                  </code>
+                  ). Kardex will create and store the empty bin without adding material stock.
+                </div>
+                <div>
+                  <label
+                    htmlFor="empty-bin-material-input"
+                    style={{
+                      display: 'block',
+                      fontSize: '11.5px',
+                      fontWeight: 700,
+                      color: '#0369a1',
+                      marginBottom: '4px',
+                    }}
+                  >
+                    Power Pick Material Reference (Optional)
+                  </label>
+                  <input
+                    id="empty-bin-material-input"
+                    type="text"
+                    className="form-control form-control-sm font-monospace"
+                    value={emptyMaterialName}
+                    onChange={(e) => setEmptyMaterialName(e.target.value)}
+                    placeholder="Default: SA005157"
+                    disabled={sending}
+                  />
+                </div>
+              </div>
+            ) : (
               <div className="compartments-section">
                 <div className="compartments-header">
                   <Package size={12} style={{ display: 'inline', marginRight: '5px' }} />
@@ -580,7 +647,7 @@ export const SendToKardexModal: React.FC<SendToKardexModalProps> = ({
             <button
               className="btn-send-custom"
               onClick={handleSendToKardex}
-              disabled={sending || occupiedCompartments.length === 0}
+              disabled={sending}
               style={{
                 background: isResend
                   ? 'linear-gradient(135deg, #d97706 0%, #b45309 100%)'
@@ -598,10 +665,16 @@ export const SendToKardexModal: React.FC<SendToKardexModalProps> = ({
                 <Send size={17} />
               )}
               {sending
-                ? 'Generating PUT File...'
+                ? isEmptyBin
+                  ? 'Generating Empty Bin PUT File...'
+                  : 'Generating PUT File...'
                 : isResend
-                ? `Generate PUT File & Resend (${occupiedCompartments.length} Parts)`
-                : `Generate PUT File & Send (${occupiedCompartments.length} Parts)`}
+                  ? isEmptyBin
+                    ? 'Generate Empty Bin PUT File & Resend'
+                    : `Generate PUT File & Resend (${occupiedCompartments.length} Parts)`
+                  : isEmptyBin
+                    ? 'Generate Empty Bin PUT File & Send'
+                    : `Generate PUT File & Send (${occupiedCompartments.length} Parts)`}
             </button>
           </>
         )}
@@ -616,7 +689,9 @@ export const SendToKardexModal: React.FC<SendToKardexModalProps> = ({
             <div>
               <h3 className="success-title">Transmitted to Kardex Successfully!</h3>
               <p className="success-subtitle mt-1">
-                The machine PUT order file has been generated and placed into the Kardex PPS transmission queue.
+                {resolvedIsEmpty
+                  ? 'The empty-bin Handling Unit PUT order file (Qty = 0) has been generated and placed into the Kardex PPS transmission queue.'
+                  : 'The machine PUT order file has been generated and placed into the Kardex PPS transmission queue.'}
               </p>
             </div>
 
@@ -648,10 +723,12 @@ export const SendToKardexModal: React.FC<SendToKardexModalProps> = ({
 
               <div className="receipt-row">
                 <span className="receipt-label">
-                  <Package size={14} className="text-secondary" /> Parts Sent
+                  <Package size={14} className="text-secondary" /> {resolvedIsEmpty ? 'Dispatch Mode' : 'Parts Sent'}
                 </span>
                 <span className="receipt-value">
-                  {resolvedLineCount} Part{resolvedLineCount === 1 ? '' : 's'} Loaded
+                  {resolvedIsEmpty
+                    ? `Empty Bin (Qty = 0 · ${sendResult?.placeholderMaterial || emptyMaterialName.trim() || 'SA005157'})`
+                    : `${resolvedLineCount} Part${resolvedLineCount === 1 ? '' : 's'} Loaded`}
                 </span>
               </div>
 
