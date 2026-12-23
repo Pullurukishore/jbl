@@ -20,6 +20,9 @@ export interface AvailableInventoryItem {
   id: number;
   serial_number: string;
   model_number: string;
+  revision?: string | null;
+  batch_id?: string | null;
+  family_text?: string | null;
   birth_date?: string | null;
   process_status?: string | null;
   pick_status?: string | null;
@@ -41,6 +44,9 @@ export interface PickPlanItem {
   id: number;
   serial_number: string;
   model_number: string;
+  revision?: string | null;
+  batch_id?: string | null;
+  family_text?: string | null;
   compartment_number: number | null;
   compartment_id?: number | null;
   birth_date?: string | null;
@@ -146,6 +152,9 @@ export function buildPickPlanFromItems(
       id: item.id,
       serial_number: item.serial_number,
       model_number: item.model_number || modelNum,
+      revision: item.revision ?? null,
+      batch_id: item.batch_id ?? null,
+      family_text: item.family_text ?? null,
       compartment_number: compNum,
       compartment_id: item.compartment_id ?? null,
       birth_date: item.birth_date ?? null,
@@ -178,6 +187,9 @@ export interface PickQueueItem {
   compartment_number: number;
   serial_number: string;
   model_number: string;
+  revision?: string | null;
+  batch_id?: string | null;
+  family_text?: string | null;
   birth_date?: string | null;
   scanned_at?: string | null;
   pick_status?: string | null;
@@ -194,6 +206,9 @@ export interface CompletedPickRecord {
 interface CompartmentPutDetails {
   serial_number?: string;
   model_number?: string;
+  revision?: string | null;
+  batch_id?: string | null;
+  family_text?: string | null;
   birth_date?: string | null;
   scanned_at?: string | null;
   pick_status?: string | null;
@@ -275,6 +290,9 @@ export function classifyCompartments(
         compartment_number: comp.compartment_number,
         serial_number: serial,
         model_number: model,
+        revision: putDetails?.revision ?? null,
+        batch_id: putDetails?.batch_id ?? null,
+        family_text: putDetails?.family_text ?? null,
         birth_date: putDetails?.birth_date || null,
         scanned_at: putDetails?.scanned_at || null,
         pick_status: pickStatus,
@@ -285,6 +303,9 @@ export function classifyCompartments(
         compartment_number: comp.compartment_number,
         serial_number: serial,
         model_number: model,
+        revision: putDetails?.revision ?? null,
+        batch_id: putDetails?.batch_id ?? null,
+        family_text: putDetails?.family_text ?? null,
         birth_date: putDetails?.birth_date || null,
         scanned_at: putDetails?.scanned_at || null,
         pick_status: pickStatus,
@@ -301,6 +322,9 @@ export function classifyCompartments(
       compartment_number: comp.compartment_number,
       serial_number: serial,
       model_number: putDetails?.model_number || comp.material_name || 'OTHER',
+      revision: putDetails?.revision ?? null,
+      batch_id: putDetails?.batch_id ?? null,
+      family_text: putDetails?.family_text ?? null,
       birth_date: putDetails?.birth_date || null,
       scanned_at: putDetails?.scanned_at || null,
       pick_status: putDetails?.pick_status || 'AVAILABLE',

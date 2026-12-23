@@ -18,6 +18,9 @@ export interface Put {
   pv_status: PVStatus | null;
   process_status: ProcessStatus | null;
   model_number: string;
+  revision?: string | null;
+  batch_id?: string | null;
+  family_text?: string | null;
   text_file_downloaded: boolean;
   scanned_by: string;
   pick_status: PickStatus;

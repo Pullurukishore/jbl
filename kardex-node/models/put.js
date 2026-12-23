@@ -21,6 +21,18 @@ module.exports = (sequelize, DataTypes) => {
             type: DataTypes.STRING,
             allowNull: false,
         },
+        revision: {
+            type: DataTypes.STRING,
+            allowNull: true
+        },
+        batch_id: {
+            type: DataTypes.STRING,
+            allowNull: true
+        },
+        family_text: {
+            type: DataTypes.STRING,
+            allowNull: true
+        },
         text_file_downloaded: {
             type: DataTypes.BOOLEAN,
             allowNull: false,

@@ -223,12 +223,15 @@ function buildAgingQueryOptions(body = {}, { forceKanban = false } = {}) {
         }
     }
 
-    // 6. Search filter (serial or model)
+    // 6. Search filter (serial, model, revision, batch, or family)
     if (search && String(search).trim() !== '') {
         const trimmed = String(search).trim();
         whereClause[Op.or] = [
             { serial_number: { [likeOp]: `%${trimmed}%` } },
-            { model_number: { [likeOp]: `%${trimmed}%` } }
+            { model_number: { [likeOp]: `%${trimmed}%` } },
+            { revision: { [likeOp]: `%${trimmed}%` } },
+            { batch_id: { [likeOp]: `%${trimmed}%` } },
+            { family_text: { [likeOp]: `%${trimmed}%` } }
         ];
     }
 
@@ -346,7 +349,7 @@ function buildAgingQueryOptions(body = {}, { forceKanban = false } = {}) {
     }
 
     // 10. Sorting mapping
-    const allowedSort = ['scanned_at', 'pick_scanned_at', 'birth_date', 'serial_number', 'model_number', 'pick_status', 'scanned_by'];
+    const allowedSort = ['scanned_at', 'pick_scanned_at', 'birth_date', 'serial_number', 'model_number', 'revision', 'batch_id', 'family_text', 'pick_status', 'scanned_by'];
     const safeSortField = allowedSort.includes(sortField) ? sortField : 'scanned_at';
     const safeSortDir = sortDirection?.toUpperCase() === 'DESC' ? 'DESC' : 'ASC';
     const isPostgres = dialect === 'postgres';
@@ -616,6 +619,9 @@ exports.getSerialAgingList = asyncHandler(async (req, res) => {
                 id: r.id,
                 serial_number: r.serial_number,
                 model_number: r.model_number,
+                revision: r.revision || null,
+                batch_id: r.batch_id || null,
+                family_text: r.family_text || null,
                 process_status: r.process_status,
                 pick_status: r.pick_status,
                 pv_status: r.pv_status,
@@ -724,6 +730,9 @@ exports.getKanbanAgingList = asyncHandler(async (req, res) => {
                 id: r.id,
                 serial_number: r.serial_number,
                 model_number: r.model_number,
+                revision: r.revision || null,
+                batch_id: r.batch_id || null,
+                family_text: r.family_text || null,
                 process_status: r.process_status,
                 pick_status: r.pick_status,
                 pv_status: r.pv_status,
@@ -821,6 +830,9 @@ exports.getAgingExportData = asyncHandler(async (req, res) => {
                 id: r.id,
                 serial_number: r.serial_number,
                 model_number: r.model_number,
+                revision: r.revision || 'N/A',
+                batch_id: r.batch_id || 'N/A',
+                family_text: r.family_text || 'N/A',
                 hu_id: r.handling_unit?.hu_id || 'N/A',
                 bin_type: r.handling_unit?.bin_type?.bin_name || r.handling_unit?.bin_type?.name || 'N/A',
                 compartment_number: r.compartment?.compartment_number ?? 'N/A',
@@ -887,6 +899,9 @@ const EXPORT_COLUMNS = [
     { header: '#', key: 'row_num', width: 8 },
     { header: 'SERIAL NUMBER', key: 'serial_number', width: 22 },
     { header: 'MODEL NUMBER', key: 'model_number', width: 22 },
+    { header: 'REVISION', key: 'revision', width: 12 },
+    { header: 'BATCH ID', key: 'batch_id', width: 14 },
+    { header: 'FAMILY', key: 'family_text', width: 16 },
     { header: 'HU ID', key: 'hu_id', width: 13 },
     { header: 'COMPT', key: 'compt', width: 8 },
     { header: 'PROCESS', key: 'process', width: 14 },
@@ -952,6 +967,9 @@ function formatExportRowValues(r, rowIndex, now) {
         rowIndex,
         r.serial_number || 'N/A',
         r.model_number || 'N/A',
+        r.revision || 'N/A',
+        r.batch_id || 'N/A',
+        r.family_text || 'N/A',
         r['handling_unit.hu_id'] ?? r.handling_unit?.hu_id ?? 'N/A',
         compNum !== null && compNum !== undefined ? compNum : 'N/A',
         r.process_status || 'N/A',
@@ -990,6 +1008,9 @@ async function streamAgingRows(queryOptions, isClientConnected, onBatch) {
             'id',
             'serial_number',
             'model_number',
+            'revision',
+            'batch_id',
+            'family_text',
             'process_status',
             'pick_status',
             'pv_status',

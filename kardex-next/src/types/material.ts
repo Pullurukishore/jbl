@@ -11,6 +11,12 @@ export interface MaterialStats {
 
 export interface MaterialSummaryItem {
   model_number: string;
+  revision?: string | null;
+  batch_id?: string | null;
+  family_text?: string | null;
+  revisions?: string[];
+  batch_ids?: string[];
+  families?: string[];
   total_count: number;
   available_count: number;
   hold_count: number;
@@ -32,6 +38,9 @@ export interface MaterialSummaryResponse {
 
 export interface MaterialBinUnit {
   serial_number: string;
+  revision?: string | null;
+  batch_id?: string | null;
+  family_text?: string | null;
   compartment_number: number | string;
   pick_status: string;
   pv_status: string;
@@ -47,6 +56,9 @@ export interface MaterialBinLocation {
 export interface MaterialSerialItem {
   id: number;
   serial_number: string;
+  revision?: string | null;
+  batch_id?: string | null;
+  family_text?: string | null;
   pv_status: string;
   process_status: string;
   pick_status: string;

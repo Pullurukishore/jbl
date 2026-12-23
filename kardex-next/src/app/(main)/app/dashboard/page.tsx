@@ -959,7 +959,7 @@ export default function DashboardPage() {
                 ref={searchInputRef}
                 type="text"
                 className="form-control form-control-sm"
-                placeholder="Search serial, model, bin, PO, user..."
+                placeholder="Search serial, model, rev, batch, family, bin, PO, user..."
                 value={search}
                 onChange={(e) => setSearch(e.target.value)}
                 onKeyDown={handleSearchKeyDown}
@@ -1008,11 +1008,14 @@ export default function DashboardPage() {
               }
             />
           ) : (
-            <table className="table table-hover table-bordered align-middle" style={{ minWidth: '1200px' }}>
+            <table className="table table-hover table-bordered align-middle" style={{ minWidth: '1460px' }}>
               <thead>
                 <tr>
                   <th>Serial Number</th>
                   <th>Model Number</th>
+                  <th className="text-center">Revision</th>
+                  <th className="text-center">Batch ID</th>
+                  <th className="text-center">Family</th>
                   <th className="text-center">PV</th>
                   <th className="text-center">Process</th>
                   <th className="text-center">Birth Date</th>
@@ -1084,7 +1087,64 @@ export default function DashboardPage() {
                           </button>
                         </div>
                       ) : (
-                        '-'
+                        'N/A'
+                      )}
+                    </td>
+                    <td className="text-center" style={{ whiteSpace: 'nowrap' }}>
+                      {row.revision ? (
+                        <span
+                          className="badge"
+                          style={{
+                            background: '#f1f5f9',
+                            color: '#334155',
+                            border: '1px solid #cbd5e1',
+                            fontSize: '11px',
+                            fontWeight: 700,
+                            padding: '3px 7px',
+                          }}
+                        >
+                          {row.revision}
+                        </span>
+                      ) : (
+                        <span className="text-muted" style={{ fontSize: '12px' }}>N/A</span>
+                      )}
+                    </td>
+                    <td className="text-center" style={{ whiteSpace: 'nowrap' }}>
+                      {row.batch_id ? (
+                        <span
+                          className="badge font-monospace"
+                          style={{
+                            background: '#ecfeff',
+                            color: '#0e7490',
+                            border: '1px solid #a5f3fc',
+                            fontSize: '11px',
+                            fontWeight: 700,
+                            padding: '3px 7px',
+                          }}
+                        >
+                          {row.batch_id}
+                        </span>
+                      ) : (
+                        <span className="text-muted" style={{ fontSize: '12px' }}>N/A</span>
+                      )}
+                    </td>
+                    <td className="text-center" style={{ whiteSpace: 'nowrap' }}>
+                      {row.family_text ? (
+                        <span
+                          className="badge"
+                          style={{
+                            background: '#f0fdf4',
+                            color: '#15803d',
+                            border: '1px solid #bbf7d0',
+                            fontSize: '11px',
+                            fontWeight: 700,
+                            padding: '3px 7px',
+                          }}
+                        >
+                          {row.family_text}
+                        </span>
+                      ) : (
+                        <span className="text-muted" style={{ fontSize: '12px' }}>N/A</span>
                       )}
                     </td>
                     <td className="text-center">

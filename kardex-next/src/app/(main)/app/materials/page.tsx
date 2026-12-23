@@ -134,6 +134,9 @@ export default function MaterialsPage() {
       const exportData = materials.map((m, idx) => ({
         '#': idx + 1,
         'Model / Part Number': m.model_number,
+        'Revision': m.revision || 'N/A',
+        'Batch ID': m.batch_id || 'N/A',
+        'Family': m.family_text || 'N/A',
         'Stock Status': m.status,
         'Available Stock': m.available_count,
         'On Hold': m.hold_count,
@@ -590,11 +593,14 @@ export default function MaterialsPage() {
           </div>
         ) : materials.length > 0 ? (
           <div className="table-responsive">
-            <table className="table materials-table align-middle mb-0" style={{ minWidth: '880px' }}>
+            <table className="table materials-table align-middle mb-0" style={{ minWidth: '1160px' }}>
               <thead>
                 <tr>
-                  <th style={{ width: '260px' }}>Model / Part Number</th>
-                  <th style={{ width: '150px' }}>Stock Status</th>
+                  <th style={{ width: '240px' }}>Model / Part Number</th>
+                  <th style={{ width: '110px' }} className="text-center">Revision</th>
+                  <th style={{ width: '130px' }} className="text-center">Batch ID</th>
+                  <th style={{ width: '130px' }} className="text-center">Family</th>
+                  <th style={{ width: '140px' }}>Stock Status</th>
                   <th style={{ width: '170px' }}>Available Stock</th>
                   <th style={{ width: '130px' }}>On Hold</th>
                   <th style={{ width: '130px' }}>Dispatched</th>
@@ -638,6 +644,69 @@ export default function MaterialsPage() {
                             )}
                           </button>
                         </div>
+                      </td>
+
+                      {/* Revision */}
+                      <td className="text-center">
+                        {m.revision ? (
+                          <span
+                            className="badge"
+                            style={{
+                              background: '#f1f5f9',
+                              color: '#334155',
+                              border: '1px solid #cbd5e1',
+                              fontSize: '11px',
+                              fontWeight: 700,
+                            }}
+                            title={m.revision}
+                          >
+                            {m.revision}
+                          </span>
+                        ) : (
+                          <span className="text-muted small">N/A</span>
+                        )}
+                      </td>
+
+                      {/* Batch ID */}
+                      <td className="text-center">
+                        {m.batch_id ? (
+                          <span
+                            className="badge font-monospace"
+                            style={{
+                              background: '#ecfeff',
+                              color: '#0e7490',
+                              border: '1px solid #a5f3fc',
+                              fontSize: '11px',
+                              fontWeight: 700,
+                            }}
+                            title={m.batch_id}
+                          >
+                            {m.batch_id}
+                          </span>
+                        ) : (
+                          <span className="text-muted small">N/A</span>
+                        )}
+                      </td>
+
+                      {/* Family */}
+                      <td className="text-center">
+                        {m.family_text ? (
+                          <span
+                            className="badge"
+                            style={{
+                              background: '#f0fdf4',
+                              color: '#15803d',
+                              border: '1px solid #bbf7d0',
+                              fontSize: '11px',
+                              fontWeight: 700,
+                            }}
+                            title={m.family_text}
+                          >
+                            {m.family_text}
+                          </span>
+                        ) : (
+                          <span className="text-muted small">N/A</span>
+                        )}
                       </td>
 
                       {/* Stock Status Badge */}

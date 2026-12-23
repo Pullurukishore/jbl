@@ -57,6 +57,9 @@ export interface SerialAgingItem {
   id: number;
   serial_number: string;
   model_number: string;
+  revision?: string | null;
+  batch_id?: string | null;
+  family_text?: string | null;
   process_status: string;
   pick_status: string;
   pv_status: string;
@@ -93,6 +96,9 @@ export interface KanbanAgingItem {
   id: number;
   serial_number: string;
   model_number: string;
+  revision?: string | null;
+  batch_id?: string | null;
+  family_text?: string | null;
   process_status: string;
   pick_status: string;
   pv_status: string;
@@ -148,6 +154,9 @@ export interface AgingBinsResponse {
 export interface ExportRecord {
   serial_number: string;
   model_number: string;
+  revision?: string;
+  batch_id?: string;
+  family_text?: string;
   hu_id: string;
   compartment_number: number | string;
   storage_status: string;

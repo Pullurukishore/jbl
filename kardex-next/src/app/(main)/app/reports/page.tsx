@@ -862,6 +862,9 @@ export default function ReportsPage() {
           '#': index + 1,
           'SERIAL NUMBER': r.serial_number || 'N/A',
           'MODEL NUMBER': r.model_number || 'N/A',
+          'REVISION': r.revision || 'N/A',
+          'BATCH ID': r.batch_id || 'N/A',
+          'FAMILY': r.family_text || 'N/A',
           'HU ID': r.hu_id || 'N/A',
           'COMPT': r.compartment_number !== null && r.compartment_number !== undefined ? r.compartment_number : 'N/A',
           'PROCESS': r.process_status || 'N/A',
@@ -950,6 +953,9 @@ export default function ReportsPage() {
             // Center align for numbers, IDs, dates, and status badges
             const centerColumns = [
               '#',
+              'REVISION',
+              'BATCH ID',
+              'FAMILY',
               'HU ID',
               'COMPT',
               'PROCESS',
@@ -1980,7 +1986,7 @@ export default function ReportsPage() {
           border-spacing: 0;
           font-size: 13px;
           text-align: left;
-          min-width: 1450px;
+          min-width: 1680px;
         }
 
         .aging-table thead tr {
@@ -2591,7 +2597,7 @@ export default function ReportsPage() {
             <input
               type="text"
               className="search-input"
-              placeholder="Search serial number..."
+              placeholder="Search serial, model, rev, batch, family..."
               value={searchQuery}
               onChange={(e) => setSearchQuery(e.target.value)}
             />
@@ -2985,6 +2991,48 @@ export default function ReportsPage() {
                   >
                     Model {sortField === 'model_number' && (sortDirection === 'ASC' ? '↑' : '↓')}
                   </th>
+                  <th
+                    className="sortable-th text-center"
+                    onClick={() => {
+                      if (sortField === 'revision') {
+                        setSortDirection(sortDirection === 'ASC' ? 'DESC' : 'ASC');
+                      } else {
+                        setSortField('revision');
+                        setSortDirection('ASC');
+                      }
+                      setPage(1);
+                    }}
+                  >
+                    Revision {sortField === 'revision' && (sortDirection === 'ASC' ? '↑' : '↓')}
+                  </th>
+                  <th
+                    className="sortable-th text-center"
+                    onClick={() => {
+                      if (sortField === 'batch_id') {
+                        setSortDirection(sortDirection === 'ASC' ? 'DESC' : 'ASC');
+                      } else {
+                        setSortField('batch_id');
+                        setSortDirection('ASC');
+                      }
+                      setPage(1);
+                    }}
+                  >
+                    Batch ID {sortField === 'batch_id' && (sortDirection === 'ASC' ? '↑' : '↓')}
+                  </th>
+                  <th
+                    className="sortable-th text-center"
+                    onClick={() => {
+                      if (sortField === 'family_text') {
+                        setSortDirection(sortDirection === 'ASC' ? 'DESC' : 'ASC');
+                      } else {
+                        setSortField('family_text');
+                        setSortDirection('ASC');
+                      }
+                      setPage(1);
+                    }}
+                  >
+                    Family {sortField === 'family_text' && (sortDirection === 'ASC' ? '↑' : '↓')}
+                  </th>
                   <th>Location</th>
                   <th className="text-center">Process</th>
                   <th className="text-center">PV</th>
@@ -3158,6 +3206,69 @@ export default function ReportsPage() {
                             </button>
                           )}
                         </div>
+                      </td>
+
+                      {/* Revision */}
+                      <td className="text-center" style={{ whiteSpace: 'nowrap' }}>
+                        {row.revision ? (
+                          <span
+                            className="badge"
+                            style={{
+                              background: '#f1f5f9',
+                              color: '#334155',
+                              border: '1px solid #cbd5e1',
+                              fontSize: '11px',
+                              fontWeight: 700,
+                              padding: '3px 7px',
+                            }}
+                          >
+                            {row.revision}
+                          </span>
+                        ) : (
+                          <span className="text-muted" style={{ fontSize: '12px' }}>N/A</span>
+                        )}
+                      </td>
+
+                      {/* Batch ID */}
+                      <td className="text-center" style={{ whiteSpace: 'nowrap' }}>
+                        {row.batch_id ? (
+                          <span
+                            className="badge font-monospace"
+                            style={{
+                              background: '#ecfeff',
+                              color: '#0e7490',
+                              border: '1px solid #a5f3fc',
+                              fontSize: '11px',
+                              fontWeight: 700,
+                              padding: '3px 7px',
+                            }}
+                          >
+                            {row.batch_id}
+                          </span>
+                        ) : (
+                          <span className="text-muted" style={{ fontSize: '12px' }}>N/A</span>
+                        )}
+                      </td>
+
+                      {/* Family */}
+                      <td className="text-center" style={{ whiteSpace: 'nowrap' }}>
+                        {row.family_text ? (
+                          <span
+                            className="badge"
+                            style={{
+                              background: '#f0fdf4',
+                              color: '#15803d',
+                              border: '1px solid #bbf7d0',
+                              fontSize: '11px',
+                              fontWeight: 700,
+                              padding: '3px 7px',
+                            }}
+                          >
+                            {row.family_text}
+                          </span>
+                        ) : (
+                          <span className="text-muted" style={{ fontSize: '12px' }}>N/A</span>
+                        )}
                       </td>
 
                       {/* Location (Handling Unit & Slot) */}

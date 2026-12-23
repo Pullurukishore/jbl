@@ -173,6 +173,9 @@ export default function MaterialDetailPage({ params }: MaterialDetailPageProps) 
         '#': idx + 1,
         'Part / Model Number': modelNumber,
         'Serial Number': s.serial_number,
+        'Revision': s.revision || 'N/A',
+        'Batch ID': s.batch_id || 'N/A',
+        'Family': s.family_text || 'N/A',
         'PV Validation': s.pv_status || 'N/A',
         'MES Process': s.process_status || 'N/A',
         'Storage Status': s.pick_status,
@@ -723,20 +726,27 @@ export default function MaterialDetailPage({ params }: MaterialDetailPageProps) 
                                       gap: '8px',
                                     }}
                                   >
-                                    <div className="d-flex align-items-center gap-2">
-                                      <span
-                                        className="badge bg-primary text-white"
-                                        style={{ fontSize: '10.5px', padding: '3px 7px' }}
-                                      >
-                                        Slot #{u.compartment_number}
-                                      </span>
-                                      <Link
-                                        href={`/app/logs/${encodeURIComponent(u.serial_number)}`}
-                                        className="font-monospace text-dark text-decoration-none fw-bold"
-                                        title="Inspect unit verification logs"
-                                      >
-                                        {u.serial_number}
-                                      </Link>
+                                    <div className="d-flex flex-column gap-1" style={{ minWidth: 0 }}>
+                                      <div className="d-flex align-items-center gap-2">
+                                        <span
+                                          className="badge bg-primary text-white"
+                                          style={{ fontSize: '10.5px', padding: '3px 7px' }}
+                                        >
+                                          Slot #{u.compartment_number}
+                                        </span>
+                                        <Link
+                                          href={`/app/logs/${encodeURIComponent(u.serial_number)}`}
+                                          className="font-monospace text-dark text-decoration-none fw-bold"
+                                          title="Inspect unit verification logs"
+                                        >
+                                          {u.serial_number}
+                                        </Link>
+                                      </div>
+                                      <div className="text-muted" style={{ fontSize: '11px' }}>
+                                        Rev: <strong>{u.revision || 'N/A'}</strong> · Batch:{' '}
+                                        <strong className="font-monospace">{u.batch_id || 'N/A'}</strong> · Family:{' '}
+                                        <strong>{u.family_text || 'N/A'}</strong>
+                                      </div>
                                     </div>
 
                                     <div className="d-flex align-items-center gap-2">
@@ -804,7 +814,7 @@ export default function MaterialDetailPage({ params }: MaterialDetailPageProps) 
                     type="text"
                     className="form-control form-control-sm"
                     style={{ paddingLeft: '32px', paddingRight: serialSearch ? '30px' : '12px', borderRadius: '8px' }}
-                    placeholder="Search by Serial Barcode..."
+                    placeholder="Search by Serial, Revision, Batch ID, or Family..."
                     value={serialSearch}
                     onChange={(e) => setSerialSearch(e.target.value)}
                   />
@@ -871,12 +881,21 @@ export default function MaterialDetailPage({ params }: MaterialDetailPageProps) 
                     <div>No serialized parts found matching the specified criteria.</div>
                   </div>
                 ) : (
-                  <table className="table table-hover align-middle mb-0" style={{ minWidth: '860px' }}>
+                  <table className="table table-hover align-middle mb-0" style={{ minWidth: '1140px' }}>
                     <thead style={{ backgroundColor: '#f8fafc', borderBottom: '1px solid #e2e8f0' }}>
                       <tr>
                         <th style={{ width: '50px', fontSize: '11px', fontWeight: 700, color: '#64748b' }}>#</th>
                         <th style={{ width: '220px', fontSize: '11px', fontWeight: 700, color: '#64748b' }}>
                           Serial Barcode
+                        </th>
+                        <th style={{ width: '100px', fontSize: '11px', fontWeight: 700, color: '#64748b' }} className="text-center">
+                          Revision
+                        </th>
+                        <th style={{ width: '120px', fontSize: '11px', fontWeight: 700, color: '#64748b' }} className="text-center">
+                          Batch ID
+                        </th>
+                        <th style={{ width: '130px', fontSize: '11px', fontWeight: 700, color: '#64748b' }} className="text-center">
+                          Family
                         </th>
                         <th style={{ width: '130px', fontSize: '11px', fontWeight: 700, color: '#64748b' }}>
                           PV Validation
@@ -932,6 +951,66 @@ export default function MaterialDetailPage({ params }: MaterialDetailPageProps) 
                                 )}
                               </button>
                             </div>
+                          </td>
+
+                          {/* Revision */}
+                          <td className="text-center">
+                            {s.revision ? (
+                              <span
+                                className="badge"
+                                style={{
+                                  backgroundColor: '#f1f5f9',
+                                  color: '#334155',
+                                  border: '1px solid #cbd5e1',
+                                  fontSize: '11px',
+                                  fontWeight: 700,
+                                }}
+                              >
+                                {s.revision}
+                              </span>
+                            ) : (
+                              <span className="text-muted small">N/A</span>
+                            )}
+                          </td>
+
+                          {/* Batch ID */}
+                          <td className="text-center">
+                            {s.batch_id ? (
+                              <span
+                                className="badge font-monospace"
+                                style={{
+                                  backgroundColor: '#ecfeff',
+                                  color: '#0e7490',
+                                  border: '1px solid #a5f3fc',
+                                  fontSize: '11px',
+                                  fontWeight: 700,
+                                }}
+                              >
+                                {s.batch_id}
+                              </span>
+                            ) : (
+                              <span className="text-muted small">N/A</span>
+                            )}
+                          </td>
+
+                          {/* Family */}
+                          <td className="text-center">
+                            {s.family_text ? (
+                              <span
+                                className="badge"
+                                style={{
+                                  backgroundColor: '#f0fdf4',
+                                  color: '#15803d',
+                                  border: '1px solid #bbf7d0',
+                                  fontSize: '11px',
+                                  fontWeight: 700,
+                                }}
+                              >
+                                {s.family_text}
+                              </span>
+                            ) : (
+                              <span className="text-muted small">N/A</span>
+                            )}
                           </td>
 
                           {/* PV Status */}

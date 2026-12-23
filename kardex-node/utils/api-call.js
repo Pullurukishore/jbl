@@ -391,3 +391,46 @@ exports.getWipBySerialNumber = async (serialNumber) => {
         });
     });
 };
+
+/**
+ * Safely extracts optional board metadata (Revision, Batch ID, Family Text) from
+ * BoardHistoryReport rows and GetBoardData WIP payload without mutating or failing
+ * the primary inbound flow.
+ */
+exports.extractBoardMetadata = (historyData = [], birthProcess = null, wipData = null) => {
+    const cleanStr = (val) => {
+        if (val === undefined || val === null) return null;
+        const trimmed = String(val).trim();
+        return trimmed ? trimmed : null;
+    };
+
+    const rows = Array.isArray(historyData) ? historyData : [];
+    const birthSerial = cleanStr(birthProcess?.SerialNumber);
+
+    const revision =
+        cleanStr(wipData?.Revision) ||
+        cleanStr(birthProcess?.Revision) ||
+        cleanStr(rows.find((r) => r && (!birthSerial || cleanStr(r.SerialNumber) === birthSerial) && cleanStr(r.Revision))?.Revision) ||
+        cleanStr(rows.find((r) => r && cleanStr(r.Revision))?.Revision) ||
+        null;
+
+    let batch_id = cleanStr(wipData?.BatchID);
+    if (!batch_id) {
+        const batchRow = rows.find((r) => r && typeof r.Memo === 'string' && /Batch\s*ID\s*:/i.test(r.Memo));
+        if (batchRow) {
+            const match = batchRow.Memo.match(/Batch\s*ID\s*:\s*([^\s,;]+)/i);
+            if (match && match[1]) {
+                batch_id = cleanStr(match[1]);
+            }
+        }
+    }
+
+    const family_text =
+        cleanStr(birthProcess?.FamilyText) ||
+        cleanStr(wipData?.FamilyText) ||
+        cleanStr(rows.find((r) => r && (!birthSerial || cleanStr(r.SerialNumber) === birthSerial) && cleanStr(r.FamilyText))?.FamilyText) ||
+        cleanStr(rows.find((r) => r && cleanStr(r.FamilyText))?.FamilyText) ||
+        null;
+
+    return { revision, batch_id, family_text };
+};

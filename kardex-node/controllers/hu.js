@@ -5,7 +5,7 @@ const db = require('../models');
 const { Op } = require('sequelize');
 const uuid4 = require('uuid4');
 const moment = require('moment');
-const { getBoardHistory, getPVStatusCheck, getWipBySerialNumber, updateBoardHistory } = require('../utils/api-call');
+const { getBoardHistory, getPVStatusCheck, getWipBySerialNumber, updateBoardHistory, extractBoardMetadata } = require('../utils/api-call');
 
 // ─────────────────────────────────────────────────────────────────────────────
 // Helper: recalculate hu_status based on compartment states
@@ -851,6 +851,7 @@ exports.scanCompartment = asyncHandler(async (req, res) => {
             || wipResponse.data?.MaterialName
             || birthProcess?.Number
             || serialNumber;
+        const boardMeta = extractBoardMetadata(historyData, birthProcess, wipResponse?.data);
 
         sendEvent({ entity_number: serialNumber, activity: 'FIND_MODEL', status: 'SUCCESS', model_number: modelNumber, completed: true });
 
@@ -893,6 +894,9 @@ exports.scanCompartment = asyncHandler(async (req, res) => {
             pv_status: pvStatus,
             process_status: testProcess,
             model_number: modelNumber,
+            revision: boardMeta.revision,
+            batch_id: boardMeta.batch_id,
+            family_text: boardMeta.family_text,
             pick_status: 'AVAILABLE',
             scanned_by: req.user?.user_id || 'SYSTEM',
             handling_unit_id: hu.id,

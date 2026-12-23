@@ -7,7 +7,7 @@ const uuid4 = require('uuid4');
 const ExcelJS = require("exceljs");
 const { parseTextFile, mountNetworkDrive, getLatestTxtFromNetworkDrive } = require('../utils/file.utils');
 const moment = require('moment');
-const { getPVStatusCheck, updateBoardHistory, getBoardHistory, getWipBySerialNumber } = require('../utils/api-call');
+const { getPVStatusCheck, updateBoardHistory, getBoardHistory, getWipBySerialNumber, extractBoardMetadata } = require('../utils/api-call');
 const { safeOrder } = require('../utils/sqlSecurity');
 const { getLockedHandlingUnitPksForOtherUsers } = require('../utils/binLock');
 
@@ -26,7 +26,7 @@ function safeWriteSSE(res, data) {
         try {
             res.write("data: " + JSON.stringify(data) + "\n\n");
             if (typeof res.flush === 'function') res.flush();
-        } catch (_) {}
+        } catch (_) { }
     }
 }
 
@@ -842,6 +842,7 @@ exports.createPut = asyncHandler(async (req, res) => {
         const finalSerial = serialNumber || birthProcess?.SerialNumber;
         const finalModel = birthProcess?.Number || 'N/A';
         const finalUserId = req?.user?.user_id || (req?.user?.id ? String(req.user.id) : 'SYSTEM');
+        const boardMeta = extractBoardMetadata(historyData, birthProcess, getWipSerialRespone?.data);
 
         if (isBinScan && (!targetHU || !targetComp)) {
             logs.push(await createAndSendLog({
@@ -882,7 +883,10 @@ exports.createPut = asyncHandler(async (req, res) => {
                     pick_id: null,
                     scanned_by: finalUserId,
                     scanned_at: new Date(),
-                    text_file_downloaded: false
+                    text_file_downloaded: false,
+                    ...(boardMeta.revision ? { revision: boardMeta.revision } : {}),
+                    ...(boardMeta.batch_id ? { batch_id: boardMeta.batch_id } : {}),
+                    ...(boardMeta.family_text ? { family_text: boardMeta.family_text } : {})
                 }, { transaction });
             } else {
                 entry = await db.put.create({
@@ -892,6 +896,9 @@ exports.createPut = asyncHandler(async (req, res) => {
                     process_status: testProcess,
                     po_file_id: savedCsvFile?.id,
                     model_number: finalModel,
+                    revision: boardMeta.revision,
+                    batch_id: boardMeta.batch_id,
+                    family_text: boardMeta.family_text,
                     scanned_by: finalUserId,
                     text_file_id: null,
                     pick_status: 'AVAILABLE',
@@ -1071,7 +1078,7 @@ exports.getAll = asyncHandler(async (req, res) => {
         // Perform the query
         const { rows, count } = await db.put.findAndCountAll({
             where: whereConditions,
-            order: safeOrder(sort, ['id', 'serial_number', 'model_number', 'scanned_at', 'scanned_by', 'pv_status', 'process_status', 'pick_status', 'createdAt', 'updatedAt'], 'id', 'DESC'),
+            order: safeOrder(sort, ['id', 'serial_number', 'model_number', 'revision', 'batch_id', 'family_text', 'scanned_at', 'scanned_by', 'pv_status', 'process_status', 'pick_status', 'createdAt', 'updatedAt'], 'id', 'DESC'),
             limit,
             offset,
             include: [
@@ -1287,6 +1294,9 @@ exports.searchAll = asyncHandler(async (req, res) => {
                 [Op.or]: [
                     { serial_number: { [likeOp]: `%${cleanSearch}%` } },
                     { model_number: { [likeOp]: `%${cleanSearch}%` } },
+                    { revision: { [likeOp]: `%${cleanSearch}%` } },
+                    { batch_id: { [likeOp]: `%${cleanSearch}%` } },
+                    { family_text: { [likeOp]: `%${cleanSearch}%` } },
                     { scanned_by: { [likeOp]: `%${cleanSearch}%` } },
                     db.sequelize.literal(`CAST(${pTable}.pv_status AS TEXT) ${iLikeText} '%${cleanSearch}%'`),
                     db.sequelize.literal(`CAST(${pTable}.process_status AS TEXT) ${iLikeText} '%${cleanSearch}%'`),
@@ -1347,7 +1357,7 @@ exports.searchAll = asyncHandler(async (req, res) => {
 
         const query = {
             where: searchConditions,
-            order: safeOrder(sort, ['id', 'serial_number', 'model_number', 'scanned_at', 'scanned_by', 'pv_status', 'process_status', 'pick_status', 'createdAt', 'updatedAt'], 'id', 'DESC'),
+            order: safeOrder(sort, ['id', 'serial_number', 'model_number', 'revision', 'batch_id', 'family_text', 'scanned_at', 'scanned_by', 'pv_status', 'process_status', 'pick_status', 'createdAt', 'updatedAt'], 'id', 'DESC'),
             include: [
                 {
                     model: db.pick,
@@ -1406,6 +1416,9 @@ exports.searchAll = asyncHandler(async (req, res) => {
                 const data = results.rows.map((entry) => ({
                     serial_number: entry?.serial_number,
                     model_number: entry?.model_number,
+                    revision: entry?.revision || 'N/A',
+                    batch_id: entry?.batch_id || 'N/A',
+                    family_text: entry?.family_text || 'N/A',
                     scanned_at: entry?.scanned_at ? moment(entry.scanned_at).format('DD-MM-YYYY HH:mm:ss') : 'N/A',
                     scanned_by: entry?.scanned_by,
                     birth_date: entry?.birth_date ? moment(entry.birth_date).format('DD-MM-YYYY') : 'N/A',

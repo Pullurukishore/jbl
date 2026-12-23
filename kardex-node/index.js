@@ -197,72 +197,75 @@ async function startServerWithDbRetry() {
 
     if (isPostgres) {
       // 1. Safe non-destructive column sync for all tables (PostgreSQL IF NOT EXISTS)
-      await db.sequelize.query('ALTER TABLE "user" ADD COLUMN IF NOT EXISTS "token_version" INTEGER DEFAULT 1;').catch(() => {});
-      await db.sequelize.query('ALTER TABLE "user" ADD COLUMN IF NOT EXISTS "is_active" BOOLEAN DEFAULT TRUE;').catch(() => {});
+      await db.sequelize.query('ALTER TABLE "user" ADD COLUMN IF NOT EXISTS "token_version" INTEGER DEFAULT 1;').catch(() => { });
+      await db.sequelize.query('ALTER TABLE "user" ADD COLUMN IF NOT EXISTS "is_active" BOOLEAN DEFAULT TRUE;').catch(() => { });
 
-      await db.sequelize.query('ALTER TABLE "put" ADD COLUMN IF NOT EXISTS "compartment_id" INTEGER;').catch(() => {});
-      await db.sequelize.query('ALTER TABLE "put" ADD COLUMN IF NOT EXISTS "handling_unit_id" INTEGER;').catch(() => {});
-      await db.sequelize.query('ALTER TABLE "put" ADD COLUMN IF NOT EXISTS "pick_id" INTEGER;').catch(() => {});
-      await db.sequelize.query('ALTER TABLE "put" ADD COLUMN IF NOT EXISTS "text_file_id" INTEGER;').catch(() => {});
-      await db.sequelize.query('ALTER TABLE "put" ADD COLUMN IF NOT EXISTS "po_file_id" INTEGER;').catch(() => {});
-      await db.sequelize.query('ALTER TABLE "put" ADD COLUMN IF NOT EXISTS "birth_date" TIMESTAMP WITH TIME ZONE;').catch(() => {});
+      await db.sequelize.query('ALTER TABLE "put" ADD COLUMN IF NOT EXISTS "compartment_id" INTEGER;').catch(() => { });
+      await db.sequelize.query('ALTER TABLE "put" ADD COLUMN IF NOT EXISTS "handling_unit_id" INTEGER;').catch(() => { });
+      await db.sequelize.query('ALTER TABLE "put" ADD COLUMN IF NOT EXISTS "pick_id" INTEGER;').catch(() => { });
+      await db.sequelize.query('ALTER TABLE "put" ADD COLUMN IF NOT EXISTS "text_file_id" INTEGER;').catch(() => { });
+      await db.sequelize.query('ALTER TABLE "put" ADD COLUMN IF NOT EXISTS "po_file_id" INTEGER;').catch(() => { });
+      await db.sequelize.query('ALTER TABLE "put" ADD COLUMN IF NOT EXISTS "birth_date" TIMESTAMP WITH TIME ZONE;').catch(() => { });
+      await db.sequelize.query('ALTER TABLE "put" ADD COLUMN IF NOT EXISTS "revision" VARCHAR(255);').catch(() => { });
+      await db.sequelize.query('ALTER TABLE "put" ADD COLUMN IF NOT EXISTS "batch_id" VARCHAR(255);').catch(() => { });
+      await db.sequelize.query('ALTER TABLE "put" ADD COLUMN IF NOT EXISTS "family_text" VARCHAR(255);').catch(() => { });
 
-      await db.sequelize.query('ALTER TABLE "pick" ADD COLUMN IF NOT EXISTS "text_file_id" INTEGER;').catch(() => {});
+      await db.sequelize.query('ALTER TABLE "pick" ADD COLUMN IF NOT EXISTS "text_file_id" INTEGER;').catch(() => { });
 
-      await db.sequelize.query('ALTER TABLE "compartment" ADD COLUMN IF NOT EXISTS "handling_unit_id" INTEGER;').catch(() => {});
+      await db.sequelize.query('ALTER TABLE "compartment" ADD COLUMN IF NOT EXISTS "handling_unit_id" INTEGER;').catch(() => { });
 
-      await db.sequelize.query('ALTER TABLE "handling_unit" ADD COLUMN IF NOT EXISTS "bin_type_id" INTEGER;').catch(() => {});
-      await db.sequelize.query('ALTER TABLE "handling_unit" ADD COLUMN IF NOT EXISTS "put_order_seq" INTEGER DEFAULT 0;').catch(() => {});
-      await db.sequelize.query('ALTER TABLE "handling_unit" ADD COLUMN IF NOT EXISTS "vlm_name" VARCHAR(255);').catch(() => {});
-      await db.sequelize.query('ALTER TABLE "handling_unit" ADD COLUMN IF NOT EXISTS "location_code" VARCHAR(255);').catch(() => {});
-      await db.sequelize.query('ALTER TABLE "handling_unit" ADD COLUMN IF NOT EXISTS "location_updated_at" TIMESTAMP WITH TIME ZONE;').catch(() => {});
-      await db.sequelize.query('ALTER TABLE "handling_unit" ADD COLUMN IF NOT EXISTS "location_updated_by" VARCHAR(255);').catch(() => {});
+      await db.sequelize.query('ALTER TABLE "handling_unit" ADD COLUMN IF NOT EXISTS "bin_type_id" INTEGER;').catch(() => { });
+      await db.sequelize.query('ALTER TABLE "handling_unit" ADD COLUMN IF NOT EXISTS "put_order_seq" INTEGER DEFAULT 0;').catch(() => { });
+      await db.sequelize.query('ALTER TABLE "handling_unit" ADD COLUMN IF NOT EXISTS "vlm_name" VARCHAR(255);').catch(() => { });
+      await db.sequelize.query('ALTER TABLE "handling_unit" ADD COLUMN IF NOT EXISTS "location_code" VARCHAR(255);').catch(() => { });
+      await db.sequelize.query('ALTER TABLE "handling_unit" ADD COLUMN IF NOT EXISTS "location_updated_at" TIMESTAMP WITH TIME ZONE;').catch(() => { });
+      await db.sequelize.query('ALTER TABLE "handling_unit" ADD COLUMN IF NOT EXISTS "location_updated_by" VARCHAR(255);').catch(() => { });
 
-      await db.sequelize.query('ALTER TABLE "log" ADD COLUMN IF NOT EXISTS "put_id" INTEGER;').catch(() => {});
-      await db.sequelize.query('ALTER TABLE "log" ADD COLUMN IF NOT EXISTS "pick_id" INTEGER;').catch(() => {});
+      await db.sequelize.query('ALTER TABLE "log" ADD COLUMN IF NOT EXISTS "put_id" INTEGER;').catch(() => { });
+      await db.sequelize.query('ALTER TABLE "log" ADD COLUMN IF NOT EXISTS "pick_id" INTEGER;').catch(() => { });
 
-      await db.sequelize.query('ALTER TABLE "bin_lock" ADD COLUMN IF NOT EXISTS "locked_by_user_id" VARCHAR(255);').catch(() => {});
-      await db.sequelize.query('ALTER TABLE "bin_lock" ADD COLUMN IF NOT EXISTS "locked_by_name" VARCHAR(255);').catch(() => {});
-      await db.sequelize.query('ALTER TABLE "bin_lock" ADD COLUMN IF NOT EXISTS "model_number" VARCHAR(255);').catch(() => {});
-      await db.sequelize.query('ALTER TABLE "bin_lock" ADD COLUMN IF NOT EXISTS "lock_mode" VARCHAR(255) NOT NULL DEFAULT \'layout\';').catch(() => {});
+      await db.sequelize.query('ALTER TABLE "bin_lock" ADD COLUMN IF NOT EXISTS "locked_by_user_id" VARCHAR(255);').catch(() => { });
+      await db.sequelize.query('ALTER TABLE "bin_lock" ADD COLUMN IF NOT EXISTS "locked_by_name" VARCHAR(255);').catch(() => { });
+      await db.sequelize.query('ALTER TABLE "bin_lock" ADD COLUMN IF NOT EXISTS "model_number" VARCHAR(255);').catch(() => { });
+      await db.sequelize.query('ALTER TABLE "bin_lock" ADD COLUMN IF NOT EXISTS "lock_mode" VARCHAR(255) NOT NULL DEFAULT \'layout\';').catch(() => { });
 
       // 2. Safe non-blocking index creation to prevent CPU spikes & full-table scans
       // Drop legacy shortened duplicates if they exist
-      await db.sequelize.query('DROP INDEX IF EXISTS idx_put_serial;').catch(() => {});
-      await db.sequelize.query('DROP INDEX IF EXISTS idx_put_model;').catch(() => {});
-      await db.sequelize.query('DROP INDEX IF EXISTS idx_put_status_scanned;').catch(() => {});
-      await db.sequelize.query('DROP INDEX IF EXISTS idx_put_hu_id;').catch(() => {});
-      await db.sequelize.query('DROP INDEX IF EXISTS idx_put_comp_id;').catch(() => {});
+      await db.sequelize.query('DROP INDEX IF EXISTS idx_put_serial;').catch(() => { });
+      await db.sequelize.query('DROP INDEX IF EXISTS idx_put_model;').catch(() => { });
+      await db.sequelize.query('DROP INDEX IF EXISTS idx_put_status_scanned;').catch(() => { });
+      await db.sequelize.query('DROP INDEX IF EXISTS idx_put_hu_id;').catch(() => { });
+      await db.sequelize.query('DROP INDEX IF EXISTS idx_put_comp_id;').catch(() => { });
 
       // Put table indexes matching models/put.js
-      await db.sequelize.query('CREATE INDEX IF NOT EXISTS idx_put_serial_number ON "put" (serial_number);').catch(() => {});
-      await db.sequelize.query('CREATE INDEX IF NOT EXISTS idx_put_model_number ON "put" (model_number);').catch(() => {});
-      await db.sequelize.query('CREATE INDEX IF NOT EXISTS idx_put_pick_status ON "put" (pick_status);').catch(() => {});
-      await db.sequelize.query('CREATE INDEX IF NOT EXISTS idx_put_scanned_at ON "put" (scanned_at);').catch(() => {});
-      await db.sequelize.query('CREATE INDEX IF NOT EXISTS idx_put_birth_date ON "put" (birth_date);').catch(() => {});
-      await db.sequelize.query('CREATE INDEX IF NOT EXISTS idx_put_pick_status_scanned_at ON "put" (pick_status, scanned_at);').catch(() => {});
-      await db.sequelize.query('CREATE INDEX IF NOT EXISTS idx_put_model_status ON "put" (model_number, pick_status);').catch(() => {});
-      await db.sequelize.query('CREATE INDEX IF NOT EXISTS idx_put_handling_unit_id ON "put" (handling_unit_id);').catch(() => {});
-      await db.sequelize.query('CREATE INDEX IF NOT EXISTS idx_put_compartment_id ON "put" (compartment_id);').catch(() => {});
-      await db.sequelize.query('CREATE INDEX IF NOT EXISTS idx_put_pick_id ON "put" (pick_id);').catch(() => {});
+      await db.sequelize.query('CREATE INDEX IF NOT EXISTS idx_put_serial_number ON "put" (serial_number);').catch(() => { });
+      await db.sequelize.query('CREATE INDEX IF NOT EXISTS idx_put_model_number ON "put" (model_number);').catch(() => { });
+      await db.sequelize.query('CREATE INDEX IF NOT EXISTS idx_put_pick_status ON "put" (pick_status);').catch(() => { });
+      await db.sequelize.query('CREATE INDEX IF NOT EXISTS idx_put_scanned_at ON "put" (scanned_at);').catch(() => { });
+      await db.sequelize.query('CREATE INDEX IF NOT EXISTS idx_put_birth_date ON "put" (birth_date);').catch(() => { });
+      await db.sequelize.query('CREATE INDEX IF NOT EXISTS idx_put_pick_status_scanned_at ON "put" (pick_status, scanned_at);').catch(() => { });
+      await db.sequelize.query('CREATE INDEX IF NOT EXISTS idx_put_model_status ON "put" (model_number, pick_status);').catch(() => { });
+      await db.sequelize.query('CREATE INDEX IF NOT EXISTS idx_put_handling_unit_id ON "put" (handling_unit_id);').catch(() => { });
+      await db.sequelize.query('CREATE INDEX IF NOT EXISTS idx_put_compartment_id ON "put" (compartment_id);').catch(() => { });
+      await db.sequelize.query('CREATE INDEX IF NOT EXISTS idx_put_pick_id ON "put" (pick_id);').catch(() => { });
 
       // Compartment & Handling Unit indexes
-      await db.sequelize.query('CREATE INDEX IF NOT EXISTS idx_comp_hu_id ON "compartment" (handling_unit_id);').catch(() => {});
-      await db.sequelize.query('CREATE INDEX IF NOT EXISTS idx_comp_serial ON "compartment" (serial_number);').catch(() => {});
-      await db.sequelize.query('CREATE INDEX IF NOT EXISTS idx_hu_huid ON "handling_unit" (hu_id);').catch(() => {});
-      await db.sequelize.query('CREATE INDEX IF NOT EXISTS idx_hu_vlm_name ON "handling_unit" (vlm_name);').catch(() => {});
-      await db.sequelize.query('CREATE INDEX IF NOT EXISTS idx_hu_storage_status ON "handling_unit" (storage_status, hu_status);').catch(() => {});
-      await db.sequelize.query('ALTER TABLE "app_setting" ALTER COLUMN "value" TYPE TEXT;').catch(() => {});
-      await db.sequelize.query('CREATE INDEX IF NOT EXISTS idx_bin_lock_expires_at ON "bin_lock" (expires_at);').catch(() => {});
-      await db.sequelize.query('CREATE INDEX IF NOT EXISTS idx_bin_lock_locked_by_id ON "bin_lock" (locked_by_id);').catch(() => {});
+      await db.sequelize.query('CREATE INDEX IF NOT EXISTS idx_comp_hu_id ON "compartment" (handling_unit_id);').catch(() => { });
+      await db.sequelize.query('CREATE INDEX IF NOT EXISTS idx_comp_serial ON "compartment" (serial_number);').catch(() => { });
+      await db.sequelize.query('CREATE INDEX IF NOT EXISTS idx_hu_huid ON "handling_unit" (hu_id);').catch(() => { });
+      await db.sequelize.query('CREATE INDEX IF NOT EXISTS idx_hu_vlm_name ON "handling_unit" (vlm_name);').catch(() => { });
+      await db.sequelize.query('CREATE INDEX IF NOT EXISTS idx_hu_storage_status ON "handling_unit" (storage_status, hu_status);').catch(() => { });
+      await db.sequelize.query('ALTER TABLE "app_setting" ALTER COLUMN "value" TYPE TEXT;').catch(() => { });
+      await db.sequelize.query('CREATE INDEX IF NOT EXISTS idx_bin_lock_expires_at ON "bin_lock" (expires_at);').catch(() => { });
+      await db.sequelize.query('CREATE INDEX IF NOT EXISTS idx_bin_lock_locked_by_id ON "bin_lock" (locked_by_id);').catch(() => { });
 
       // Log table indexes matching models/log.js
-      await db.sequelize.query('CREATE INDEX IF NOT EXISTS idx_log_entity_number ON "log" (entity_number);').catch(() => {});
-      await db.sequelize.query('CREATE INDEX IF NOT EXISTS idx_log_date_time ON "log" (log_date_time);').catch(() => {});
-      await db.sequelize.query('CREATE INDEX IF NOT EXISTS idx_log_type_status_time ON "log" (log_type, status, log_date_time);').catch(() => {});
-      await db.sequelize.query('CREATE INDEX IF NOT EXISTS idx_log_process_id ON "log" (process_id);').catch(() => {});
-      await db.sequelize.query('CREATE INDEX IF NOT EXISTS idx_log_put_id ON "log" (put_id);').catch(() => {});
-      await db.sequelize.query('CREATE INDEX IF NOT EXISTS idx_log_pick_id ON "log" (pick_id);').catch(() => {});
+      await db.sequelize.query('CREATE INDEX IF NOT EXISTS idx_log_entity_number ON "log" (entity_number);').catch(() => { });
+      await db.sequelize.query('CREATE INDEX IF NOT EXISTS idx_log_date_time ON "log" (log_date_time);').catch(() => { });
+      await db.sequelize.query('CREATE INDEX IF NOT EXISTS idx_log_type_status_time ON "log" (log_type, status, log_date_time);').catch(() => { });
+      await db.sequelize.query('CREATE INDEX IF NOT EXISTS idx_log_process_id ON "log" (process_id);').catch(() => { });
+      await db.sequelize.query('CREATE INDEX IF NOT EXISTS idx_log_put_id ON "log" (put_id);').catch(() => { });
+      await db.sequelize.query('CREATE INDEX IF NOT EXISTS idx_log_pick_id ON "log" (pick_id);').catch(() => { });
     }
   } catch (e) {
     console.warn('Auto column/index sync warning:', e.message);

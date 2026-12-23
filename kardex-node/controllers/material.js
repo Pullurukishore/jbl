@@ -72,9 +72,13 @@ exports.getMaterialSummary = asyncHandler(async (req, res) => {
         const whereClause = {};
         if (search && search.trim() !== '') {
             const trimmed = search.trim();
+            const likeOp = Op.iLike ? Op.iLike : Op.like;
             whereClause[Op.or] = [
-                { model_number: { [Op.iLike ? Op.iLike : Op.like]: `%${trimmed}%` } },
-                { serial_number: { [Op.iLike ? Op.iLike : Op.like]: `%${trimmed}%` } }
+                { model_number: { [likeOp]: `%${trimmed}%` } },
+                { serial_number: { [likeOp]: `%${trimmed}%` } },
+                { revision: { [likeOp]: `%${trimmed}%` } },
+                { batch_id: { [likeOp]: `%${trimmed}%` } },
+                { family_text: { [likeOp]: `%${trimmed}%` } }
             ];
         }
 
@@ -199,6 +203,44 @@ exports.getMaterialSummary = asyncHandler(async (req, res) => {
                 item.handling_units = huMap[item.model_number] || [];
                 item.hu_count = item.handling_units.length;
             });
+
+            // Fetch distinct Revision, Batch ID, and Family Text per model on this page
+            const metaRows = await db.put.findAll({
+                attributes: ['model_number', 'revision', 'batch_id', 'family_text'],
+                where: {
+                    model_number: { [Op.in]: pagedModelNumbers },
+                    [Op.or]: [
+                        { revision: { [Op.ne]: null } },
+                        { batch_id: { [Op.ne]: null } },
+                        { family_text: { [Op.ne]: null } }
+                    ]
+                },
+                group: ['model_number', 'revision', 'batch_id', 'family_text'],
+                raw: true
+            });
+
+            const metaMap = {};
+            metaRows.forEach(r => {
+                if (!metaMap[r.model_number]) {
+                    metaMap[r.model_number] = { rev: new Set(), batch: new Set(), family: new Set() };
+                }
+                if (r.revision && String(r.revision).trim()) metaMap[r.model_number].rev.add(String(r.revision).trim());
+                if (r.batch_id && String(r.batch_id).trim()) metaMap[r.model_number].batch.add(String(r.batch_id).trim());
+                if (r.family_text && String(r.family_text).trim()) metaMap[r.model_number].family.add(String(r.family_text).trim());
+            });
+
+            pagedData.forEach(item => {
+                const m = metaMap[item.model_number];
+                const revisions = m ? Array.from(m.rev) : [];
+                const batch_ids = m ? Array.from(m.batch) : [];
+                const families = m ? Array.from(m.family) : [];
+                item.revisions = revisions;
+                item.batch_ids = batch_ids;
+                item.families = families;
+                item.revision = revisions.length > 0 ? revisions.join(', ') : null;
+                item.batch_id = batch_ids.length > 0 ? batch_ids.join(', ') : null;
+                item.family_text = families.length > 0 ? families.join(', ') : null;
+            });
         }
 
         return res.status(200).json({
@@ -281,6 +323,9 @@ exports.getMaterialDetails = asyncHandler(async (req, res) => {
                 }
                 binMap[huId].units.push({
                     serial_number: p.serial_number,
+                    revision: p.revision || null,
+                    batch_id: p.batch_id || null,
+                    family_text: p.family_text || null,
                     compartment_number: p.compartment?.compartment_number || 'N/A',
                     pick_status: p.pick_status,
                     pv_status: p.pv_status
@@ -313,6 +358,9 @@ exports.getMaterialDetails = asyncHandler(async (req, res) => {
             serials_sample: sampleUnits.map(p => ({
                 id: p.id,
                 serial_number: p.serial_number,
+                revision: p.revision || null,
+                batch_id: p.batch_id || null,
+                family_text: p.family_text || null,
                 pv_status: p.pv_status,
                 process_status: p.process_status,
                 pick_status: p.pick_status,
@@ -356,7 +404,14 @@ exports.getMaterialSerials = asyncHandler(async (req, res) => {
         }
 
         if (search && search.trim() !== '') {
-            where.serial_number = { [Op.iLike ? Op.iLike : Op.like]: `%${search.trim()}%` };
+            const trimmed = search.trim();
+            const likeOp = Op.iLike ? Op.iLike : Op.like;
+            where[Op.or] = [
+                { serial_number: { [likeOp]: `%${trimmed}%` } },
+                { revision: { [likeOp]: `%${trimmed}%` } },
+                { batch_id: { [likeOp]: `%${trimmed}%` } },
+                { family_text: { [likeOp]: `%${trimmed}%` } }
+            ];
         }
 
         const { count, rows } = await db.put.findAndCountAll({
@@ -381,6 +436,9 @@ exports.getMaterialSerials = asyncHandler(async (req, res) => {
         const formattedRows = rows.map(p => ({
             id: p.id,
             serial_number: p.serial_number,
+            revision: p.revision || null,
+            batch_id: p.batch_id || null,
+            family_text: p.family_text || null,
             pv_status: p.pv_status,
             process_status: p.process_status,
             pick_status: p.pick_status,

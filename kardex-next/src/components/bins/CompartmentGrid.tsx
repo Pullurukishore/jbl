@@ -136,6 +136,10 @@ export const CompartmentGrid: React.FC<CompartmentGridProps> = ({
 
     const displaySerial = sessionPicked?.serial_number || comp.serial_number || comp.put?.serial_number;
     const displayModel = sessionPicked?.model_number || comp.material_name || comp.put?.model_number;
+    const displayRevision = comp.put?.revision || 'N/A';
+    const displayBatch = comp.put?.batch_id || 'N/A';
+    const displayFamily = comp.put?.family_text || 'N/A';
+    const metaLabel = `Rev: ${displayRevision} | Batch: ${displayBatch} | Family: ${displayFamily}`;
 
     return (
       <div
@@ -168,11 +172,11 @@ export const CompartmentGrid: React.FC<CompartmentGridProps> = ({
         }}
         title={
           isPicked
-            ? `Pocket #${comp.compartment_number} | PICKED | Serial: ${displaySerial || 'N/A'} | Model: ${displayModel || 'N/A'}`
+            ? `Pocket #${comp.compartment_number} | PICKED | Serial: ${displaySerial || 'N/A'} | Model: ${displayModel || 'N/A'} | ${metaLabel}`
             : isPickTarget
-              ? `Pocket #${comp.compartment_number} | ${enforceOrder && fifoRank ? `FIFO #${fifoRank}` : 'SELECTED'} TARGET TO PICK | Serial: ${displaySerial || 'N/A'}`
+              ? `Pocket #${comp.compartment_number} | ${enforceOrder && fifoRank ? `FIFO #${fifoRank}` : 'SELECTED'} TARGET TO PICK | Serial: ${displaySerial || 'N/A'} | ${metaLabel}`
               : isOccupied
-                ? `Pocket #${comp.compartment_number} | ${fifoRank ? 'ALLOCATED PICK TARGET | ' : 'LOADED | '}Serial: ${displaySerial || 'N/A'} | Model: ${displayModel || 'N/A'}`
+                ? `Pocket #${comp.compartment_number} | ${fifoRank ? 'ALLOCATED PICK TARGET | ' : 'LOADED | '}Serial: ${displaySerial || 'N/A'} | Model: ${displayModel || 'N/A'} | ${metaLabel}`
                 : disabled || isPickMode
                   ? `Pocket #${comp.compartment_number} (Empty)`
                   : isNextTarget
@@ -192,62 +196,63 @@ export const CompartmentGrid: React.FC<CompartmentGridProps> = ({
           <span
             style={{
               fontFamily: 'ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace',
-              fontSize: isTargetSlot || isPickTarget ? '10px' : '9.5px',
+              fontSize: isTargetSlot || isPickTarget ? '13.5px' : '12.5px',
               fontWeight: 900,
-              padding: '1px 5px',
-              borderRadius: '3px',
+              padding: '2px 7px',
+              borderRadius: '4px',
               letterSpacing: '0.2px',
+              lineHeight: 1.05,
               color: isPickTarget
                 ? '#090d16'
                 : isTargetSlot
                   ? '#090d16'
                   : isPickedInPickMode
-                    ? '#34d399'
+                    ? '#d1fae5'
                     : isPicked
-                      ? '#fbbf24'
+                      ? '#090d16'
                       : isDimmedNonTarget
-                        ? '#94a3b8'
+                        ? '#e2e8f0'
                         : isHoldInPickMode
-                          ? '#fca5a5'
+                          ? '#fecaca'
                           : isOccupied
-                            ? '#34d399'
+                            ? '#ffffff'
                             : isSelected || isNextTarget
-                              ? '#93c5fd'
-                              : '#64748b',
+                              ? '#ffffff'
+                              : '#e2e8f0',
               background: isPickTarget
                 ? '#ffffff'
                 : isTargetSlot
                   ? '#fde047'
                   : isPickedInPickMode
-                    ? 'rgba(6, 78, 59, 0.5)'
+                    ? '#065f46'
                     : isPicked
-                      ? 'rgba(120, 53, 15, 0.7)'
+                      ? '#fbbf24'
                       : isDimmedNonTarget
-                        ? '#0f172a'
+                        ? '#1e293b'
                         : isHoldInPickMode
-                          ? 'rgba(127, 29, 29, 0.65)'
+                          ? '#991b1b'
                           : isOccupied
-                            ? 'rgba(6, 78, 59, 0.7)'
+                            ? '#059669'
                             : isSelected || isNextTarget
-                              ? 'rgba(30, 58, 138, 0.7)'
-                              : '#0f172a',
+                              ? '#2563eb'
+                              : '#1e293b',
               border: isPickTarget
-                ? '1px solid #ffffff'
+                ? '1.5px solid #090d16'
                 : isTargetSlot
                   ? '1px solid #fef08a'
                   : isPickedInPickMode
-                    ? '1px solid rgba(52, 211, 153, 0.4)'
+                    ? '1px solid #34d399'
                     : isPicked
-                      ? '1px solid rgba(245, 158, 11, 0.5)'
+                      ? '1px solid #fde68a'
                       : isDimmedNonTarget
-                        ? '1px solid #1e293b'
+                        ? '1px solid #475569'
                         : isHoldInPickMode
-                          ? '1px solid rgba(239, 68, 68, 0.5)'
+                          ? '1px solid #f87171'
                           : isOccupied
-                            ? '1px solid rgba(16, 185, 129, 0.4)'
+                            ? '1px solid #34d399'
                             : isSelected || isNextTarget
-                              ? '1px solid rgba(59, 130, 246, 0.5)'
-                              : '1px solid #1e293b',
+                              ? '1px solid #93c5fd'
+                              : '1px solid #475569',
             }}
           >
             #{comp.compartment_number < 10 ? `0${comp.compartment_number}` : comp.compartment_number}
@@ -395,6 +400,19 @@ export const CompartmentGrid: React.FC<CompartmentGridProps> = ({
                   {displayModel}
                 </span>
               )}
+              <span
+                style={{
+                  fontFamily: 'ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace',
+                  fontSize: '7.5px',
+                  fontWeight: 700,
+                  color: isDimmedNonTarget ? '#64748b' : '#94a3b8',
+                  whiteSpace: 'nowrap',
+                  flexShrink: 0,
+                }}
+                title={metaLabel}
+              >
+                {displayRevision}·{displayBatch}·{displayFamily}
+              </span>
             </div>
           )}
 
@@ -756,14 +774,15 @@ export const CompartmentGrid: React.FC<CompartmentGridProps> = ({
 
         .slot-badge-occupied {
           font-family: ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace;
-          font-size: 9px;
-          font-weight: 800;
-          color: #34d399;
-          background: rgba(6, 78, 59, 0.7);
-          border: 1px solid rgba(16, 185, 129, 0.4);
-          padding: 1.5px 4px;
-          border-radius: 3px;
-          letter-spacing: 0.1px;
+          font-size: 13px;
+          font-weight: 900;
+          color: #ffffff;
+          background: #059669;
+          border: 1px solid #34d399;
+          padding: 2px 5px;
+          border-radius: 4px;
+          letter-spacing: 0.2px;
+          line-height: 1.05;
         }
 
         .status-led-green {
@@ -913,14 +932,15 @@ export const CompartmentGrid: React.FC<CompartmentGridProps> = ({
 
         .slot-badge-picked {
           font-family: ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace;
-          font-size: 9px;
-          font-weight: 800;
-          color: #fbbf24;
-          background: rgba(120, 53, 15, 0.7);
-          border: 1px solid rgba(245, 158, 11, 0.4);
-          padding: 1.5px 4px;
-          border-radius: 3px;
-          letter-spacing: 0.1px;
+          font-size: 13px;
+          font-weight: 900;
+          color: #090d16;
+          background: #fbbf24;
+          border: 1px solid #fde68a;
+          padding: 2px 5px;
+          border-radius: 4px;
+          letter-spacing: 0.2px;
+          line-height: 1.05;
         }
 
         .status-led-amber {
@@ -1069,13 +1089,15 @@ export const CompartmentGrid: React.FC<CompartmentGridProps> = ({
 
         .slot-badge-target {
           font-family: ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace;
-          font-size: 9px;
-          font-weight: 800;
-          color: #93c5fd;
-          background: rgba(30, 58, 138, 0.7);
-          border: 1px solid rgba(59, 130, 246, 0.5);
-          padding: 1.5px 4px;
-          border-radius: 3px;
+          font-size: 13.5px;
+          font-weight: 900;
+          color: #ffffff;
+          background: #2563eb;
+          border: 1px solid #93c5fd;
+          padding: 2px 5px;
+          border-radius: 4px;
+          letter-spacing: 0.2px;
+          line-height: 1.05;
         }
 
         .target-indicator-text {
@@ -1155,13 +1177,15 @@ export const CompartmentGrid: React.FC<CompartmentGridProps> = ({
 
         .slot-badge-empty {
           font-family: ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace;
-          font-size: 9px;
-          font-weight: 700;
-          color: #64748b;
-          background: #0f172a;
-          border: 1px solid #1e293b;
-          padding: 1.5px 4px;
-          border-radius: 3px;
+          font-size: 13px;
+          font-weight: 900;
+          color: #e2e8f0;
+          background: #1e293b;
+          border: 1px solid #475569;
+          padding: 2px 5px;
+          border-radius: 4px;
+          letter-spacing: 0.2px;
+          line-height: 1.05;
         }
 
         .empty-slot-guide {
@@ -1281,9 +1305,9 @@ export const CompartmentGrid: React.FC<CompartmentGridProps> = ({
         }
 
         .socket-pocket.occupied.pick-dimmed .slot-badge-occupied {
-          color: #94a3b8;
-          background: #0f172a;
-          border-color: #1e293b;
+          color: #e2e8f0;
+          background: #1e293b;
+          border-color: #475569;
         }
 
         .socket-pocket.occupied.pick-dimmed .status-led-green {
@@ -1352,45 +1376,52 @@ export const CompartmentGrid: React.FC<CompartmentGridProps> = ({
         }
 
         .socket-pocket.empty-standard.pick-dimmed-empty {
-          opacity: 0.35;
-          border-color: #131b2b;
+          opacity: 0.65;
+          border-color: #1e293b;
         }
 
         /* PICK TARGET INTERNAL BEACON ELEMENTS */
         .pocket-top-beacon {
           display: flex;
           align-items: center;
-          justify-content: space-between;
+          justify-content: center;
           background: linear-gradient(90deg, #fde047 0%, #facc15 100%);
-          border-radius: 4px;
-          padding: 2px 3px;
-          gap: 2px;
-          box-shadow: 0 1px 6px rgba(250, 204, 21, 0.5);
+          border: 1.5px solid #fef08a;
+          border-radius: 5px;
+          padding: 3px 4px;
+          gap: 3px;
+          box-shadow: 0 2px 8px rgba(250, 204, 21, 0.6);
+        }
+
+        .pocket-top-beacon.has-fifo {
+          justify-content: space-between;
         }
 
         .pocket-top-beacon.is-active {
           background: linear-gradient(90deg, #ffffff 0%, #fef08a 100%);
-          box-shadow: 0 1px 8px rgba(255, 255, 255, 0.65);
+          border-color: #ffffff;
+          box-shadow: 0 2px 10px rgba(255, 255, 255, 0.78);
         }
 
         .beacon-slot-num {
           font-family: ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace;
-          font-size: 8.5px;
+          font-size: 16px;
           font-weight: 900;
           color: #090d16;
           line-height: 1;
+          letter-spacing: -0.3px;
         }
 
         .beacon-tag {
           font-family: ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace;
-          font-size: 8px;
+          font-size: 8.5px;
           font-weight: 900;
           color: #fde047;
           background: #090d16;
-          padding: 1px 3px;
-          border-radius: 2px;
+          padding: 2px 4px;
+          border-radius: 3px;
           line-height: 1;
-          letter-spacing: 0.3px;
+          letter-spacing: 0.2px;
         }
 
         .pcb-module-body-target {
@@ -1983,6 +2014,10 @@ export const CompartmentGrid: React.FC<CompartmentGridProps> = ({
           const isPickedClickable = isPicked && !disabled && !isPickMode && !!onSelectOccupied;
           const displaySerial = sessionPicked?.serial_number || comp.serial_number || comp.put?.serial_number;
           const displayModel = sessionPicked?.model_number || comp.material_name || comp.put?.model_number;
+          const displayRevision = comp.put?.revision || 'N/A';
+          const displayBatch = comp.put?.batch_id || 'N/A';
+          const displayFamily = comp.put?.family_text || 'N/A';
+          const metaLabel = `Rev: ${displayRevision} | Batch: ${displayBatch} | Family: ${displayFamily}`;
 
           return (
             <div
@@ -2009,11 +2044,11 @@ export const CompartmentGrid: React.FC<CompartmentGridProps> = ({
               }}
               title={
                 isPicked
-                  ? `Pocket #${comp.compartment_number} | PICKED | Serial: ${displaySerial || 'N/A'} | Model: ${displayModel || 'N/A'}`
+                  ? `Pocket #${comp.compartment_number} | PICKED | Serial: ${displaySerial || 'N/A'} | Model: ${displayModel || 'N/A'} | ${metaLabel}`
                   : isPickTarget
-                    ? `Pocket #${comp.compartment_number} | ${enforceOrder && fifoRank ? `FIFO #${fifoRank}` : 'SELECTED'} TARGET TO PICK | Serial: ${displaySerial || 'N/A'}`
+                    ? `Pocket #${comp.compartment_number} | ${enforceOrder && fifoRank ? `FIFO #${fifoRank}` : 'SELECTED'} TARGET TO PICK | Serial: ${displaySerial || 'N/A'} | ${metaLabel}`
                     : isOccupied
-                      ? `Pocket #${comp.compartment_number} | ${fifoRank ? 'ALLOCATED PICK TARGET | ' : 'LOADED | '}Serial: ${displaySerial || 'N/A'} | Model: ${displayModel || 'N/A'}${isOccupiedClickable && (!isPickMode || enforceOrder || Boolean(fifoRank)) ? (isPickMode ? ' (Click to select for pick)' : ' (Click to inspect)') : ''}`
+                      ? `Pocket #${comp.compartment_number} | ${fifoRank ? 'ALLOCATED PICK TARGET | ' : 'LOADED | '}Serial: ${displaySerial || 'N/A'} | Model: ${displayModel || 'N/A'} | ${metaLabel}${isOccupiedClickable && (!isPickMode || enforceOrder || Boolean(fifoRank)) ? (isPickMode ? ' (Click to select for pick)' : ' (Click to inspect)') : ''}`
                       : disabled || isPickMode
                         ? `Pocket #${comp.compartment_number} (Empty)`
                         : isNextTarget
@@ -2062,7 +2097,7 @@ export const CompartmentGrid: React.FC<CompartmentGridProps> = ({
                         ? { background: 'rgba(6, 78, 59, 0.16)', borderColor: 'rgba(52, 211, 153, 0.28)' }
                         : undefined
                     }
-                    title={`Picked Serial: ${displaySerial || 'N/A'}\nModel: ${displayModel || 'N/A'}`}
+                    title={`Picked Serial: ${displaySerial || 'N/A'}\nModel: ${displayModel || 'N/A'}\n${metaLabel}`}
                   >
                     <div className="unit-data-group">
                       <span className={isPickedInPickMode ? 'unit-field-label' : 'unit-field-label-picked'}>SERIAL</span>
@@ -2134,13 +2169,13 @@ export const CompartmentGrid: React.FC<CompartmentGridProps> = ({
                     </div>
 
                     {isTargetSlot || isPickTarget ? (
-                      <div className={`pocket-top-beacon ${isPickTarget ? 'is-active' : ''}`}>
+                      <div className={`pocket-top-beacon ${isPickTarget ? 'is-active' : ''} ${enforceOrder && fifoRank ? 'has-fifo' : ''}`}>
                         <span className="beacon-slot-num">
                           #{comp.compartment_number < 10 ? `0${comp.compartment_number}` : comp.compartment_number}
                         </span>
-                        <span className="beacon-tag">
-                          {enforceOrder && fifoRank ? `F${fifoRank}` : 'PICK'}
-                        </span>
+                        {enforceOrder && fifoRank && (
+                          <span className="beacon-tag">{`F${fifoRank}`}</span>
+                        )}
                       </div>
                     ) : (
                       <div className="pocket-header">
@@ -2158,7 +2193,7 @@ export const CompartmentGrid: React.FC<CompartmentGridProps> = ({
 
                   <div
                     className={isTargetSlot || isPickTarget ? 'pcb-module-body-target' : 'pcb-module-body'}
-                    title={`Serial: ${displaySerial || 'N/A'}\nModel: ${displayModel || 'N/A'}\nStatus: ${isPickTarget ? (enforceOrder && fifoRank ? `FIFO #${fifoRank} TARGET` : 'SELECTED TARGET') : isTargetSlot ? 'ALLOCATED PICK TARGET' : isHold ? 'ON HOLD' : 'PASS & STORED'}`}
+                    title={`Serial: ${displaySerial || 'N/A'}\nModel: ${displayModel || 'N/A'}\n${metaLabel}\nStatus: ${isPickTarget ? (enforceOrder && fifoRank ? `FIFO #${fifoRank} TARGET` : 'SELECTED TARGET') : isTargetSlot ? 'ALLOCATED PICK TARGET' : isHold ? 'ON HOLD' : 'PASS & STORED'}`}
                   >
                     <div className="unit-data-group">
                       <span className={isTargetSlot || isPickTarget ? 'unit-field-label-picked' : 'unit-field-label'}>

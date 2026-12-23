@@ -1873,6 +1873,18 @@ export default function LogDetailPage({ params, searchParams }: LogDetailPagePro
                 <span className="spec-val">{put?.model_number || '—'}</span>
               </div>
               <div className="spec-row">
+                <span className="spec-key">Revision</span>
+                <span className="spec-val">{put?.revision || 'N/A'}</span>
+              </div>
+              <div className="spec-row">
+                <span className="spec-key">Batch ID</span>
+                <span className="spec-val font-monospace">{put?.batch_id || 'N/A'}</span>
+              </div>
+              <div className="spec-row">
+                <span className="spec-key">Family</span>
+                <span className="spec-val">{put?.family_text || 'N/A'}</span>
+              </div>
+              <div className="spec-row">
                 <span className="spec-key">MES Process Step</span>
                 <span className="spec-val" style={{ color: '#2563eb' }}>{put?.process_status || '—'}</span>
               </div>
