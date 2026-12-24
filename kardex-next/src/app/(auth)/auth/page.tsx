@@ -44,8 +44,14 @@ export default function LoginPage() {
         setUserId(savedUser);
         setRememberMe(true);
       }
+      const params = new URLSearchParams(window.location.search);
+      const reason = params.get('reason');
+      if (reason && reason.trim()) {
+        setError(reason.trim());
+        window.history.replaceState(null, '', '/auth');
+      }
     } catch {
-      // Ignore localStorage access errors
+      // Ignore localStorage / URL parsing errors
     }
   }, []);
 

@@ -14,6 +14,26 @@ export interface FetchOptions extends RequestInit {
   skipAuth?: boolean;
 }
 
+let isRedirectingToAuth = false;
+
+async function handleUnauthorizedResponse(res: Response): Promise<never> {
+  const errorData = await res.json().catch(() => ({}));
+  const reason =
+    (typeof errorData === 'string'
+      ? errorData
+      : errorData?.message || errorData?.error) || 'Session expired. Please sign in again.';
+
+  clearAuth();
+  if (typeof window !== 'undefined' && window.location.pathname !== '/auth' && !isRedirectingToAuth) {
+    isRedirectingToAuth = true;
+    const targetUrl = reason
+      ? `/auth?reason=${encodeURIComponent(reason)}`
+      : '/auth';
+    window.location.href = targetUrl;
+  }
+  throw new Error(reason);
+}
+
 export async function apiFetch<T>(
   endpoint: string,
   options: FetchOptions = {}
@@ -39,11 +59,7 @@ export async function apiFetch<T>(
   });
 
   if (res.status === 401 && !endpoint.includes('/auth/authenticate')) {
-    clearAuth();
-    if (typeof window !== 'undefined') {
-      window.location.href = '/auth';
-    }
-    throw new Error('Session expired');
+    return handleUnauthorizedResponse(res);
   }
 
   if (res.status === 403) {
@@ -110,7 +126,9 @@ export function connectSSE(
 ): EventSource {
   const token = getToken();
   const separator = endpoint.includes('?') ? '&' : '?';
-  const url = `${getApiBase()}${endpoint}${separator}id_token=${token}`;
+  const url = token
+    ? `${getApiBase()}${endpoint}${separator}id_token=${encodeURIComponent(token)}`
+    : `${getApiBase()}${endpoint}`;
 
   const eventSource = new EventSource(url);
 
@@ -172,14 +190,14 @@ export function connectPostSSE(
       });
 
       if (res.status === 401 && !endpoint.includes('/auth/authenticate')) {
-        clearAuth();
-        if (typeof window !== 'undefined') {
-          window.location.href = '/auth';
-        }
-        throw new Error('Session expired');
+        return handleUnauthorizedResponse(res);
       }
 
-      if (!res.ok) {
+      if (res.status === 401) {
+    return handleUnauthorizedResponse(res);
+  }
+
+  if (!res.ok) {
         const errorData = await res.json().catch(() => ({}));
         const message =
           typeof errorData === 'string'
@@ -270,6 +288,10 @@ export async function apiDownloadFile(
     headers,
     body: body ? JSON.stringify(body) : undefined,
   });
+
+  if (res.status === 401) {
+    return handleUnauthorizedResponse(res);
+  }
 
   if (!res.ok) {
     const errorData = await res.json().catch(() => ({}));

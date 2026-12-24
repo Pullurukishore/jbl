@@ -270,6 +270,9 @@ async function startServerWithDbRetry() {
       await db.sequelize.query('ALTER TABLE "app_setting" ALTER COLUMN "value" TYPE TEXT;').catch(() => { });
       await db.sequelize.query('CREATE INDEX IF NOT EXISTS idx_bin_lock_expires_at ON "bin_lock" (expires_at);').catch(() => { });
       await db.sequelize.query('CREATE INDEX IF NOT EXISTS idx_bin_lock_locked_by_id ON "bin_lock" (locked_by_id);').catch(() => { });
+      await db.sequelize.query('CREATE INDEX IF NOT EXISTS idx_user_session_sid ON "user_session" (sid);').catch(() => { });
+      await db.sequelize.query('CREATE INDEX IF NOT EXISTS idx_user_session_user_id ON "user_session" (user_id);').catch(() => { });
+      await db.sequelize.query('CREATE INDEX IF NOT EXISTS idx_user_session_expires_at ON "user_session" (expires_at);').catch(() => { });
 
       // Log table indexes matching models/log.js
       await db.sequelize.query('CREATE INDEX IF NOT EXISTS idx_log_entity_number ON "log" (entity_number);').catch(() => { });

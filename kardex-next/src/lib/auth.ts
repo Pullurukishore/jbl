@@ -2,8 +2,15 @@
 
 import { User, LoginResponse } from '@/types';
 
-const AUTH_TOKEN_KEY = 'kardex_id_token';
-const AUTH_USER_KEY = 'kardex_user';
+export const AUTH_TOKEN_KEY = 'kardex_id_token';
+export const AUTH_USER_KEY = 'kardex_user';
+export const AUTH_CHANGE_EVENT = 'kardex-auth-changed';
+
+function notifyAuthChange(): void {
+  if (typeof window !== 'undefined') {
+    window.dispatchEvent(new Event(AUTH_CHANGE_EVENT));
+  }
+}
 
 export function getToken(): string | null {
   if (typeof window === 'undefined') return null;
@@ -33,11 +40,13 @@ export function saveAuthData(loginResponse: LoginResponse): void {
   const { id_token, ...userData } = loginResponse.data;
   setToken(id_token);
   setUser(userData as User);
+  notifyAuthChange();
 }
 
 export function clearAuth(): void {
   localStorage.removeItem(AUTH_TOKEN_KEY);
   localStorage.removeItem(AUTH_USER_KEY);
+  notifyAuthChange();
 }
 
 export function isAuthenticated(): boolean {

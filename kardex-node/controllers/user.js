@@ -3,6 +3,7 @@ const db = require('../models');
 const bcrypt = require('bcryptjs');
 const { Op, where } = require('sequelize');
 const { safeOrder } = require('../utils/sqlSecurity');
+const { revokeAllUserSessions } = require('../utils/sessionManager');
 
 
 const VALID_ACCESS_TYPES = ['PUT_ONLY', 'PICK_ONLY', 'BOTH', 'VIEW_ONLY'];
@@ -81,12 +82,13 @@ exports.changePassword = asyncHandler(async (req, res) => {
         const hashedPassword = await bcrypt.hash(password, 10);
         const nextVersion = (user.token_version || 1) + 1;
 
-        // Invalidate all existing sessions by incrementing token_version
+        // Invalidate all existing sessions by incrementing token_version and marking active sessions revoked
         await user.update({
             password: hashedPassword,
             token_version: nextVersion,
             updated_by: req.user?.id
         });
+        await revokeAllUserSessions(user.id, 'PASSWORD_CHANGED').catch(() => {});
 
         res.status(200).json({ success: true, message: 'Password updated and previous sessions revoked.' });
     } catch (err) {
@@ -114,6 +116,9 @@ exports.updateUser = asyncHandler(async (req, res) => {
             password: user.password,
             updated_by: req.user?.id
         });
+        if (is_active === false) {
+            await revokeAllUserSessions(user.id, 'ACCOUNT_DEACTIVATED').catch(() => {});
+        }
         res.status(200).json(user);
     } catch (err) {
         const errorMsg = err.errors && err.errors.length > 0
@@ -234,6 +239,9 @@ exports.toggleStatus = asyncHandler(async (req, res) => {
         }
         const is_active = req.body.is_active !== undefined ? Boolean(req.body.is_active) : !user.is_active;
         await user.update({ is_active, updated_by: req.user?.id });
+        if (is_active === false) {
+            await revokeAllUserSessions(user.id, 'ACCOUNT_DEACTIVATED').catch(() => {});
+        }
         res.status(200).json({
             success: true,
             is_active,
@@ -256,6 +264,7 @@ exports.deleteUser = asyncHandler(async (req, res) => {
                 error: 'Active users cannot be deleted. Please set user to INACTIVE first before deleting.'
             });
         }
+        await revokeAllUserSessions(user.id, 'USER_DELETED').catch(() => {});
         await user.destroy();
         res.status(204).send();
     } catch (err) {

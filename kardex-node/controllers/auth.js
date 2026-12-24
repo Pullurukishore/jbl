@@ -1,8 +1,10 @@
 const asyncHandler = require('express-async-handler');
+const crypto = require('crypto');
 const db = require('../models');
 const { Op } = require('sequelize');
 const bcrypt = require('bcryptjs');
 const jwt = require('jsonwebtoken');
+const { createUserSession, revokeSessionBySid } = require('../utils/sessionManager');
 
 exports.authenticate = asyncHandler(async (req, res) => {
     const { user_id, password } = req.body;
@@ -33,18 +35,26 @@ exports.authenticate = asyncHandler(async (req, res) => {
         return res.status(403).json('Account is deactivated. Please contact an administrator.');
     }
 
-    // Sign a JWT token with token_version for instant server-side revocation
+    // Sign a JWT token with per-login sid (device logout isolation) and token_version (global password-reset revocation)
     const userData = user.get();
     delete userData.password;
-    userData.token_version = user.token_version || 1;
+    userData.token_version = user.token_version ?? 1;
 
-    const id_token = jwt.sign(userData, process.env.JWT_SECRET, {
+    const sid = crypto.randomUUID();
+    const id_token = jwt.sign({ ...userData, sid }, process.env.JWT_SECRET, {
         expiresIn: process.env.JWT_EXPIRE || '30d',
     });
 
+    const decodedToken = jwt.decode(id_token);
+    const cookieExpireDays = parseInt(process.env.JWT_COOKIE_EXPIRE, 10) || 30;
+    const expiresAt = decodedToken?.exp
+        ? new Date(decodedToken.exp * 1000)
+        : new Date(Date.now() + cookieExpireDays * 24 * 60 * 60 * 1000);
+
+    await createUserSession({ sid, userId: user.id, expiresAt, req });
+
     // Set secure HttpOnly cookie (auto-detect HTTPS / reverse proxy so plain HTTP LAN doesn't reject cookie)
     const isHttps = Boolean(req.secure || req.headers['x-forwarded-proto'] === 'https' || process.env.COOKIE_SECURE === 'true');
-    const cookieExpireDays = parseInt(process.env.JWT_COOKIE_EXPIRE, 10) || 30;
     res.cookie('id_token', id_token, {
         httpOnly: true,
         secure: isHttps,
@@ -56,13 +66,18 @@ exports.authenticate = asyncHandler(async (req, res) => {
     res.json({ success: true, data: { ...userData, id_token } });
 });
 
-// POST /api/auth/logout - Server-side session invalidation
+// POST /api/auth/logout - Revoke only the current login session so other devices stay logged in
 exports.logout = asyncHandler(async (req, res) => {
-    if (req.user?.id) {
-        // Increment token_version so any copies of this token are rejected immediately
-        await db.user.increment('token_version', { by: 1, where: { id: req.user.id } }).catch(() => {});
+    if (req.user?.sid) {
+        await revokeSessionBySid(req.user.sid, 'USER_LOGOUT').catch(() => {});
     }
-    res.clearCookie('id_token', { path: '/' });
+    const isHttps = Boolean(req.secure || req.headers['x-forwarded-proto'] === 'https' || process.env.COOKIE_SECURE === 'true');
+    res.clearCookie('id_token', {
+        httpOnly: true,
+        secure: isHttps,
+        sameSite: 'lax',
+        path: '/',
+    });
     res.json({ success: true, message: 'Logged out successfully.' });
 });
 
