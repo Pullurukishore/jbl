@@ -217,7 +217,7 @@ export default function ReportsPage() {
   const [debouncedScannedBy, setDebouncedScannedBy] = useState('');
   const [operatorsList, setOperatorsList] = useState<string[]>(['Admin']);
   const [pickStatus, setPickStatus] = useState<string>('ALL'); // Default: 'ALL' (All Statuses)
-  const [processStatus, setProcessStatus] = useState<string>('ALL'); // 'ALL', 'KANBAN_ONLY', 'KANBAN-IN', 'KANBAN-RTN', 'KANBAN-OUT', 'STANDARD_PUT'
+  const [processStatus, setProcessStatus] = useState<string>('ALL'); // 'ALL', 'KANBAN-IN', 'KANBAN-RTN', 'KANBAN-OUT'
   const [ageBucket, setAgeBucket] = useState<AgeBucket>('ALL');
   const [startDate, setStartDate] = useState('');
   const [startTime, setStartTime] = useState('');
@@ -577,11 +577,7 @@ export default function ReportsPage() {
     (nextPick: string) => {
       setPickStatus(nextPick);
       if (nextPick === 'PICKED') {
-        if (
-          processStatus === 'KANBAN-IN' ||
-          processStatus === 'KANBAN-RTN' ||
-          processStatus === 'STANDARD_PUT'
-        ) {
+        if (processStatus === 'KANBAN-IN' || processStatus === 'KANBAN-RTN') {
           setProcessStatus('ALL');
         }
         setAgeBucket('ALL');
@@ -622,8 +618,7 @@ export default function ReportsPage() {
         }
       } else if (
         nextProcess === 'KANBAN-IN' ||
-        nextProcess === 'KANBAN-RTN' ||
-        nextProcess === 'STANDARD_PUT'
+        nextProcess === 'KANBAN-RTN'
       ) {
         if (pickStatus === 'PICKED') {
           setPickStatus('ALL');
@@ -2626,17 +2621,17 @@ export default function ReportsPage() {
         {/* 5. Kanban In */}
         <div
           className={`kpi-card kpi-card-purple ${
-            (processStatus === 'KANBAN_ONLY' || processStatus === 'KANBAN-IN') && pickStatus !== 'PICKED'
+            processStatus === 'KANBAN-IN' && pickStatus !== 'PICKED'
               ? 'active'
               : ''
           }`}
           onClick={() => {
-            const isKanban = (processStatus === 'KANBAN_ONLY' || processStatus === 'KANBAN-IN') && pickStatus !== 'PICKED';
+            const isKanban = processStatus === 'KANBAN-IN' && pickStatus !== 'PICKED';
             if (isKanban) {
               setProcessStatus('ALL');
               setPickStatus('ALL');
             } else {
-              setProcessStatus('KANBAN_ONLY');
+              setProcessStatus('KANBAN-IN');
               setPickStatus('ACTIVE');
               if (sortField === 'pick_scanned_at') {
                 setSortField('scanned_at');
@@ -2781,14 +2776,12 @@ export default function ReportsPage() {
             className="filter-select"
             value={processStatus}
             onChange={(e) => handleProcessStatusSelect(e.target.value)}
-            title="Filter by process flow (Kanban-In, Kanban-Out, Returns, Standard PUT)"
+            title="Filter by process flow (Kanban-In, Kanban-Out, Returns)"
           >
             <option value="ALL">All Processes</option>
             <option value="KANBAN-IN">KANBAN-IN</option>
             <option value="KANBAN-RTN">KANBAN-RTN (Returns)</option>
             <option value="KANBAN-OUT">KANBAN-OUT (Picked)</option>
-            <option value="STANDARD_PUT">Standard PUT</option>
-            <option value="KANBAN_ONLY">Any Kanban</option>
           </select>
 
           {/* Sort Control */}
