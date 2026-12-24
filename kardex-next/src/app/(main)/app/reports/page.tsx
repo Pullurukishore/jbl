@@ -7,6 +7,20 @@ import { getToken } from '@/lib/auth';
 import { copyToClipboard as copyUtil } from '@/lib/clipboard';
 import { formatIndianDate, formatIndianDateTime } from '@/lib/date';
 import {
+  ShiftId,
+  DatePreset,
+  SHIFT_DEFINITIONS,
+  SHIFT_OPTIONS,
+  formatDateInputValue,
+  formatTimeInputValue,
+  parseLocalDateInput,
+  isSingleShiftWindow,
+  computePresetSelection,
+  computeShiftSelection,
+  computeCurrentShiftSelection,
+  getClientTimeZone,
+} from '@/lib/shift';
+import {
   AgingStats,
   SerialAgingItem,
   SerialAgingResponse,
@@ -171,49 +185,6 @@ function renderProcessBadge(status?: string | null) {
   );
 }
 
-function formatDateInputValue(date: Date): string {
-  const pad = (n: number) => String(n).padStart(2, '0');
-  return `${date.getFullYear()}-${pad(date.getMonth() + 1)}-${pad(date.getDate())}`;
-}
-
-function formatTimeInputValue(date: Date): string {
-  const pad = (n: number) => String(n).padStart(2, '0');
-  return `${pad(date.getHours())}:${pad(date.getMinutes())}:${pad(date.getSeconds())}`;
-}
-
-function parseLocalDateInput(dateStr: string, timeStr: string, isEnd: boolean): Date | null {
-  if (!dateStr) return null;
-  const dateMatch = dateStr.trim().match(/^(\d{4})-(\d{2})-(\d{2})$/);
-  if (!dateMatch) return null;
-
-  const y = parseInt(dateMatch[1], 10);
-  const m = parseInt(dateMatch[2], 10);
-  const d = parseInt(dateMatch[3], 10);
-  if (y < 1900 || y > 2100 || m < 1 || m > 12 || d < 1 || d > 31) return null;
-
-  let hh = isEnd ? 23 : 0;
-  let mm = isEnd ? 59 : 0;
-  let ss = isEnd ? 59 : 0;
-  const ms = isEnd ? 999 : 0;
-
-  if (timeStr && timeStr.trim() !== '') {
-    const timeMatch = timeStr.trim().match(/^(\d{2}):(\d{2})(?::(\d{2})(?:\.\d{1,3})?)?$/);
-    if (!timeMatch) return null;
-    hh = parseInt(timeMatch[1], 10);
-    mm = parseInt(timeMatch[2], 10);
-    ss = timeMatch[3] !== undefined ? parseInt(timeMatch[3], 10) : (isEnd ? 59 : 0);
-    if (hh > 23 || mm > 59 || ss > 59) return null;
-  }
-
-  const parsed = new Date(y, m - 1, d, hh, mm, ss, ms);
-  if (parsed.getFullYear() !== y || parsed.getMonth() !== m - 1 || parsed.getDate() !== d) {
-    return null;
-  }
-  return parsed;
-}
-
-type DatePreset = 'all' | 'today' | 'yesterday' | '7d' | '30d' | 'custom';
-
 export default function ReportsPage() {
   // Stats
   const [stats, setStats] = useState<AgingStats | null>(null);
@@ -253,6 +224,7 @@ export default function ReportsPage() {
   const [endDate, setEndDate] = useState('');
   const [endTime, setEndTime] = useState('');
   const [datePreset, setDatePreset] = useState<DatePreset>('all');
+  const [shiftFilter, setShiftFilter] = useState<ShiftId>('ALL');
 
   // Sorting
   const [sortField, setSortField] = useState<string>('scanned_at');
@@ -367,6 +339,14 @@ export default function ReportsPage() {
     }
   }, []);
 
+  const isSingleShift = useMemo(
+    () => isSingleShiftWindow(startDate, startTime, endDate, endTime, shiftFilter),
+    [startDate, startTime, endDate, endTime, shiftFilter]
+  );
+
+  const clientTimeZone = useMemo(() => getClientTimeZone(), []);
+  const activeBackendShift = !isSingleShift && shiftFilter !== 'ALL' ? shiftFilter : 'ALL';
+
   // Parsed local Date boundaries (only valid once complete YYYY-MM-DD with year 1900..2100 is entered)
   const startBoundary = useMemo(
     () => parseLocalDateInput(startDate, startTime, false),
@@ -374,8 +354,8 @@ export default function ReportsPage() {
   );
 
   const endBoundary = useMemo(
-    () => parseLocalDateInput(endDate, endTime, true),
-    [endDate, endTime]
+    () => parseLocalDateInput(endDate, endTime, true, isSingleShift),
+    [endDate, endTime, isSingleShift]
   );
 
   const startDateIso = useMemo(
@@ -394,6 +374,44 @@ export default function ReportsPage() {
     if (startBoundary && endBoundary && startBoundary.getTime() > endBoundary.getTime()) return true;
     return false;
   }, [startDate, startBoundary, endDate, endBoundary]);
+
+  const activeExportFilters = useMemo(
+    () => ({
+      search: debouncedSearch,
+      ageBucket,
+      slaStatus: 'ALL',
+      processStatus,
+      pickStatus,
+      modelNumber: debouncedModel,
+      binId: debouncedBinId,
+      binMatchMode,
+      scannedBy: debouncedScannedBy,
+      startDate: startDateIso,
+      endDate: endDateIso,
+      endExclusive: isSingleShift,
+      shift: activeBackendShift,
+      timeZone: clientTimeZone,
+      sortField,
+      sortDirection,
+    }),
+    [
+      debouncedSearch,
+      ageBucket,
+      processStatus,
+      pickStatus,
+      debouncedModel,
+      debouncedBinId,
+      binMatchMode,
+      debouncedScannedBy,
+      startDateIso,
+      endDateIso,
+      isSingleShift,
+      activeBackendShift,
+      clientTimeZone,
+      sortField,
+      sortDirection,
+    ]
+  );
 
   // Fetch Table Data (guarded against race conditions)
   const fetchAgingData = useCallback(
@@ -414,21 +432,9 @@ export default function ReportsPage() {
         setTableError(null);
 
         const res = await apiPost<SerialAgingResponse>('/report/aging/serial', {
-          search: debouncedSearch,
-          ageBucket,
-          slaStatus: 'ALL',
-          processStatus,
-          pickStatus,
-          modelNumber: debouncedModel,
-          binId: debouncedBinId,
-          binMatchMode,
-          scannedBy: debouncedScannedBy,
-          startDate: startDateIso,
-          endDate: endDateIso,
+          ...activeExportFilters,
           page: currentPage,
           size: currentSize,
-          sortField,
-          sortDirection,
         });
 
         if (seq !== reqSeqRef.current) return;
@@ -453,23 +459,7 @@ export default function ReportsPage() {
         }
       }
     },
-    [
-      debouncedSearch,
-      debouncedModel,
-      debouncedBinId,
-      binMatchMode,
-      debouncedScannedBy,
-      ageBucket,
-      processStatus,
-      pickStatus,
-      startDateIso,
-      endDateIso,
-      hasInvalidDateInput,
-      sortField,
-      sortDirection,
-      page,
-      pageSize,
-    ]
+    [activeExportFilters, hasInvalidDateInput, page, pageSize]
   );
 
   useEffect(() => {
@@ -491,51 +481,55 @@ export default function ReportsPage() {
       setEndDate('');
       setEndTime('');
       setDatePreset('all');
+      setShiftFilter('ALL');
     }
     setPage(1);
   };
 
   // Handle Quick Inbound Date Presets
   const handleInboundPreset = (preset: Exclude<DatePreset, 'custom'>) => {
-    setDatePreset(preset);
-    if (preset === 'all') {
-      setStartDate('');
-      setStartTime('');
-      setEndDate('');
-      setEndTime('');
-      setPage(1);
-      return;
+    const next = computePresetSelection(preset, shiftFilter);
+    setDatePreset(next.datePreset);
+    setShiftFilter(next.shiftFilter);
+    setStartDate(next.startDate);
+    setStartTime(next.startTime);
+    setEndDate(next.endDate);
+    setEndTime(next.endTime);
+    if (preset !== 'all') {
+      setAgeBucket('ALL');
     }
+    setPage(1);
+  };
 
-    const now = new Date();
-    const todayStr = formatDateInputValue(now);
+  // Handle Shift Selection
+  const handleShiftSelect = (nextShift: ShiftId) => {
+    const next = computeShiftSelection(nextShift, {
+      datePreset,
+      shiftFilter,
+      startDate,
+      startTime,
+      endDate,
+      endTime,
+    });
+    setDatePreset(next.datePreset);
+    setShiftFilter(next.shiftFilter);
+    setStartDate(next.startDate);
+    setStartTime(next.startTime);
+    setEndDate(next.endDate);
+    setEndTime(next.endTime);
+    setAgeBucket('ALL');
+    setPage(1);
+  };
 
-    if (preset === 'today') {
-      setStartDate(todayStr);
-      setStartTime('00:00:00');
-      setEndDate(todayStr);
-      setEndTime('23:59:59');
-    } else if (preset === 'yesterday') {
-      const yest = new Date(now.getFullYear(), now.getMonth(), now.getDate() - 1);
-      const yestStr = formatDateInputValue(yest);
-      setStartDate(yestStr);
-      setStartTime('00:00:00');
-      setEndDate(yestStr);
-      setEndTime('23:59:59');
-    } else if (preset === '7d') {
-      const start7 = new Date(now.getFullYear(), now.getMonth(), now.getDate() - 6);
-      setStartDate(formatDateInputValue(start7));
-      setStartTime('00:00:00');
-      setEndDate(todayStr);
-      setEndTime('23:59:59');
-    } else if (preset === '30d') {
-      const start30 = new Date(now.getFullYear(), now.getMonth(), now.getDate() - 29);
-      setStartDate(formatDateInputValue(start30));
-      setStartTime('00:00:00');
-      setEndDate(todayStr);
-      setEndTime('23:59:59');
-    }
-
+  // Jump directly to currently active operational shift
+  const handleCurrentShiftSelect = () => {
+    const next = computeCurrentShiftSelection();
+    setDatePreset(next.datePreset);
+    setShiftFilter(next.shiftFilter);
+    setStartDate(next.startDate);
+    setStartTime(next.startTime);
+    setEndDate(next.endDate);
+    setEndTime(next.endTime);
     setAgeBucket('ALL');
     setPage(1);
   };
@@ -668,6 +662,7 @@ export default function ReportsPage() {
     setEndDate('');
     setEndTime('');
     setDatePreset('all');
+    setShiftFilter('ALL');
     setTableError(null);
     setSortField('scanned_at');
     setSortDirection('ASC');
@@ -685,6 +680,7 @@ export default function ReportsPage() {
     if (processStatus !== 'ALL') count++;
     if (ageBucket !== 'ALL') count++;
     if (startDate || endDate) count++;
+    if (shiftFilter !== 'ALL') count++;
     if (sortField !== 'scanned_at' || sortDirection !== 'ASC') count++;
     return count;
   }, [
@@ -697,6 +693,7 @@ export default function ReportsPage() {
     ageBucket,
     startDate,
     endDate,
+    shiftFilter,
     sortField,
     sortDirection,
   ]);
@@ -707,38 +704,6 @@ export default function ReportsPage() {
     setCopiedSerial(text);
     setTimeout(() => setCopiedSerial(null), 1800);
   };
-
-  const activeExportFilters = useMemo(
-    () => ({
-      search: debouncedSearch,
-      ageBucket,
-      slaStatus: 'ALL',
-      processStatus,
-      pickStatus,
-      modelNumber: debouncedModel,
-      binId: debouncedBinId,
-      binMatchMode,
-      scannedBy: debouncedScannedBy,
-      startDate: startDateIso,
-      endDate: endDateIso,
-      sortField,
-      sortDirection,
-    }),
-    [
-      debouncedSearch,
-      ageBucket,
-      processStatus,
-      pickStatus,
-      debouncedModel,
-      debouncedBinId,
-      binMatchMode,
-      debouncedScannedBy,
-      startDateIso,
-      endDateIso,
-      sortField,
-      sortDirection,
-    ]
-  );
 
   // Native browser disk-streamed export (handles 10 Lakhs+ records with zero browser RAM buffering)
   const triggerNativeStreamExport = async (format: 'xlsx' | 'csv') => {
@@ -1762,6 +1727,114 @@ export default function ReportsPage() {
           background: #fff1f2;
           color: #be123c;
           border: 1px solid #fecdd3;
+        }
+
+        .filters-shift-row {
+          display: flex;
+          align-items: center;
+          justify-content: space-between;
+          flex-wrap: wrap;
+          gap: 0.6rem;
+          padding-top: 0.6rem;
+          border-top: 1px dashed #e2e8f0;
+        }
+
+        .shift-section {
+          display: flex;
+          align-items: center;
+          flex-wrap: wrap;
+          gap: 0.5rem;
+        }
+
+        .shift-preset-group {
+          display: inline-flex;
+          align-items: center;
+          flex-wrap: wrap;
+          background: #f1f5f9;
+          border: 1px solid #e2e8f0;
+          border-radius: 7px;
+          padding: 2px;
+          gap: 2px;
+          min-height: 32px;
+          box-sizing: border-box;
+        }
+
+        .shift-preset-btn {
+          border: none;
+          background: transparent;
+          color: #475569;
+          font-size: 0.72rem;
+          font-weight: 700;
+          padding: 4px 9px;
+          min-height: 26px;
+          border-radius: 5px;
+          cursor: pointer;
+          transition: all 0.15s ease;
+          white-space: nowrap;
+          display: inline-flex;
+          align-items: center;
+          gap: 5px;
+        }
+
+        .shift-preset-btn:hover {
+          color: #0f172a;
+          background: rgba(255, 255, 255, 0.8);
+        }
+
+        .shift-preset-btn.active {
+          background: #2563eb;
+          color: #ffffff;
+          box-shadow: 0 1px 3px rgba(37, 99, 235, 0.28);
+        }
+
+        .shift-time-tag {
+          font-size: 0.66rem;
+          font-weight: 600;
+          color: #64748b;
+          font-variant-numeric: tabular-nums;
+        }
+
+        .shift-preset-btn.active .shift-time-tag {
+          color: #dbeafe;
+        }
+
+        .shift-current-btn {
+          display: inline-flex;
+          align-items: center;
+          gap: 5px;
+          background: #eff6ff;
+          border: 1px solid #bfdbfe;
+          color: #1d4ed8;
+          font-size: 0.71rem;
+          font-weight: 700;
+          padding: 0 10px;
+          height: 32px;
+          border-radius: 7px;
+          cursor: pointer;
+          transition: all 0.15s ease;
+          white-space: nowrap;
+        }
+
+        .shift-current-btn:hover {
+          background: #dbeafe;
+          border-color: #93c5fd;
+          color: #1e40af;
+        }
+
+        .shift-info-badge {
+          display: inline-flex;
+          align-items: center;
+          gap: 4px;
+          font-size: 0.7rem;
+          font-weight: 600;
+          padding: 3px 9px;
+          border-radius: 6px;
+          height: 26px;
+          box-sizing: border-box;
+          background: #eff6ff;
+          color: #1d4ed8;
+          border: 1px solid #bfdbfe;
+          white-space: nowrap;
         }
 
         .secondary-actions {
@@ -2805,6 +2878,7 @@ export default function ReportsPage() {
                         setStartDate(formatDateInputValue(new Date()));
                       }
                       setDatePreset('custom');
+                      setShiftFilter('ALL');
                       setAgeBucket('ALL');
                       setPage(1);
                     }}
@@ -2851,6 +2925,7 @@ export default function ReportsPage() {
                         setEndDate(formatDateInputValue(new Date()));
                       }
                       setDatePreset('custom');
+                      setShiftFilter('ALL');
                       setAgeBucket('ALL');
                       setPage(1);
                     }}
@@ -2871,6 +2946,7 @@ export default function ReportsPage() {
                       setStartTime('00:00:00');
                     }
                     setDatePreset('custom');
+                    setShiftFilter('ALL');
                     setAgeBucket('ALL');
                     setPage(1);
                   }}
@@ -2899,6 +2975,66 @@ export default function ReportsPage() {
                 </span>
               )}
             </div>
+          </div>
+        </div>
+
+        {/* Row 3: Shift Filter, Record Summary & Reset */}
+        <div className="filters-shift-row">
+          <div className="shift-section">
+            <span
+              className="filter-label"
+              title="Filter by production shift. Single-day dates auto-fill the exact shift window (including Next Day for 3rd shift); All / 7D / 30D / multi-day ranges filter shift hours across all selected days."
+            >
+              <Clock size={13} />
+              <span>Shift:</span>
+            </span>
+
+            <div className="shift-preset-group" role="group" aria-label="Shift Filter Options">
+              <button
+                type="button"
+                className={`shift-preset-btn ${shiftFilter === 'ALL' ? 'active' : ''}`}
+                onClick={() => handleShiftSelect('ALL')}
+              >
+                All Shifts
+              </button>
+              {SHIFT_OPTIONS.map((shiftDef) => (
+                <button
+                  key={shiftDef.id}
+                  type="button"
+                  className={`shift-preset-btn ${shiftFilter === shiftDef.id ? 'active' : ''}`}
+                  onClick={() => handleShiftSelect(shiftDef.id)}
+                  title={`${shiftDef.label}: ${shiftDef.displayRange}`}
+                >
+                  <span>{shiftDef.label}</span>
+                  <span className="shift-time-tag">{shiftDef.timeLabel}</span>
+                </button>
+              ))}
+            </div>
+
+            <button
+              type="button"
+              className="shift-current-btn"
+              onClick={handleCurrentShiftSelect}
+              title="Select the currently running shift right now"
+            >
+              <Zap size={12} />
+              <span>Current Shift</span>
+            </button>
+
+            {shiftFilter !== 'ALL' && (
+              <span className="shift-info-badge">
+                <Clock size={11} />
+                <span>
+                  {isSingleShift
+                    ? `${SHIFT_DEFINITIONS[shiftFilter].label} Window${
+                        SHIFT_DEFINITIONS[shiftFilter].crossesMidnight ? ' (Next Day)' : ''
+                      }`
+                    : `${SHIFT_DEFINITIONS[shiftFilter].label} Hours (${
+                        datePreset === 'all' && !startDate && !endDate ? 'All Dates' : 'Multi-Day'
+                      })`}
+                </span>
+              </span>
+            )}
           </div>
 
           <div className="secondary-actions">

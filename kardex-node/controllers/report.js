@@ -107,6 +107,68 @@ function parseFilterDate(dateStr, isEnd = false) {
     return parsed;
 }
 
+const SHIFT_WINDOWS = {
+    '1': { start: '06:15:00', end: '14:15:00', crossesMidnight: false },
+    '2': { start: '14:15:00', end: '22:15:00', crossesMidnight: false },
+    '3': { start: '22:15:00', end: '06:15:00', crossesMidnight: true }
+};
+
+function normalizeShift(rawShift) {
+    if (rawShift === null || rawShift === undefined) return null;
+    const normalized = String(rawShift).trim().toUpperCase();
+    if (!normalized || normalized === 'ALL') return null;
+    if (normalized === '1' || normalized === '1ST' || normalized === 'SHIFT_1' || normalized === 'SHIFT-1') return '1';
+    if (normalized === '2' || normalized === '2ND' || normalized === 'SHIFT_2' || normalized === 'SHIFT-2') return '2';
+    if (normalized === '3' || normalized === '3RD' || normalized === 'SHIFT_3' || normalized === 'SHIFT-3') return '3';
+    return null;
+}
+
+function sanitizeTimeZone(rawTz) {
+    const fallback = 'Asia/Kolkata';
+    if (!rawTz || typeof rawTz !== 'string') return fallback;
+    const candidate = rawTz.trim();
+    if (!/^[A-Za-z0-9_+\-/]{1,64}$/.test(candidate)) return fallback;
+    try {
+        new Intl.DateTimeFormat('en-US', { timeZone: candidate });
+        return candidate;
+    } catch {
+        return fallback;
+    }
+}
+
+function quoteTableColumn(tableAlias, colName, dialect) {
+    if (dialect === 'mysql' || dialect === 'mariadb') {
+        return `\`${tableAlias}\`.\`${colName}\``;
+    }
+    return `"${tableAlias}"."${colName}"`;
+}
+
+function buildShiftCondition(tableAlias, colName, shiftKey, dialect, timeZone) {
+    const window = SHIFT_WINDOWS[shiftKey];
+    if (!window) return null;
+    const colSql = quoteTableColumn(tableAlias, colName, dialect);
+
+    let timeExpr;
+    if (dialect === 'postgres') {
+        const escapedTz = db.sequelize.escape(sanitizeTimeZone(timeZone));
+        timeExpr = `(${colSql} AT TIME ZONE ${escapedTz})::time`;
+    } else if (dialect === 'sqlite') {
+        timeExpr = `time(${colSql}, 'localtime')`;
+    } else {
+        timeExpr = `TIME(${colSql})`;
+    }
+
+    const timeLit = (t) => (dialect === 'postgres' ? `TIME '${t}'` : `'${t}'`);
+    if (window.crossesMidnight) {
+        return db.sequelize.literal(
+            `(${colSql} IS NOT NULL AND (${timeExpr} >= ${timeLit(window.start)} OR ${timeExpr} < ${timeLit(window.end)}))`
+        );
+    }
+    return db.sequelize.literal(
+        `(${colSql} IS NOT NULL AND ${timeExpr} >= ${timeLit(window.start)} AND ${timeExpr} < ${timeLit(window.end)})`
+    );
+}
+
 /**
  * Shared filter & sort builder for Aging reports, Kanban aging, Excel export, and CSV stream.
  * Ensures 100% parity across table views and exports.
@@ -124,6 +186,9 @@ function buildAgingQueryOptions(body = {}, { forceKanban = false } = {}) {
         binMatchMode = 'partial',
         startDate = null,
         endDate = null,
+        endExclusive = false,
+        shift = 'ALL',
+        timeZone = 'Asia/Kolkata',
         sortField = 'scanned_at',
         sortDirection = 'ASC'
     } = body || {};
@@ -235,39 +300,66 @@ function buildAgingQueryOptions(body = {}, { forceKanban = false } = {}) {
         ];
     }
 
-    // 7. Automatic Date range filter:
+    // 7. Automatic Date range & Shift filter:
     //    - PICKED / KANBAN-OUT -> Outbound Pick time (pick.scanned_at)
     //    - In-stock / Inbound process -> Inbound PUT time (put.scanned_at)
     //    - ALL statuses & ALL / Any Kanban -> either Inbound OR Outbound Pick time in range
-    if (startDate || endDate) {
-        const dateFilter = {};
-        if (startDate) {
-            const parsedStart = parseFilterDate(startDate, false);
-            if (parsedStart) dateFilter[Op.gte] = parsedStart;
-        }
-        if (endDate) {
-            const parsedEnd = parseFilterDate(endDate, true);
-            if (parsedEnd) dateFilter[Op.lte] = parsedEnd;
-        }
-        if (Reflect.ownKeys(dateFilter).length > 0) {
-            const isOutboundOnly = pickStatus === 'PICKED' || processStatus === 'KANBAN-OUT';
-            const isInboundOnly =
-                ['ACTIVE', 'AVAILABLE', 'HOLD'].includes(pickStatus) ||
-                ['KANBAN-IN', 'KANBAN-RTN', 'STANDARD_PUT'].includes(processStatus);
-
-            if (isOutboundOnly) {
-                pickWhere = { scanned_at: dateFilter };
-                pickRequired = true;
-            } else if (isInboundOnly || forceKanban) {
-                andClauses.push({ scanned_at: dateFilter });
+    const dateFilter = {};
+    if (startDate) {
+        const parsedStart = parseFilterDate(startDate, false);
+        if (parsedStart) dateFilter[Op.gte] = parsedStart;
+    }
+    if (endDate) {
+        const isEndExclusive = Boolean(endExclusive);
+        const parsedEnd = parseFilterDate(endDate, !isEndExclusive);
+        if (parsedEnd) {
+            if (isEndExclusive) {
+                dateFilter[Op.lt] = parsedEnd;
             } else {
-                andClauses.push({
-                    [Op.or]: [
-                        { scanned_at: dateFilter },
-                        db.sequelize.where(db.sequelize.col('pick.scanned_at'), dateFilter)
-                    ]
-                });
+                dateFilter[Op.lte] = parsedEnd;
             }
+        }
+    }
+
+    const hasDateFilter = Reflect.ownKeys(dateFilter).length > 0;
+    const normalizedShift = normalizeShift(shift);
+    const safeTz = normalizedShift ? sanitizeTimeZone(timeZone) : null;
+
+    if (hasDateFilter || normalizedShift) {
+        const isOutboundOnly = pickStatus === 'PICKED' || processStatus === 'KANBAN-OUT';
+        const isInboundOnly =
+            ['ACTIVE', 'AVAILABLE', 'HOLD'].includes(pickStatus) ||
+            ['KANBAN-IN', 'KANBAN-RTN', 'STANDARD_PUT'].includes(processStatus);
+
+        const putDateCond = hasDateFilter ? { scanned_at: dateFilter } : null;
+        const pickDateCond = hasDateFilter
+            ? db.sequelize.where(db.sequelize.col('pick.scanned_at'), dateFilter)
+            : null;
+        const putShiftCond = normalizedShift
+            ? buildShiftCondition('put', 'scanned_at', normalizedShift, dialect, safeTz)
+            : null;
+        const pickShiftCond = normalizedShift
+            ? buildShiftCondition('pick', 'scanned_at', normalizedShift, dialect, safeTz)
+            : null;
+
+        if (isOutboundOnly) {
+            const pickConds = [];
+            if (hasDateFilter) pickConds.push({ scanned_at: dateFilter });
+            if (pickShiftCond) pickConds.push(pickShiftCond);
+            pickWhere = pickConds.length === 1 ? pickConds[0] : { [Op.and]: pickConds };
+            pickRequired = true;
+        } else if (isInboundOnly || forceKanban) {
+            if (putDateCond) andClauses.push(putDateCond);
+            if (putShiftCond) andClauses.push(putShiftCond);
+        } else {
+            const putBranch = [putDateCond, putShiftCond].filter(Boolean);
+            const pickBranch = [pickDateCond, pickShiftCond].filter(Boolean);
+            andClauses.push({
+                [Op.or]: [
+                    putBranch.length === 1 ? putBranch[0] : { [Op.and]: putBranch },
+                    pickBranch.length === 1 ? pickBranch[0] : { [Op.and]: pickBranch }
+                ]
+            });
         }
     }
 
@@ -1529,3 +1621,12 @@ exports.getSerialAuditDetails = asyncHandler(async (req, res) => {
         return res.status(500).json({ error: err.message || 'Failed to fetch serial audit details.' });
     }
 });
+
+exports._internals = {
+    SHIFT_WINDOWS,
+    normalizeShift,
+    sanitizeTimeZone,
+    buildShiftCondition,
+    parseFilterDate,
+    buildAgingQueryOptions
+};
