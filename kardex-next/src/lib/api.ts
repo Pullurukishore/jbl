@@ -26,6 +26,9 @@ async function handleUnauthorizedResponse(res: Response): Promise<never> {
   clearAuth();
   if (typeof window !== 'undefined' && window.location.pathname !== '/auth' && !isRedirectingToAuth) {
     isRedirectingToAuth = true;
+    setTimeout(() => {
+      isRedirectingToAuth = false;
+    }, 3000);
     const targetUrl = reason
       ? `/auth?reason=${encodeURIComponent(reason)}`
       : '/auth';
@@ -114,55 +117,13 @@ export function apiDelete<T>(endpoint: string): Promise<T> {
   return apiFetch<T>(endpoint, { method: 'DELETE' });
 }
 
-/**
- * Connect to an SSE endpoint for real-time progress updates.
- * Used by Put and Pick create processes.
- */
-export function connectSSE(
-  endpoint: string,
-  onMessage: (data: unknown) => void,
-  onError?: (error: Event) => void,
-  onComplete?: () => void
-): EventSource {
-  const token = getToken();
-  const separator = endpoint.includes('?') ? '&' : '?';
-  const url = token
-    ? `${getApiBase()}${endpoint}${separator}id_token=${encodeURIComponent(token)}`
-    : `${getApiBase()}${endpoint}`;
-
-  const eventSource = new EventSource(url);
-
-  eventSource.onmessage = (event) => {
-    try {
-      const data = JSON.parse(event.data);
-      onMessage(data);
-    } catch {
-      onMessage(event.data);
-    }
-  };
-
-  eventSource.onerror = (error) => {
-    eventSource.close();
-    if (onError) {
-      onError(error);
-    }
-    if (onComplete) {
-      onComplete();
-    }
-  };
-
-  return eventSource;
-}
-
 export interface SSEConnection {
   close: () => void;
 }
 
-/**
- * Connect to an SSE endpoint over POST so large serial payloads stay in the request body.
- */
-export function connectPostSSE(
+function streamSSE(
   endpoint: string,
+  method: 'GET' | 'POST',
   body: unknown,
   onMessage: (data: unknown) => void,
   onError?: (error: Error) => void,
@@ -172,9 +133,11 @@ export function connectPostSSE(
   const token = getToken();
 
   const headers: Record<string, string> = {
-    'Content-Type': 'application/json',
     Accept: 'text/event-stream',
   };
+  if (method === 'POST') {
+    headers['Content-Type'] = 'application/json';
+  }
   if (token) {
     headers['Authorization'] = `Bearer ${token}`;
   }
@@ -182,10 +145,10 @@ export function connectPostSSE(
   (async () => {
     try {
       const res = await fetch(`${getApiBase()}${endpoint}`, {
-        method: 'POST',
+        method,
         credentials: 'include',
         headers,
-        body: JSON.stringify(body ?? {}),
+        ...(method === 'POST' ? { body: JSON.stringify(body ?? {}) } : {}),
         signal: controller.signal,
       });
 
@@ -193,11 +156,16 @@ export function connectPostSSE(
         return handleUnauthorizedResponse(res);
       }
 
-      if (res.status === 401) {
-    return handleUnauthorizedResponse(res);
-  }
+      if (res.status === 403) {
+        const errorData = await res.json().catch(() => ({}));
+        const message =
+          typeof errorData === 'string'
+            ? errorData
+            : errorData?.error || errorData?.message || 'Access denied: You do not have permission for this action.';
+        throw new Error(message);
+      }
 
-  if (!res.ok) {
+      if (!res.ok) {
         const errorData = await res.json().catch(() => ({}));
         const message =
           typeof errorData === 'string'
@@ -265,6 +233,32 @@ export function connectPostSSE(
   return {
     close: () => controller.abort(),
   };
+}
+
+/**
+ * Connect to an SSE endpoint for real-time progress updates using Authorization header.
+ * Used by Put and Pick create processes.
+ */
+export function connectSSE(
+  endpoint: string,
+  onMessage: (data: unknown) => void,
+  onError?: (error: Error) => void,
+  onComplete?: () => void
+): SSEConnection {
+  return streamSSE(endpoint, 'GET', undefined, onMessage, onError, onComplete);
+}
+
+/**
+ * Connect to an SSE endpoint over POST so large serial payloads stay in the request body.
+ */
+export function connectPostSSE(
+  endpoint: string,
+  body: unknown,
+  onMessage: (data: unknown) => void,
+  onError?: (error: Error) => void,
+  onComplete?: () => void
+): SSEConnection {
+  return streamSSE(endpoint, 'POST', body, onMessage, onError, onComplete);
 }
 
 /**

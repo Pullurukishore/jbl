@@ -18,8 +18,8 @@ router.put('/update/:id', requireAccess('PICK'), updatePick);
 router.get('/get-all', getAll);
 router.delete('/delete/:id', requireAccess('PICK'), deletePick);
 router.get('/get/:id', getPick);
-router.post('/get-undownloaded', getUndownloadedPicks);
-router.post('/get-undownoaded', getUndownloadedPicks);
+router.post('/get-undownloaded', requireAccess('PICK'), getUndownloadedPicks);
+router.post('/get-undownoaded', requireAccess('PICK'), getUndownloadedPicks);
 router.post('/download-text-file', requireAccess('PICK'), downloadFile);
 
 module.exports = router;

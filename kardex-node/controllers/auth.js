@@ -6,31 +6,31 @@ const bcrypt = require('bcryptjs');
 const jwt = require('jsonwebtoken');
 const { createUserSession, revokeSessionBySid } = require('../utils/sessionManager');
 
+const DUMMY_BCRYPT_HASH = '$2b$10$N9qo8uLOickgx2ZMRZoMyeIjZAgcfl7p92ldGxad68LJZdL17lhWy';
+
 exports.authenticate = asyncHandler(async (req, res) => {
-    const { user_id, password } = req.body;
+    const rawUserId = req.body?.user_id;
+    const password = req.body?.password;
+    const user_id = typeof rawUserId === 'string' ? rawUserId.trim() : '';
 
     // Validate the request
-    if (!user_id || !password) {
-        return res.status(400).json('Email and password are required');
+    if (!user_id || typeof password !== 'string' || !password) {
+        return res.status(400).json('User ID and password are required');
     }
 
-    // Find the user by email
+    // Find the user by user_id
     const user = await db.user.findOne({ where: { user_id } });
 
-    // Check if the user exists
-    if (!user) {
-        return res.status(404).json('User not found!');
+    // Constant-time password comparison (prevents timing-based user enumeration & event-loop stall)
+    const targetHash = user?.password || DUMMY_BCRYPT_HASH;
+    const isPasswordValid = await bcrypt.compare(password, targetHash);
+
+    // Return identical error for missing user and wrong password to prevent user enumeration
+    if (!user || !isPasswordValid) {
+        return res.status(401).json('Invalid User ID or password.');
     }
 
-    // Non-blocking asynchronous password comparison (prevents event-loop stall during shift changes)
-    const isPasswordValid = await bcrypt.compare(password, user.password);
-
-    // If password doesn't match
-    if (!isPasswordValid) {
-        return res.status(401).json('Invalid password!');
-    }
-
-    // Check if the user account is active
+    // Check if the user account is active (checked only after password succeeds)
     if (user.is_active === false) {
         return res.status(403).json('Account is deactivated. Please contact an administrator.');
     }
@@ -66,10 +66,12 @@ exports.authenticate = asyncHandler(async (req, res) => {
     res.json({ success: true, data: { ...userData, id_token } });
 });
 
-// POST /api/auth/logout - Revoke only the current login session so other devices stay logged in
+// POST /api/auth/logout - Revoke only the current login session (or fallback to token_version for legacy tokens)
 exports.logout = asyncHandler(async (req, res) => {
     if (req.user?.sid) {
         await revokeSessionBySid(req.user.sid, 'USER_LOGOUT').catch(() => {});
+    } else if (req.user?.id) {
+        await db.user.increment('token_version', { by: 1, where: { id: req.user.id } }).catch(() => {});
     }
     const isHttps = Boolean(req.secure || req.headers['x-forwarded-proto'] === 'https' || process.env.COOKIE_SECURE === 'true');
     res.clearCookie('id_token', {
@@ -91,6 +93,9 @@ exports.getMe = asyncHandler(async (req, res) => {
     });
     if (!user) {
         return res.status(404).json({ success: false, error: 'User not found.' });
+    }
+    if (user.is_active === false) {
+        return res.status(401).json({ success: false, error: 'Account is deactivated. Please contact an administrator.' });
     }
     res.json({ success: true, data: user });
 });

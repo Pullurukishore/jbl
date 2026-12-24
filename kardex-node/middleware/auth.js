@@ -4,9 +4,9 @@ const ErrorResponse = require('../utils/errorResponse');
 const db = require('../models');
 const { isSessionActive } = require('../utils/sessionManager');
 
-function verifyJwtToken(token) {
+function verifyJwtToken(token, options = {}) {
     return new Promise((resolve, reject) => {
-        jwt.verify(token, process.env.JWT_SECRET, (err, decoded) => {
+        jwt.verify(token, process.env.JWT_SECRET, options, (err, decoded) => {
             if (err) {
                 reject(err);
             } else {
@@ -16,11 +16,19 @@ function verifyJwtToken(token) {
     });
 }
 
+function normalizeRequestPath(req) {
+    const raw = (req.originalUrl || req.url || '').split('?')[0].replace(/\/+/g, '/').replace(/\/+$/, '').toLowerCase();
+    return raw || '/';
+}
+
 function extractRequestToken(req) {
-    if (req.headers.authorization && req.headers.authorization.startsWith('Bearer')) {
-        const bearer = req.headers.authorization.slice(6).trim();
-        if (bearer && bearer !== 'null' && bearer !== 'undefined') {
-            return bearer;
+    if (typeof req.headers?.authorization === 'string') {
+        const match = req.headers.authorization.trim().match(/^Bearer\s+(.+)$/i);
+        if (match && match[1]) {
+            const bearer = match[1].trim();
+            if (bearer && bearer !== 'null' && bearer !== 'undefined') {
+                return bearer;
+            }
         }
     }
     if (req.cookies && req.cookies.id_token) {
@@ -40,15 +48,32 @@ function extractRequestToken(req) {
 
 //Protect routes
 exports.authMiddleware = asyncHandler(async (req, res, next) => {
-    // Normalize request path without query parameters to prevent auth bypass via query injection
-    const rawPath = (req.originalUrl || req.url || '').split('?')[0].replace(/\/+/g, '/').toLowerCase();
-    const openEndpoints = ['/api/auth/authenticate'];
+    // Normalize request path without query parameters or trailing slashes to prevent auth bypass
+    const rawPath = normalizeRequestPath(req);
 
-    if (openEndpoints.some(endpoint => rawPath === endpoint || rawPath.endsWith(endpoint))) {
+    if (rawPath === '/api/auth/authenticate') {
         return next();
     }
 
     const token = extractRequestToken(req);
+
+    // Allow logout to revoke any valid/expired session and always clear the HttpOnly cookie
+    if (rawPath === '/api/auth/logout') {
+        if (token) {
+            try {
+                const decodedLogout = await verifyJwtToken(token, { ignoreExpiration: true });
+                if (decodedLogout?.id || decodedLogout?.sid) {
+                    req.user = {
+                        id: decodedLogout.id || null,
+                        sid: decodedLogout.sid || null,
+                    };
+                }
+            } catch (_) {
+                // Ignore invalid/malformed tokens on logout and still proceed to clear cookie
+            }
+        }
+        return next();
+    }
 
     if (!token) {
         return next(new ErrorResponse(`Invalid Session`, 401));
@@ -78,15 +103,17 @@ exports.authMiddleware = asyncHandler(async (req, res, next) => {
         return next(new ErrorResponse(`Account is deactivated. Please contact an administrator.`, 401));
     }
 
-    // Global revocation check: normalize null DB token_version to 1 to avoid false mismatches
+    // Global revocation check (backward-compatible with pre-deployment tokens while honoring token_version bumps)
+    const dbTokenVersion = Number(dbUser.token_version ?? 1);
     if (decoded.token_version !== undefined && decoded.token_version !== null) {
-        const dbTokenVersion = dbUser.token_version ?? 1;
-        if (Number(decoded.token_version) !== Number(dbTokenVersion)) {
+        if (Number(decoded.token_version) !== dbTokenVersion) {
             return next(new ErrorResponse(`Session Terminated: Password changed by administrator`, 401));
         }
+    } else if (dbTokenVersion > 1) {
+        return next(new ErrorResponse(`Session Terminated: Please sign in again`, 401));
     }
 
-    // Per-device session check: ensures logging out on one system only revokes that system's session
+    // Per-device session check when token carries `sid`; legacy pre-ea3e55e2 tokens stay active until logout/expiry
     if (decoded.sid) {
         const sessionStatus = await isSessionActive(decoded.sid);
         if (!sessionStatus.valid) {
@@ -157,4 +184,10 @@ exports.requireAnyAccess = (...operations) => {
         }
         next();
     };
+};
+
+exports._internals = {
+    normalizeRequestPath,
+    extractRequestToken,
+    verifyJwtToken,
 };

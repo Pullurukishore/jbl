@@ -2,9 +2,9 @@
 
 import React, { useState, useEffect } from 'react';
 import { useRouter } from 'next/navigation';
-import { apiPost } from '@/lib/api';
-import { saveAuthData } from '@/lib/auth';
-import { LoginResponse } from '@/types';
+import { apiGet, apiPost } from '@/lib/api';
+import { getToken, saveAuthData, setUser } from '@/lib/auth';
+import type { LoginResponse, User as AuthUser } from '@/types';
 import { useAuth } from '@/context/AuthContext';
 import {
   Lock,
@@ -55,15 +55,41 @@ export default function LoginPage() {
     }
   }, []);
 
-  // Safe redirect if already logged in (avoids infinite bounce on reload)
+  // Safe redirect if already logged in (verify session against server to avoid redirect bounce)
   useEffect(() => {
-    if (mounted && !isLoading && isAuthenticated && !loginSuccess) {
-      const timer = setTimeout(() => {
-        router.replace('/app/dashboard');
-      }, 700);
-      return () => clearTimeout(timer);
-    }
-  }, [mounted, isAuthenticated, isLoading, router, loginSuccess]);
+    if (!mounted || isLoading || !isAuthenticated || loginSuccess) return;
+    let cancelled = false;
+    let timer: ReturnType<typeof setTimeout> | null = null;
+
+    apiGet<{ success: boolean; data: AuthUser }>('/auth/me')
+      .then((res) => {
+        if (cancelled) return;
+        if (res?.success && res.data) {
+          setUser(res.data);
+          refreshAuth();
+        }
+        timer = setTimeout(() => {
+          router.replace('/app/dashboard');
+        }, 700);
+      })
+      .catch((err: unknown) => {
+        if (cancelled) return;
+        // If 401 cleared localStorage token, stay on /auth and display reason; ignore transient network errors
+        if (!getToken()) {
+          const msg = err instanceof Error ? err.message : '';
+          if (msg) setError(msg);
+          return;
+        }
+        timer = setTimeout(() => {
+          router.replace('/app/dashboard');
+        }, 700);
+      });
+
+    return () => {
+      cancelled = true;
+      if (timer) clearTimeout(timer);
+    };
+  }, [mounted, isAuthenticated, isLoading, router, loginSuccess, refreshAuth]);
 
   const triggerError = (msg: string) => {
     setError(msg);

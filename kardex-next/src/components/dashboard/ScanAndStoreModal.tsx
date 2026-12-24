@@ -199,7 +199,12 @@ export const ScanAndStoreModal: React.FC<ScanAndStoreModalProps> = ({
           }
         }
       },
-      () => setIsProcessing(false),
+      (err) => {
+        if (err?.message) {
+          setErrorMsg(err.message);
+        }
+        setIsProcessing(false);
+      },
       () => setIsProcessing(false)
     );
   };

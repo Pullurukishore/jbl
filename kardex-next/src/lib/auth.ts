@@ -1,6 +1,15 @@
 'use client';
 
-import { User, LoginResponse } from '@/types';
+import type { User, LoginResponse } from '@/types';
+
+export function derivePermissions(user: User | null) {
+  const isAdminUser = user?.role === 'ADMIN';
+  const accessType = user ? (user.access_type || 'BOTH') : 'VIEW_ONLY';
+  const isViewOnly = !user || (!isAdminUser && accessType === 'VIEW_ONLY');
+  const canPut = !!user && (isAdminUser || accessType === 'PUT_ONLY' || accessType === 'BOTH');
+  const canPick = !!user && (isAdminUser || accessType === 'PICK_ONLY' || accessType === 'BOTH');
+  return { isAdmin: isAdminUser, isViewOnly, canPut, canPick };
+}
 
 export const AUTH_TOKEN_KEY = 'kardex_id_token';
 export const AUTH_USER_KEY = 'kardex_user';

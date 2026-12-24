@@ -4,6 +4,7 @@ import React, { useState, useEffect, useCallback, useMemo } from 'react';
 import Link from 'next/link';
 import { useRouter } from 'next/navigation';
 import { apiGet, apiDownloadFile, downloadBlob } from '@/lib/api';
+import { useAuth } from '@/context/AuthContext';
 import { copyToClipboard } from '@/lib/clipboard';
 import { formatIndianDate, formatIndianDateTime } from '@/lib/date';
 import { parseFailureMessage } from '@/lib/failureReason';
@@ -332,6 +333,7 @@ export default function LogDetailPage({ params, searchParams }: LogDetailPagePro
   const focusProcessId = (resolvedSearch?.processId || '').trim();
   const serialNumber = decodeURIComponent(rawSerial || '').trim();
   const router = useRouter();
+  const { canPut, canPick } = useAuth();
 
   // Part & logs state
   const [put, setPut] = useState<Put | null>(null);
@@ -2045,20 +2047,36 @@ export default function LogDetailPage({ params, searchParams }: LogDetailPagePro
 
               {/* PUT Order File */}
               {put?.put_text_file?.name || put?.text_file_id ? (
-                <button
-                  type="button"
-                  className="btn-file-download"
-                  onClick={handleDownloadPut}
-                  disabled={downloadingPut}
-                  title={`Download Kardex PUT Order File${put?.put_text_file?.name ? `: ${put.put_text_file.name}` : ' (.txt)'}`}
-                >
-                  <Download size={12} />
-                  <span>
-                    PUT File (
-                    {put?.put_text_file?.name || (putDownloaded ? 'Ready' : 'Download')}
-                    )
+                canPut ? (
+                  <button
+                    type="button"
+                    className="btn-file-download"
+                    onClick={handleDownloadPut}
+                    disabled={downloadingPut}
+                    title={`Download Kardex PUT Order File${put?.put_text_file?.name ? `: ${put.put_text_file.name}` : ' (.txt)'}`}
+                  >
+                    <Download size={12} />
+                    <span>
+                      PUT File (
+                      {put?.put_text_file?.name || (putDownloaded ? 'Ready' : 'Download')}
+                      )
+                    </span>
+                  </button>
+                ) : (
+                  <span
+                    style={{
+                      fontSize: '0.75rem',
+                      fontWeight: 600,
+                      color: '#64748b',
+                      background: '#f8fafc',
+                      border: '1px solid #e2e8f0',
+                      borderRadius: '6px',
+                      padding: '4px 9px',
+                    }}
+                  >
+                    PUT File: {put?.put_text_file?.name || 'Available'}
                   </span>
-                </button>
+                )
               ) : put?.id ? (
                 <span
                   style={{
@@ -2077,20 +2095,36 @@ export default function LogDetailPage({ params, searchParams }: LogDetailPagePro
 
               {/* PICK Order File */}
               {put?.pick_id && (put?.pick?.pick_text_file?.name || put?.pick?.text_file_id) ? (
-                <button
-                  type="button"
-                  className="btn-file-download"
-                  onClick={handleDownloadPick}
-                  disabled={downloadingPick}
-                  title={`Download Kardex PICK Order File${put?.pick?.pick_text_file?.name ? `: ${put.pick.pick_text_file.name}` : ' (.txt)'}`}
-                >
-                  <Download size={12} />
-                  <span>
-                    PICK File (
-                    {put?.pick?.pick_text_file?.name || (pickDownloaded ? 'Ready' : 'Download')}
-                    )
+                canPick ? (
+                  <button
+                    type="button"
+                    className="btn-file-download"
+                    onClick={handleDownloadPick}
+                    disabled={downloadingPick}
+                    title={`Download Kardex PICK Order File${put?.pick?.pick_text_file?.name ? `: ${put.pick.pick_text_file.name}` : ' (.txt)'}`}
+                  >
+                    <Download size={12} />
+                    <span>
+                      PICK File (
+                      {put?.pick?.pick_text_file?.name || (pickDownloaded ? 'Ready' : 'Download')}
+                      )
+                    </span>
+                  </button>
+                ) : (
+                  <span
+                    style={{
+                      fontSize: '0.75rem',
+                      fontWeight: 600,
+                      color: '#64748b',
+                      background: '#f8fafc',
+                      border: '1px solid #e2e8f0',
+                      borderRadius: '6px',
+                      padding: '4px 9px',
+                    }}
+                  >
+                    PICK File: {put?.pick?.pick_text_file?.name || 'Available'}
                   </span>
-                </button>
+                )
               ) : put?.pick_id ? (
                 <span
                   style={{

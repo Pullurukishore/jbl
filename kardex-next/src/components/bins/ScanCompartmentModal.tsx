@@ -3,7 +3,7 @@
 import React, { useState, useEffect, useRef } from 'react';
 import { Modal } from '@/components/shared/Modal';
 import { TimelineProgress } from '@/components/shared/TimelineProgress';
-import { connectSSE } from '@/lib/api';
+import { connectSSE, SSEConnection } from '@/lib/api';
 import { Log } from '@/types';
 import { Scan, RotateCcw, CheckCircle2, AlertCircle, X } from 'lucide-react';
 
@@ -37,7 +37,7 @@ export const ScanCompartmentModal: React.FC<ScanCompartmentModalProps> = ({
   const [completedData, setCompletedData] = useState<{ serial: string; material: string } | null>(null);
   const inputRef = useRef<HTMLInputElement>(null);
   const logsEndRef = useRef<HTMLDivElement>(null);
-  const sseRef = useRef<EventSource | null>(null);
+  const sseRef = useRef<SSEConnection | null>(null);
 
   // Clean up any active SSE connection on unmount
   useEffect(() => {
@@ -125,7 +125,10 @@ export const ScanCompartmentModal: React.FC<ScanCompartmentModalProps> = ({
           }
         }
       },
-      () => {
+      (err) => {
+        if (err?.message) {
+          setErrorMsg(err.message);
+        }
         setIsProcessing(false);
         sseRef.current?.close();
         sseRef.current = null;

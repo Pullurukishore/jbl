@@ -4,6 +4,7 @@ import React, { useEffect, useState, useCallback, useRef } from 'react';
 import { Modal } from '@/components/shared/Modal';
 import { Loader } from '@/components/shared/Loader';
 import { apiPost, apiDownloadFile, downloadBlob } from '@/lib/api';
+import { useAuth } from '@/context/AuthContext';
 import { copyToClipboard } from '@/lib/clipboard';
 import { formatIndianDate, formatIndianDateTime } from '@/lib/date';
 import { Log, PaginatedResponse } from '@/types';
@@ -62,6 +63,8 @@ export const ViewLogsModal: React.FC<ViewLogsModalProps> = ({
   pickId,
   onRefresh,
 }) => {
+  const { canPut, canPick } = useAuth();
+
   // Effective IDs and Serial
   const effectivePutId = put?.id || putId || null;
   const effectivePickId = put?.pick_id || put?.pick?.id || pickId || null;
@@ -490,7 +493,7 @@ export const ViewLogsModal: React.FC<ViewLogsModalProps> = ({
                   </div>
 
                   {/* PUT File Download Button */}
-                  {effectivePutId && (
+                  {canPut && effectivePutId && (
                     <button
                       type="button"
                       className={`download-btn ${
@@ -545,24 +548,30 @@ export const ViewLogsModal: React.FC<ViewLogsModalProps> = ({
 
                   {/* PICK File Download Button */}
                   {effectivePickId && put?.pick?.pick_text_file?.name ? (
-                    <button
-                      type="button"
-                      className={`download-btn ${
-                        pickDownloaded ? 'download-btn-secondary' : 'download-btn-info'
-                      }`}
-                      onClick={handleDownloadPick}
-                      disabled={downloadingPick}
-                      title={pickDownloaded ? 'File was previously downloaded (Click to re-download)' : 'Download PICK Order File (.txt)'}
-                    >
-                      <Download size={13} />
-                      <span>
-                        {downloadingPick
-                          ? 'Downloading...'
-                          : pickDownloaded
-                          ? 'Re-Download PICK File'
-                          : 'Download PICK File'}
+                    canPick ? (
+                      <button
+                        type="button"
+                        className={`download-btn ${
+                          pickDownloaded ? 'download-btn-secondary' : 'download-btn-info'
+                        }`}
+                        onClick={handleDownloadPick}
+                        disabled={downloadingPick}
+                        title={pickDownloaded ? 'File was previously downloaded (Click to re-download)' : 'Download PICK Order File (.txt)'}
+                      >
+                        <Download size={13} />
+                        <span>
+                          {downloadingPick
+                            ? 'Downloading...'
+                            : pickDownloaded
+                            ? 'Re-Download PICK File'
+                            : 'Download PICK File'}
+                        </span>
+                      </button>
+                    ) : (
+                      <span className="badge bg-light text-muted border px-2 py-1" style={{ fontSize: '11px' }}>
+                        Picked ({put.pick.pick_text_file.name})
                       </span>
-                    </button>
+                    )
                   ) : (
                     <span className="badge bg-light text-muted border px-2 py-1" style={{ fontSize: '11px' }}>
                       Not Picked

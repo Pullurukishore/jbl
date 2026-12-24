@@ -13,6 +13,24 @@ function normalizeAccessType(role, accessType) {
     return VALID_ACCESS_TYPES.includes(accessType) ? accessType : 'BOTH';
 }
 
+function parseBooleanInput(val, fallback) {
+    if (val === undefined || val === null) return fallback;
+    if (typeof val === 'boolean') return val;
+    if (typeof val === 'string') {
+        const lower = val.trim().toLowerCase();
+        if (lower === 'true' || lower === '1') return true;
+        if (lower === 'false' || lower === '0') return false;
+    }
+    return Boolean(val);
+}
+
+function sanitizeUser(user) {
+    if (!user) return user;
+    const plain = typeof user.get === 'function' ? user.get({ plain: true }) : { ...user };
+    delete plain.password;
+    return plain;
+}
+
 function validatePasswordStrength(pwd) {
     if (!pwd || typeof pwd !== 'string') {
         return 'Password is required.';
@@ -30,31 +48,32 @@ exports.createUser = asyncHandler(async (req, res) => {
     try {
         const role = req.body.role || 'USER';
         const access_type = normalizeAccessType(role, req.body.access_type);
-        const email = req.body.email && req.body.email.trim() ? req.body.email.trim() : null;
+        const email = req.body.email && String(req.body.email).trim() ? String(req.body.email).trim() : null;
+        const first_name = typeof req.body.first_name === 'string' ? req.body.first_name.trim() : req.body.first_name;
+        const last_name = typeof req.body.last_name === 'string' ? req.body.last_name.trim() : req.body.last_name;
+        const user_id = typeof req.body.user_id === 'string' ? req.body.user_id.trim() : req.body.user_id;
+        const is_active = parseBooleanInput(req.body.is_active, true);
 
-        if (req.body.password) {
-            const pwdError = validatePasswordStrength(req.body.password);
-            if (pwdError) {
-                return res.status(400).json({ error: pwdError });
-            }
+        const pwdError = validatePasswordStrength(req.body.password);
+        if (pwdError) {
+            return res.status(400).json({ error: pwdError });
         }
 
-        const hashedPassword = req.body.password
-            ? await bcrypt.hash(req.body.password, 10)
-            : req.body.password;
+        const hashedPassword = await bcrypt.hash(req.body.password, 10);
         const user = await db.user.create({
-            ...req.body,
+            first_name,
+            last_name,
+            user_id,
             email,
             password: hashedPassword,
             role,
             access_type,
+            is_active,
             token_version: 1,
             created_by: req.user?.id,
             updated_by: req.user?.id
         });
-        const result = user.get({ plain: true });
-        delete result.password;
-        res.status(201).json(result);
+        res.status(201).json(sanitizeUser(user));
     } catch (err) {
         const errorMsg = err.errors && err.errors.length > 0
             ? err.errors.map(e => e.message).join(', ')
@@ -102,24 +121,36 @@ exports.updateUser = asyncHandler(async (req, res) => {
         if (!user) return res.status(404).json({ error: 'User not found' });
         const role = req.body.role || user.role;
         const access_type = normalizeAccessType(role, req.body.access_type || user.access_type);
-        const is_active = req.body.is_active !== undefined ? Boolean(req.body.is_active) : user.is_active;
+        const is_active = req.body.is_active !== undefined
+            ? parseBooleanInput(req.body.is_active, user.is_active)
+            : user.is_active;
         const email = req.body.email !== undefined
-            ? (req.body.email && req.body.email.trim() ? req.body.email.trim() : null)
+            ? (req.body.email && String(req.body.email).trim() ? String(req.body.email).trim() : null)
             : user.email;
+        const first_name = req.body.first_name !== undefined
+            ? String(req.body.first_name).trim()
+            : user.first_name;
+        const last_name = req.body.last_name !== undefined
+            ? String(req.body.last_name).trim()
+            : user.last_name;
+        const user_id = req.body.user_id !== undefined
+            ? String(req.body.user_id).trim()
+            : user.user_id;
 
         await user.update({
-            ...req.body,
+            first_name,
+            last_name,
+            user_id,
             email,
             role,
             access_type,
             is_active,
-            password: user.password,
             updated_by: req.user?.id
         });
         if (is_active === false) {
             await revokeAllUserSessions(user.id, 'ACCOUNT_DEACTIVATED').catch(() => {});
         }
-        res.status(200).json(user);
+        res.status(200).json(sanitizeUser(user));
     } catch (err) {
         const errorMsg = err.errors && err.errors.length > 0
             ? err.errors.map(e => e.message).join(', ')
@@ -237,7 +268,9 @@ exports.toggleStatus = asyncHandler(async (req, res) => {
         if (req.user?.id == user.id) {
             return res.status(400).json({ error: 'You cannot change your own active status.' });
         }
-        const is_active = req.body.is_active !== undefined ? Boolean(req.body.is_active) : !user.is_active;
+        const is_active = req.body.is_active !== undefined
+            ? parseBooleanInput(req.body.is_active, !user.is_active)
+            : !user.is_active;
         await user.update({ is_active, updated_by: req.user?.id });
         if (is_active === false) {
             await revokeAllUserSessions(user.id, 'ACCOUNT_DEACTIVATED').catch(() => {});
@@ -274,14 +307,22 @@ exports.deleteUser = asyncHandler(async (req, res) => {
 
 exports.getUser = asyncHandler(async (req, res) => {
     try {
-        const user = await db.user.findByPk(req.params.id);
+        const user = await db.user.findByPk(req.params.id, {
+            attributes: { exclude: ['password'] }
+        });
         if (!user) return res.status(404).json({ error: 'User not found' });
-        delete user.password;
-        res.status(200).json(user);
+        res.status(200).json(sanitizeUser(user));
     } catch (err) {
         res.status(500).json({ error: err.message });
     }
 });
+
+exports._internals = {
+    normalizeAccessType,
+    parseBooleanInput,
+    sanitizeUser,
+    validatePasswordStrength,
+};
 
 
 

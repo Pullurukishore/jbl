@@ -2,12 +2,15 @@
 
 import React, { createContext, useCallback, useContext, useEffect, useState } from 'react';
 import { User } from '@/types';
+import { apiGet } from '@/lib/api';
 import {
   AUTH_CHANGE_EVENT,
   AUTH_TOKEN_KEY,
   AUTH_USER_KEY,
+  derivePermissions,
   getUser,
   getToken,
+  setUser,
   logout as authLogout,
 } from '@/lib/auth';
 
@@ -24,6 +27,8 @@ interface AuthContextType {
   refreshAuth: () => void;
 }
 
+export { derivePermissions };
+
 const AuthContext = createContext<AuthContextType>({
   user: null,
   token: null,
@@ -31,7 +36,7 @@ const AuthContext = createContext<AuthContextType>({
   isAdmin: false,
   canPut: false,
   canPick: false,
-  isViewOnly: false,
+  isViewOnly: true,
   isLoading: true,
   logout: () => {},
   refreshAuth: () => {},
@@ -55,6 +60,26 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
     refreshAuth();
     setIsLoading(false);
 
+    let cancelled = false;
+    const initialToken = getToken();
+    const isAuthRoute =
+      typeof window !== 'undefined' && window.location.pathname === '/auth';
+
+    if (initialToken && !isAuthRoute) {
+      apiGet<{ success: boolean; data: User }>('/auth/me')
+        .then((res) => {
+          if (cancelled || !res?.success || !res.data) return;
+          const cached = getUser();
+          if (JSON.stringify(cached) !== JSON.stringify(res.data)) {
+            setUser(res.data);
+            setUserState(res.data);
+          }
+        })
+        .catch(() => {
+          // 401 is handled centrally by apiGet; ignore transient network errors
+        });
+    }
+
     const handleStorageChange = (e: StorageEvent) => {
       if (e.key === null || e.key === AUTH_TOKEN_KEY || e.key === AUTH_USER_KEY) {
         refreshAuth();
@@ -67,16 +92,13 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
     window.addEventListener('storage', handleStorageChange);
     window.addEventListener(AUTH_CHANGE_EVENT, handleAuthChange);
     return () => {
+      cancelled = true;
       window.removeEventListener('storage', handleStorageChange);
       window.removeEventListener(AUTH_CHANGE_EVENT, handleAuthChange);
     };
   }, [refreshAuth]);
 
-  const isAdmin = user?.role === 'ADMIN';
-  const accessType = user?.access_type || 'BOTH';
-  const isViewOnly = !isAdmin && accessType === 'VIEW_ONLY';
-  const canPut = isAdmin || accessType === 'PUT_ONLY' || accessType === 'BOTH';
-  const canPick = isAdmin || accessType === 'PICK_ONLY' || accessType === 'BOTH';
+  const { isAdmin, isViewOnly, canPut, canPick } = derivePermissions(user);
 
   return (
     <AuthContext.Provider
