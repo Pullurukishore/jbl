@@ -8,7 +8,6 @@ import { useAuth } from '@/context/AuthContext';
 import { HandlingUnit, StorageStatus, HUStatus, HUListResponse, HUStats, BinType } from '@/types/hu';
 import { Modal } from '@/components/shared/Modal';
 import { RegisterBinModal } from '@/components/bins/RegisterBinModal';
-import { SendToKardexModal } from '@/components/bins/SendToKardexModal';
 import { BinTypeFormModal } from '@/components/bins/BinTypeFormModal';
 import { DeleteBinTypeModal } from '@/components/bins/DeleteBinTypeModal';
 import { EditBinSpecificationModal } from '@/components/bins/EditBinSpecificationModal';
@@ -20,7 +19,6 @@ import {
   Package,
   PackagePlus,
   Eye,
-  Send,
   CheckCircle2,
   Boxes,
   Search,
@@ -32,7 +30,6 @@ import {
   Barcode,
   Clock,
   Zap,
-  ChevronRight,
   CornerDownLeft,
   Activity,
   Cpu,
@@ -87,7 +84,6 @@ export default function HUPutPage() {
 
   // Modals
   const [isRegisterOpen, setIsRegisterOpen] = useState(false);
-  const [dispatchModalHU, setDispatchModalHU] = useState<HandlingUnit | null>(null);
 
   // Admin Empty Bin Material Setting Modal
   const [emptyBinMaterial, setEmptyBinMaterial] = useState(DEFAULT_EMPTY_BIN_MATERIAL);
@@ -1119,56 +1115,6 @@ export default function HUPutPage() {
           white-space: nowrap;
         }
 
-        :global(a.btn-scan-fill) {
-          background: linear-gradient(135deg, #2563eb 0%, #1d4ed8 100%) !important;
-          border: 1px solid #1d4ed8 !important;
-          color: #ffffff !important;
-          padding: 7px 16px !important;
-          border-radius: 8px !important;
-          font-size: 12.5px !important;
-          font-weight: 700 !important;
-          display: inline-flex !important;
-          align-items: center !important;
-          gap: 6px !important;
-          text-decoration: none !important;
-          transition: all 0.2s cubic-bezier(0.4, 0, 0.2, 1) !important;
-          box-shadow: 0 2px 6px rgba(37, 99, 235, 0.28) !important;
-          white-space: nowrap !important;
-          cursor: pointer !important;
-        }
-
-        :global(a.btn-scan-fill:hover) {
-          background: linear-gradient(135deg, #1d4ed8 0%, #1e40af 100%) !important;
-          border-color: #1e40af !important;
-          color: #ffffff !important;
-          text-decoration: none !important;
-          transform: translateY(-1px) !important;
-          box-shadow: 0 4px 12px rgba(37, 99, 235, 0.4) !important;
-        }
-
-        .btn-dispatch-kardex {
-          background: #f0fdf4;
-          border: 1px solid #86efac;
-          color: #15803d;
-          padding: 6.5px 13px;
-          border-radius: 8px;
-          font-size: 12px;
-          font-weight: 700;
-          display: inline-flex;
-          align-items: center;
-          gap: 5px;
-          cursor: pointer;
-          transition: all 0.15s ease;
-          white-space: nowrap;
-        }
-
-        .btn-dispatch-kardex:hover {
-          background: #dcfce7;
-          border-color: #4ade80;
-          color: #166534;
-          transform: translateY(-1px);
-        }
-
         :global(a.btn-view-layout) {
           background: #f8fafc !important;
           border: 1px solid #cbd5e1 !important;
@@ -1417,10 +1363,7 @@ export default function HUPutPage() {
                   const occupied = compartments.filter((c) => c.status === 'OCCUPIED').length;
                   const pct = total > 0 ? Math.round((occupied / total) * 100) : 0;
 
-                  const isAtStation =
-                    hu.storage_status === 'DRAFT' || hu.storage_status === 'OUTSIDE_KARDEX';
                   const isInKardex = hu.storage_status === 'IN_KARDEX';
-                  const canSendToKardex = isAtStation;
 
                   // Dynamic gradient fill for progress gauge
                   const fillGradient =
@@ -1560,44 +1503,14 @@ export default function HUPutPage() {
                       {/* Operator Actions */}
                       <td>
                         <div className="single-line-actions">
-                          {/* Dispatch button when bin is outside Kardex (both empty and loaded bins) */}
-                          {canSendToKardex && (
-                            <button
-                              type="button"
-                              className="btn-dispatch-kardex"
-                              onClick={() => setDispatchModalHU(hu)}
-                              title={
-                                occupied > 0
-                                  ? 'Generate Kardex transfer file and dispatch bin'
-                                  : 'Generate empty-bin PUT file (Qty = 0) and store empty bin in Kardex'
-                              }
-                            >
-                              <Send size={12} />
-                              <span>{occupied > 0 ? 'Dispatch' : 'Send Empty'}</span>
-                            </button>
-                          )}
-
-                          {/* Primary Scan / View Action */}
-                          {!isInKardex ? (
-                            <Link
-                              href={`/app/bins/${encodeURIComponent(hu.hu_id)}`}
-                              className="btn-scan-fill"
-                              title="Open bin to scan parts and fill compartments"
-                            >
-                              <PackagePlus size={14} />
-                              <span>Fill / Scan</span>
-                              <ChevronRight size={13} />
-                            </Link>
-                          ) : (
-                            <Link
-                              href={`/app/bins/${encodeURIComponent(hu.hu_id)}`}
-                              className="btn-view-layout"
-                              title="View bin compartments and parts stored inside Kardex"
-                            >
-                              <Eye size={13} />
-                              <span>View Bin</span>
-                            </Link>
-                          )}
+                          <Link
+                            href={`/app/bins/${encodeURIComponent(hu.hu_id)}`}
+                            className="btn-view-layout"
+                            title="View bin compartments and parts"
+                          >
+                            <Eye size={13} />
+                            <span>View Bin</span>
+                          </Link>
                         </div>
                       </td>
                     </tr>
@@ -1666,27 +1579,6 @@ export default function HUPutPage() {
         onClose={() => setIsRegisterOpen(false)}
         onSuccess={handleSuccessRegister}
       />
-
-      {dispatchModalHU && (
-        <SendToKardexModal
-          isOpen={Boolean(dispatchModalHU)}
-          onClose={() => setDispatchModalHU(null)}
-          hu={dispatchModalHU}
-          onSuccess={(result) => {
-            const fileName = result?.file?.name || result?.fileName || result?.file_name;
-            const binLabel = result?.isEmpty
-              ? `Empty Handling Unit ${dispatchModalHU.hu_id}`
-              : `Handling Unit ${dispatchModalHU.hu_id}`;
-            setSuccessBanner(
-              fileName
-                ? `${binLabel} dispatched to Kardex shuttle! Transfer order file "${fileName}" created.`
-                : `${binLabel} dispatched to Kardex shuttle successfully.`
-            );
-            setDispatchModalHU(null);
-            fetchHUs(page, pageSize, searchQuery);
-          }}
-        />
-      )}
 
       {/* Admin Only: Empty Bin Material Settings Modal */}
       {isAdmin && (

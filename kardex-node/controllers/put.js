@@ -1309,7 +1309,8 @@ exports.findByModelAndQty = asyncHandler(async (req, res) => {
 
 exports.searchAll = asyncHandler(async (req, res) => {
     try {
-        const { search, isExport = false, page = 1, size = 100, sort = ['id', 'DESC'], startDate, endDate } = req.body;
+        const { search, isExport = false, compact = false, page = 1, size = 100, sort = ['id', 'DESC'], startDate, endDate } = req.body;
+        const useCompact = (compact === true || compact === 'true') && !isExport;
 
         const dialect = db.sequelize.getDialect();
         const uTable = dialect === 'postgres' ? '"user"' : 'user';
@@ -1360,37 +1361,37 @@ exports.searchAll = asyncHandler(async (req, res) => {
                     db.sequelize.literal(`CAST(${pTable}.process_status AS TEXT) ${iLikeText} '%${cleanSearch}%'`),
                     db.sequelize.literal(`CAST(${pTable}.pick_status AS TEXT) ${iLikeText} '%${cleanSearch}%'`),
                     db.sequelize.literal(
-                        `(SELECT COUNT(*) FROM ${uTable} u
+                        `EXISTS (SELECT 1 FROM ${uTable} u
                           WHERE (u.id${castText} = ${pTable}.scanned_by OR u.user_id = ${pTable}.scanned_by)
                           AND (u.first_name ${iLikeText} '%${cleanSearch}%' 
                             OR u.last_name ${iLikeText} '%${cleanSearch}%'
-                            OR u.user_id ${iLikeText} '%${cleanSearch}%')) > 0`
+                            OR u.user_id ${iLikeText} '%${cleanSearch}%'))`
                     ),
                     db.sequelize.literal(
-                        `(SELECT COUNT(*) FROM files f 
+                        `EXISTS (SELECT 1 FROM files f 
                           WHERE f.id = ${pTable}.po_file_id 
-                          AND f.name ${iLikeText} '%${cleanSearch}%') > 0`
+                          AND f.name ${iLikeText} '%${cleanSearch}%')`
                     ),
                     db.sequelize.literal(
-                        `(SELECT COUNT(*) FROM files f 
+                        `EXISTS (SELECT 1 FROM files f 
                           WHERE f.id = ${pTable}.text_file_id 
-                          AND f.name ${iLikeText} '%${cleanSearch}%') > 0`
+                          AND f.name ${iLikeText} '%${cleanSearch}%')`
                     ),
                     db.sequelize.literal(
-                        `(SELECT COUNT(*) FROM handling_unit hu 
+                        `EXISTS (SELECT 1 FROM handling_unit hu 
                           WHERE hu.id = ${pTable}.handling_unit_id 
-                          AND hu.hu_id ${iLikeText} '%${cleanSearch}%') > 0`
+                          AND hu.hu_id ${iLikeText} '%${cleanSearch}%')`
                     ),
                     db.sequelize.literal(
-                        `(SELECT COUNT(*) FROM compartment comp 
+                        `EXISTS (SELECT 1 FROM compartment comp 
                           WHERE comp.id = ${pTable}.compartment_id 
-                          AND comp.compartment_number${castText} ${iLikeText} '%${cleanSearch}%') > 0`
+                          AND comp.compartment_number${castText} ${iLikeText} '%${cleanSearch}%')`
                     ),
                     db.sequelize.literal(
-                        `(SELECT COUNT(*) FROM pick p 
+                        `EXISTS (SELECT 1 FROM pick p 
                           LEFT JOIN files pf ON pf.id = p.text_file_id 
                           WHERE p.id = ${pTable}.pick_id 
-                          AND pf.name ${iLikeText} '%${cleanSearch}%') > 0`
+                          AND pf.name ${iLikeText} '%${cleanSearch}%')`
                     ),
                     ...(cleanSearch.includes(' ')
                         ? (() => {
@@ -1398,10 +1399,10 @@ exports.searchAll = asyncHandler(async (req, res) => {
                             if (parts.length >= 2) {
                                 return [
                                     db.sequelize.literal(
-                                        `(SELECT COUNT(*) FROM ${uTable} u
+                                        `EXISTS (SELECT 1 FROM ${uTable} u
                                           WHERE u.id${castText} = ${pTable}.scanned_by 
                                           AND u.first_name ${iLikeText} '%${parts[0]}%'
-                                          AND u.last_name ${iLikeText} '%${parts[1]}%') > 0`
+                                          AND u.last_name ${iLikeText} '%${parts[1]}%')`
                                     ),
                                 ];
                             }
@@ -1413,9 +1414,75 @@ exports.searchAll = asyncHandler(async (req, res) => {
         };
 
 
+        const orderClause = safeOrder(sort, ['id', 'serial_number', 'model_number', 'revision', 'batch_id', 'family_text', 'scanned_at', 'scanned_by', 'pv_status', 'process_status', 'pick_status', 'createdAt', 'updatedAt'], 'id', 'DESC');
+
+        if (useCompact) {
+            const [totalCount, rawRows, allUsers] = await Promise.all([
+                db.put.count({ where: searchConditions }),
+                db.put.findAll({
+                    where: searchConditions,
+                    order: orderClause,
+                    offset: pageNumber * pageSize,
+                    limit: pageSize,
+                    attributes: [
+                        'id',
+                        'serial_number',
+                        'model_number',
+                        'revision',
+                        'batch_id',
+                        'family_text',
+                        'pv_status',
+                        'process_status',
+                        'birth_date',
+                        'scanned_at',
+                        'pick_status',
+                        'scanned_by',
+                        'pick_id',
+                    ],
+                    include: [
+                        {
+                            model: db.pick,
+                            attributes: ['id', 'scanned_at', 'updated_at'],
+                            required: false,
+                        },
+                    ],
+                    raw: true,
+                    nest: true,
+                }),
+                db.user.findAll({
+                    attributes: ['id', 'user_id', 'first_name', 'last_name'],
+                    raw: true,
+                }).catch(() => []),
+            ]);
+
+            const userByKey = new Map();
+            for (const u of allUsers) {
+                if (u.id != null) userByKey.set(String(u.id), u);
+                if (u.user_id) userByKey.set(String(u.user_id), u);
+            }
+
+            const compactRows = rawRows.map((row) => {
+                const matchedUser = row.scanned_by ? userByKey.get(String(row.scanned_by)) : null;
+                return {
+                    ...row,
+                    pick: row.pick?.id != null ? row.pick : null,
+                    user_first_name: matchedUser?.first_name ?? null,
+                    user_last_name: matchedUser?.last_name ?? null,
+                    user_id: matchedUser?.user_id ?? null,
+                };
+            });
+
+            return res.json({
+                totalItems: totalCount,
+                totalPages: Math.ceil(totalCount / (pageSize || 10)),
+                page: parseInt(page, 10),
+                data: compactRows,
+            });
+        }
+
         const query = {
             where: searchConditions,
-            order: safeOrder(sort, ['id', 'serial_number', 'model_number', 'revision', 'batch_id', 'family_text', 'scanned_at', 'scanned_by', 'pv_status', 'process_status', 'pick_status', 'createdAt', 'updatedAt'], 'id', 'DESC'),
+            order: orderClause,
             include: [
                 {
                     model: db.pick,

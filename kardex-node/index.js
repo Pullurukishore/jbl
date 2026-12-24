@@ -278,6 +278,7 @@ async function startServerWithDbRetry() {
       await db.sequelize.query('CREATE INDEX IF NOT EXISTS idx_log_entity_number ON "log" (entity_number);').catch(() => { });
       await db.sequelize.query('CREATE INDEX IF NOT EXISTS idx_log_date_time ON "log" (log_date_time);').catch(() => { });
       await db.sequelize.query('CREATE INDEX IF NOT EXISTS idx_log_type_status_time ON "log" (log_type, status, log_date_time);').catch(() => { });
+      await db.sequelize.query('CREATE INDEX IF NOT EXISTS idx_log_put_summary ON "log" (status, activity, log_date_time, process_id) WHERE log_type = \'PUT_PROCESS\';').catch(() => { });
       await db.sequelize.query('CREATE INDEX IF NOT EXISTS idx_log_process_id ON "log" (process_id);').catch(() => { });
       await db.sequelize.query('CREATE INDEX IF NOT EXISTS idx_log_put_id ON "log" (put_id);').catch(() => { });
       await db.sequelize.query('CREATE INDEX IF NOT EXISTS idx_log_pick_id ON "log" (pick_id);').catch(() => { });

@@ -1,14 +1,31 @@
 'use client';
 
-import React, { useEffect, useState, useCallback } from 'react';
+import React, { useEffect, useState, useCallback, memo, useMemo } from 'react';
 import Link from 'next/link';
+import dynamic from 'next/dynamic';
 import { useRouter } from 'next/navigation';
-import { PartScanLogsModal } from '@/components/dashboard/PartScanLogsModal';
-import { ScanModal } from '@/components/dashboard/ScanModal';
-import { ScanAndStoreModal } from '@/components/dashboard/ScanAndStoreModal';
-import { HUPutModal } from '@/components/dashboard/HUPutModal';
-import { DumpHULocationsModal } from '@/components/bins/DumpHULocationsModal';
 import { DateRangePicker } from '@/components/shared/DateRangePicker';
+
+const PartScanLogsModal = dynamic(
+  () => import('@/components/dashboard/PartScanLogsModal').then((m) => m.PartScanLogsModal),
+  { ssr: false }
+);
+const ScanModal = dynamic(
+  () => import('@/components/dashboard/ScanModal').then((m) => m.ScanModal),
+  { ssr: false }
+);
+const ScanAndStoreModal = dynamic(
+  () => import('@/components/dashboard/ScanAndStoreModal').then((m) => m.ScanAndStoreModal),
+  { ssr: false }
+);
+const HUPutModal = dynamic(
+  () => import('@/components/dashboard/HUPutModal').then((m) => m.HUPutModal),
+  { ssr: false }
+);
+const DumpHULocationsModal = dynamic(
+  () => import('@/components/bins/DumpHULocationsModal').then((m) => m.DumpHULocationsModal),
+  { ssr: false }
+);
 import { Pagination } from '@/components/shared/Pagination';
 import { Loader } from '@/components/shared/Loader';
 import { EmptyState } from '@/components/shared/EmptyState';
@@ -151,6 +168,308 @@ function renderProcessStatusBadge(status?: string | null) {
   );
 }
 
+const NO_SCANS_PIE = [{ name: 'No Scans', value: 1, color: '#e2e8f0' }];
+
+interface DashboardTableProps {
+  puts: Put[];
+  tableLoading: boolean;
+  debouncedSearch: string;
+  copiedSerial: string | null;
+  copiedModel: string | null;
+  onCopySerial: (serial: string) => void;
+  onCopyModel: (model: string) => void;
+  onClearSearch: () => void;
+}
+
+const DashboardRowsTable = memo(function DashboardRowsTable({
+  puts,
+  tableLoading,
+  debouncedSearch,
+  copiedSerial,
+  copiedModel,
+  onCopySerial,
+  onCopyModel,
+  onClearSearch,
+}: DashboardTableProps) {
+  if (tableLoading && puts.length === 0) {
+    return <Loader message="Loading inventory..." />;
+  }
+
+  if (!tableLoading && puts.length === 0) {
+    return (
+      <EmptyState
+        title={debouncedSearch ? 'No matching records found' : 'No records found'}
+        description={
+          debouncedSearch
+            ? `No serial records matched "${debouncedSearch}". Try a different serial, model, or bin.`
+            : 'No scan records available.'
+        }
+        action={
+          debouncedSearch ? (
+            <button className="btn btn-outline-secondary btn-sm mt-2" onClick={onClearSearch}>
+              Clear Search
+            </button>
+          ) : undefined
+        }
+      />
+    );
+  }
+
+  return (
+    <>
+      <style jsx>{`
+        .table th {
+          font-size: 13px;
+          font-weight: 600;
+          color: #495057;
+          background-color: #f8f9fa;
+          border-color: #d0d5dd;
+        }
+        .table td {
+          font-size: 13px;
+          vertical-align: middle;
+          border-color: #d0d5dd;
+        }
+        .table {
+          border-color: #d0d5dd;
+        }
+        .table-bordered {
+          border: 1.5px solid #d0d5dd;
+        }
+        .table-bordered th,
+        .table-bordered td {
+          border: 1px solid #d0d5dd;
+        }
+        :global(a.btn-link-custom),
+        .btn-link-custom {
+          color: #0d6efd;
+          text-decoration: underline;
+          cursor: pointer;
+          font-weight: 600;
+        }
+      `}</style>
+      <table
+        className="table table-hover table-bordered align-middle"
+        style={{ minWidth: '1460px', opacity: tableLoading ? 0.6 : 1, transition: 'opacity 0.15s ease' }}
+      >
+      <thead>
+        <tr>
+          <th>Serial Number</th>
+          <th>Model Number</th>
+          <th className="text-center">Revision</th>
+          <th className="text-center">Batch ID</th>
+          <th className="text-center">Family</th>
+          <th className="text-center">PV</th>
+          <th className="text-center">Process</th>
+          <th className="text-center">Birth Date</th>
+          <th className="text-center">IN Date & Time</th>
+          <th className="text-center">OUT Date & Time</th>
+          <th className="text-center">Pick Status</th>
+          <th>Scanned By</th>
+        </tr>
+      </thead>
+      <tbody>
+        {puts.map((row) => (
+          <tr key={row.id}>
+            <td>
+              <div className="d-flex align-items-center justify-content-between gap-1">
+                <Link
+                  href={`/app/logs/${encodeURIComponent(row.serial_number)}?putId=${row.id}`}
+                  className="btn-link-custom text-decoration-none fw-semibold"
+                  title="Click to view complete PUT & PICK process page"
+                >
+                  {row.serial_number}
+                </Link>
+
+                <button
+                  className="btn btn-sm p-1 border-0 text-muted ms-1"
+                  onClick={(e) => {
+                    e.stopPropagation();
+                    if (row.serial_number) {
+                      onCopySerial(row.serial_number);
+                    }
+                  }}
+                  title={copiedSerial === row.serial_number ? 'Copied!' : 'Copy Serial Number'}
+                  style={{ lineHeight: 1 }}
+                >
+                  {copiedSerial === row.serial_number ? (
+                    <Check size={14} className="text-success" />
+                  ) : (
+                    <Copy size={13} className="text-secondary" />
+                  )}
+                </button>
+              </div>
+            </td>
+            <td>
+              {row.model_number ? (
+                <div className="d-flex align-items-center justify-content-between gap-1" style={{ maxWidth: '160px' }}>
+                  <span className="fw-semibold text-dark" style={{ fontSize: '13px' }}>
+                    {row.model_number}
+                  </span>
+                  <button
+                    type="button"
+                    className="btn btn-sm p-1 border-0 text-muted flex-shrink-0 ms-1"
+                    onClick={(e) => {
+                      e.stopPropagation();
+                      if (row.model_number) {
+                        onCopyModel(row.model_number);
+                      }
+                    }}
+                    title={copiedModel === row.model_number ? 'Copied Model!' : 'Copy Model Number'}
+                    style={{ lineHeight: 1 }}
+                  >
+                    {copiedModel === row.model_number ? (
+                      <Check size={14} className="text-success" />
+                    ) : (
+                      <Copy size={13} className="text-secondary" />
+                    )}
+                  </button>
+                </div>
+              ) : (
+                'N/A'
+              )}
+            </td>
+            <td className="text-center" style={{ whiteSpace: 'nowrap' }}>
+              {row.revision ? (
+                <span
+                  className="badge"
+                  style={{
+                    background: '#f1f5f9',
+                    color: '#334155',
+                    border: '1px solid #cbd5e1',
+                    fontSize: '11px',
+                    fontWeight: 700,
+                    padding: '3px 7px',
+                  }}
+                >
+                  {row.revision}
+                </span>
+              ) : (
+                <span className="text-muted" style={{ fontSize: '12px' }}>N/A</span>
+              )}
+            </td>
+            <td className="text-center" style={{ whiteSpace: 'nowrap' }}>
+              {row.batch_id ? (
+                <span
+                  className="badge font-monospace"
+                  style={{
+                    background: '#ecfeff',
+                    color: '#0e7490',
+                    border: '1px solid #a5f3fc',
+                    fontSize: '11px',
+                    fontWeight: 700,
+                    padding: '3px 7px',
+                  }}
+                >
+                  {row.batch_id}
+                </span>
+              ) : (
+                <span className="text-muted" style={{ fontSize: '12px' }}>N/A</span>
+              )}
+            </td>
+            <td className="text-center" style={{ whiteSpace: 'nowrap' }}>
+              {row.family_text ? (
+                <span
+                  className="badge"
+                  style={{
+                    background: '#f0fdf4',
+                    color: '#15803d',
+                    border: '1px solid #bbf7d0',
+                    fontSize: '11px',
+                    fontWeight: 700,
+                    padding: '3px 7px',
+                  }}
+                >
+                  {row.family_text}
+                </span>
+              ) : (
+                <span className="text-muted" style={{ fontSize: '12px' }}>N/A</span>
+              )}
+            </td>
+            <td className="text-center">
+              <span
+                className={`badge ${row.pv_status === 'PASS'
+                  ? 'bg-success'
+                  : row.pv_status === 'FAIL'
+                    ? 'bg-danger'
+                    : 'bg-secondary'
+                  }`}
+              >
+                {row.pv_status || '-'}
+              </span>
+            </td>
+            <td className="text-center">{renderProcessStatusBadge(row.process_status)}</td>
+            <td className="text-center" style={{ whiteSpace: 'nowrap' }}>
+              {row.birth_date && row.birth_date !== 'N/A' ? (
+                <span className="text-dark fw-semibold" style={{ fontSize: '12.5px' }}>
+                  <Calendar size={12} className="me-1 text-secondary" style={{ verticalAlign: '-1px' }} />
+                  {formatIndianDate(row.birth_date)}
+                </span>
+              ) : (
+                <span className="text-muted" style={{ fontSize: '12px' }}>-</span>
+              )}
+            </td>
+            <td className="text-center" style={{ whiteSpace: 'nowrap' }}>
+              {row.scanned_at ? (
+                <span className="text-dark fw-semibold" style={{ fontSize: '12.5px' }} title={`Inbound: ${formatIndianDateTime(row.scanned_at)}`}>
+                  <Clock size={12} className="me-1 text-primary" style={{ verticalAlign: '-1px' }} />
+                  {formatIndianDateTime(row.scanned_at)}
+                </span>
+              ) : (
+                <span className="text-muted" style={{ fontSize: '12px' }}>-</span>
+              )}
+            </td>
+            <td className="text-center" style={{ whiteSpace: 'nowrap' }}>
+              {row.pick_status === 'PICKED' ? (
+                (row.pick?.scanned_at || row.pick?.updated_at) ? (
+                  <span className="text-dark fw-semibold" style={{ fontSize: '12.5px' }} title={`Outbound Pick: ${formatIndianDateTime(row.pick?.scanned_at || row.pick?.updated_at)}`}>
+                    <Clock size={12} className="me-1 text-warning" style={{ verticalAlign: '-1px' }} />
+                    {formatIndianDateTime(row.pick?.scanned_at || row.pick?.updated_at)}
+                  </span>
+                ) : (
+                  <span className="badge bg-warning text-dark" style={{ fontSize: '11px', fontWeight: 600 }}>PICKED</span>
+                )
+              ) : (
+                <span
+                  className="badge"
+                  style={{
+                    background: '#dcfce7',
+                    color: '#166534',
+                    border: '1px solid #bbf7d0',
+                    fontSize: '11px',
+                    fontWeight: 700,
+                    padding: '3px 7px'
+                  }}
+                >
+                  In Kardex
+                </span>
+              )}
+            </td>
+            <td className="text-center">
+              <span
+                className={`badge ${row.pick_status === 'AVAILABLE'
+                  ? 'bg-success'
+                  : row.pick_status === 'PICKED'
+                    ? 'bg-warning text-dark'
+                    : 'bg-danger'
+                  }`}
+              >
+                {row.pick_status}
+              </span>
+            </td>
+            <td style={{ whiteSpace: 'nowrap' }}>
+              {row.user_first_name
+                ? `${row.user_first_name} ${row.user_last_name || ''}`
+                : (row.scanned_by || 'SYSTEM')}
+            </td>
+          </tr>
+        ))}
+      </tbody>
+      </table>
+    </>
+  );
+});
+
 export default function DashboardPage() {
   const router = useRouter();
   const { canPut, canPick } = useAuth();
@@ -213,6 +532,7 @@ export default function DashboardPage() {
         setTableLoading(true);
         const res = await apiPost<PaginatedResponse<Put>>('/put/search-all', {
           search: query,
+          compact: true,
           page: pageNum,
           size: currentSize,
           sort: ['id', 'DESC'],
@@ -246,21 +566,45 @@ export default function DashboardPage() {
     fetchPuts(1);
   }, [fetchPuts]);
 
-  const handleClearSearch = () => {
+  const handleClearSearch = useCallback(() => {
     setSearch('');
     setDebouncedSearch('');
-    fetchPuts(1, pageSize, '');
     searchInputRef.current?.focus();
-  };
+  }, []);
 
   const handleSearchKeyDown = (e: React.KeyboardEvent<HTMLInputElement>) => {
     if (e.key === 'Enter') {
       e.preventDefault();
       const trimmed = search.trim();
-      setDebouncedSearch(trimmed);
-      fetchPuts(1, pageSize, trimmed);
+      if (trimmed === debouncedSearch) {
+        fetchPuts(1, pageSize, trimmed);
+      } else {
+        setDebouncedSearch(trimmed);
+      }
     }
   };
+
+  const handleCopySerial = useCallback((serial: string) => {
+    copyToClipboard(serial);
+    setCopiedSerial(serial);
+    setTimeout(() => setCopiedSerial(null), 1500);
+  }, []);
+
+  const handleCopyModel = useCallback((model: string) => {
+    copyToClipboard(model);
+    setCopiedModel(model);
+    setTimeout(() => setCopiedModel(null), 1500);
+  }, []);
+
+  const handleDateApply = useCallback((s: Date | null, e: Date | null) => {
+    setStartDate(s);
+    setEndDate(e);
+  }, []);
+
+  const handleDateClear = useCallback(() => {
+    setStartDate(null);
+    setEndDate(null);
+  }, []);
 
   const totalPartsCount = counts
     ? (counts.totalPartsCount && counts.totalPartsCount === ((counts.availablePartsCount || 0) + (counts.pickedPartsCount || 0) + (counts.holdPartsCount || 0))
@@ -281,10 +625,13 @@ export default function DashboardPage() {
   const availPct = totalInventory > 0 ? Math.round((availableParts / totalInventory) * 100) : 0;
   const holdPct = totalInventory > 0 ? Math.round((holdParts / totalInventory) * 100) : 0;
 
-  const pieData = [
-    { name: 'Valid Scans', value: validScans, color: '#16a34a' },
-    { name: 'Invalid Scans', value: invalidScans, color: '#ef4444' },
-  ];
+  const pieData = useMemo(
+    () => [
+      { name: 'Valid Scans', value: validScans, color: '#16a34a' },
+      { name: 'Invalid Scans', value: invalidScans, color: '#ef4444' },
+    ],
+    [validScans, invalidScans]
+  );
 
   return (
     <div className="dashboard-wrapper">
@@ -621,14 +968,8 @@ export default function DashboardPage() {
         <DateRangePicker
           initialStartDate={startDate}
           initialEndDate={endDate}
-          onApply={(s, e) => {
-            setStartDate(s);
-            setEndDate(e);
-          }}
-          onClear={() => {
-            setStartDate(null);
-            setEndDate(null);
-          }}
+          onApply={handleDateApply}
+          onClear={handleDateClear}
         />
 
         <div className="d-flex align-items-center gap-2 flex-wrap">
@@ -822,15 +1163,16 @@ export default function DashboardPage() {
               <ResponsiveContainer width="100%" height="100%">
                 <PieChart>
                   <Pie
-                    data={totalScans === 0 ? [{ name: 'No Scans', value: 1, color: '#e2e8f0' }] : pieData}
+                    data={totalScans === 0 ? NO_SCANS_PIE : pieData}
                     cx="50%"
                     cy="50%"
                     innerRadius={36}
                     outerRadius={52}
                     paddingAngle={totalScans > 0 ? 3 : 0}
                     dataKey="value"
+                    isAnimationActive={false}
                   >
-                    {(totalScans === 0 ? [{ name: 'No Scans', value: 1, color: '#e2e8f0' }] : pieData).map((entry, index) => (
+                    {(totalScans === 0 ? NO_SCANS_PIE : pieData).map((entry, index) => (
                       <Cell key={`cell-${index}`} fill={entry.color} />
                     ))}
                   </Pie>
@@ -989,245 +1331,16 @@ export default function DashboardPage() {
 
         {/* Table */}
         <div className="table-responsive">
-          {tableLoading ? (
-            <Loader message="Loading inventory..." />
-          ) : puts.length === 0 ? (
-            <EmptyState
-              title={debouncedSearch ? "No matching records found" : "No records found"}
-              description={
-                debouncedSearch
-                  ? `No serial records matched "${debouncedSearch}". Try a different serial, model, or bin.`
-                  : "No scan records available."
-              }
-              action={
-                debouncedSearch ? (
-                  <button className="btn btn-outline-secondary btn-sm mt-2" onClick={handleClearSearch}>
-                    Clear Search
-                  </button>
-                ) : undefined
-              }
-            />
-          ) : (
-            <table className="table table-hover table-bordered align-middle" style={{ minWidth: '1460px' }}>
-              <thead>
-                <tr>
-                  <th>Serial Number</th>
-                  <th>Model Number</th>
-                  <th className="text-center">Revision</th>
-                  <th className="text-center">Batch ID</th>
-                  <th className="text-center">Family</th>
-                  <th className="text-center">PV</th>
-                  <th className="text-center">Process</th>
-                  <th className="text-center">Birth Date</th>
-                  <th className="text-center">IN Date & Time</th>
-                  <th className="text-center">OUT Date & Time</th>
-                  <th className="text-center">Pick Status</th>
-                  <th>Scanned By</th>
-                </tr>
-              </thead>
-              <tbody>
-                {puts.map((row) => (
-                  <tr key={row.id}>
-                    <td>
-                      <div className="d-flex align-items-center justify-content-between gap-1">
-                        <Link
-                          href={`/app/logs/${encodeURIComponent(row.serial_number)}?putId=${row.id}`}
-                          className="btn-link-custom text-decoration-none fw-semibold"
-                          title="Click to view complete PUT & PICK process page"
-                        >
-                          {row.serial_number}
-                        </Link>
-
-                        <button
-                          className="btn btn-sm p-1 border-0 text-muted ms-1"
-                          onClick={(e) => {
-                            e.stopPropagation();
-                            if (row.serial_number) {
-                              copyToClipboard(row.serial_number);
-                              setCopiedSerial(row.serial_number);
-                              setTimeout(() => setCopiedSerial(null), 1500);
-                            }
-                          }}
-                          title={copiedSerial === row.serial_number ? 'Copied!' : 'Copy Serial Number'}
-                          style={{ lineHeight: 1 }}
-                        >
-                          {copiedSerial === row.serial_number ? (
-                            <Check size={14} className="text-success" />
-                          ) : (
-                            <Copy size={13} className="text-secondary" />
-                          )}
-                        </button>
-                      </div>
-                    </td>
-                    <td>
-                      {row.model_number ? (
-                        <div className="d-flex align-items-center justify-content-between gap-1" style={{ maxWidth: '160px' }}>
-                          <span className="fw-semibold text-dark" style={{ fontSize: '13px' }}>
-                            {row.model_number}
-                          </span>
-                          <button
-                            type="button"
-                            className="btn btn-sm p-1 border-0 text-muted flex-shrink-0 ms-1"
-                            onClick={(e) => {
-                              e.stopPropagation();
-                              if (row.model_number) {
-                                copyToClipboard(row.model_number);
-                                setCopiedModel(row.model_number);
-                                setTimeout(() => setCopiedModel(null), 1500);
-                              }
-                            }}
-                            title={copiedModel === row.model_number ? 'Copied Model!' : 'Copy Model Number'}
-                            style={{ lineHeight: 1 }}
-                          >
-                            {copiedModel === row.model_number ? (
-                              <Check size={14} className="text-success" />
-                            ) : (
-                              <Copy size={13} className="text-secondary" />
-                            )}
-                          </button>
-                        </div>
-                      ) : (
-                        'N/A'
-                      )}
-                    </td>
-                    <td className="text-center" style={{ whiteSpace: 'nowrap' }}>
-                      {row.revision ? (
-                        <span
-                          className="badge"
-                          style={{
-                            background: '#f1f5f9',
-                            color: '#334155',
-                            border: '1px solid #cbd5e1',
-                            fontSize: '11px',
-                            fontWeight: 700,
-                            padding: '3px 7px',
-                          }}
-                        >
-                          {row.revision}
-                        </span>
-                      ) : (
-                        <span className="text-muted" style={{ fontSize: '12px' }}>N/A</span>
-                      )}
-                    </td>
-                    <td className="text-center" style={{ whiteSpace: 'nowrap' }}>
-                      {row.batch_id ? (
-                        <span
-                          className="badge font-monospace"
-                          style={{
-                            background: '#ecfeff',
-                            color: '#0e7490',
-                            border: '1px solid #a5f3fc',
-                            fontSize: '11px',
-                            fontWeight: 700,
-                            padding: '3px 7px',
-                          }}
-                        >
-                          {row.batch_id}
-                        </span>
-                      ) : (
-                        <span className="text-muted" style={{ fontSize: '12px' }}>N/A</span>
-                      )}
-                    </td>
-                    <td className="text-center" style={{ whiteSpace: 'nowrap' }}>
-                      {row.family_text ? (
-                        <span
-                          className="badge"
-                          style={{
-                            background: '#f0fdf4',
-                            color: '#15803d',
-                            border: '1px solid #bbf7d0',
-                            fontSize: '11px',
-                            fontWeight: 700,
-                            padding: '3px 7px',
-                          }}
-                        >
-                          {row.family_text}
-                        </span>
-                      ) : (
-                        <span className="text-muted" style={{ fontSize: '12px' }}>N/A</span>
-                      )}
-                    </td>
-                    <td className="text-center">
-                      <span
-                        className={`badge ${row.pv_status === 'PASS'
-                          ? 'bg-success'
-                          : row.pv_status === 'FAIL'
-                            ? 'bg-danger'
-                            : 'bg-secondary'
-                          }`}
-                      >
-                        {row.pv_status || '-'}
-                      </span>
-                    </td>
-                    <td className="text-center">{renderProcessStatusBadge(row.process_status)}</td>
-                    <td className="text-center" style={{ whiteSpace: 'nowrap' }}>
-                      {row.birth_date && row.birth_date !== 'N/A' ? (
-                        <span className="text-dark fw-semibold" style={{ fontSize: '12.5px' }}>
-                          <Calendar size={12} className="me-1 text-secondary" style={{ verticalAlign: '-1px' }} />
-                          {formatIndianDate(row.birth_date)}
-                        </span>
-                      ) : (
-                        <span className="text-muted" style={{ fontSize: '12px' }}>-</span>
-                      )}
-                    </td>
-                    <td className="text-center" style={{ whiteSpace: 'nowrap' }}>
-                      {row.scanned_at ? (
-                        <span className="text-dark fw-semibold" style={{ fontSize: '12.5px' }} title={`Inbound: ${formatIndianDateTime(row.scanned_at)}`}>
-                          <Clock size={12} className="me-1 text-primary" style={{ verticalAlign: '-1px' }} />
-                          {formatIndianDateTime(row.scanned_at)}
-                        </span>
-                      ) : (
-                        <span className="text-muted" style={{ fontSize: '12px' }}>-</span>
-                      )}
-                    </td>
-                    <td className="text-center" style={{ whiteSpace: 'nowrap' }}>
-                      {row.pick_status === 'PICKED' ? (
-                        (row.pick?.scanned_at || row.pick?.updated_at) ? (
-                          <span className="text-dark fw-semibold" style={{ fontSize: '12.5px' }} title={`Outbound Pick: ${formatIndianDateTime(row.pick?.scanned_at || row.pick?.updated_at)}`}>
-                            <Clock size={12} className="me-1 text-warning" style={{ verticalAlign: '-1px' }} />
-                            {formatIndianDateTime(row.pick?.scanned_at || row.pick?.updated_at)}
-                          </span>
-                        ) : (
-                          <span className="badge bg-warning text-dark" style={{ fontSize: '11px', fontWeight: 600 }}>PICKED</span>
-                        )
-                      ) : (
-                        <span
-                          className="badge"
-                          style={{
-                            background: '#dcfce7',
-                            color: '#166534',
-                            border: '1px solid #bbf7d0',
-                            fontSize: '11px',
-                            fontWeight: 700,
-                            padding: '3px 7px'
-                          }}
-                        >
-                          In Kardex
-                        </span>
-                      )}
-                    </td>
-                    <td className="text-center">
-                      <span
-                        className={`badge ${row.pick_status === 'AVAILABLE'
-                          ? 'bg-success'
-                          : row.pick_status === 'PICKED'
-                            ? 'bg-warning text-dark'
-                            : 'bg-danger'
-                          }`}
-                      >
-                        {row.pick_status}
-                      </span>
-                    </td>
-                    <td style={{ whiteSpace: 'nowrap' }}>
-                      {row.user_first_name
-                        ? `${row.user_first_name} ${row.user_last_name || ''}`
-                        : (row.scanned_by || 'SYSTEM')}
-                    </td>
-                  </tr>
-                ))}
-              </tbody>
-            </table>
-          )}
+          <DashboardRowsTable
+            puts={puts}
+            tableLoading={tableLoading}
+            debouncedSearch={debouncedSearch}
+            copiedSerial={copiedSerial}
+            copiedModel={copiedModel}
+            onCopySerial={handleCopySerial}
+            onCopyModel={handleCopyModel}
+            onClearSearch={handleClearSearch}
+          />
         </div>
 
         {/* Pagination */}
@@ -1244,55 +1357,64 @@ export default function DashboardPage() {
             onPageSizeChange={(newSize) => {
               setPageSize(newSize);
               setPage(1);
-              fetchPuts(1, newSize);
             }}
             pageSizeOptions={[20, 50, 100, 200]}
           />
         </div>
       </div>
 
-      {/* Modals */}
-      <HUPutModal
-        isOpen={isHUPutModalOpen}
-        onClose={() => setIsHUPutModalOpen(false)}
-        onSuccess={() => {
-          fetchCounts();
-          fetchPuts(1);
-        }}
-      />
+      {/* Modals (lazy-loaded & mounted only when opened) */}
+      {isHUPutModalOpen && (
+        <HUPutModal
+          isOpen={isHUPutModalOpen}
+          onClose={() => setIsHUPutModalOpen(false)}
+          onSuccess={() => {
+            fetchCounts();
+            fetchPuts(1);
+          }}
+        />
+      )}
 
-      <DumpHULocationsModal
-        isOpen={isDumpExcelModalOpen}
-        onClose={() => setIsDumpExcelModalOpen(false)}
-        onSuccess={() => {
-          fetchCounts();
-          fetchPuts(1);
-        }}
-      />
+      {isDumpExcelModalOpen && (
+        <DumpHULocationsModal
+          isOpen={isDumpExcelModalOpen}
+          onClose={() => setIsDumpExcelModalOpen(false)}
+          onSuccess={() => {
+            fetchCounts();
+            fetchPuts(1);
+          }}
+        />
+      )}
 
-      <ScanModal
-        isOpen={isPutModalOpen}
-        onClose={() => setIsPutModalOpen(false)}
-        onSuccess={() => {
-          fetchCounts();
-          fetchPuts(1);
-        }}
-      />
+      {isPutModalOpen && (
+        <ScanModal
+          isOpen={isPutModalOpen}
+          onClose={() => setIsPutModalOpen(false)}
+          onSuccess={() => {
+            fetchCounts();
+            fetchPuts(1);
+          }}
+        />
+      )}
 
-      <ScanAndStoreModal
-        isOpen={isPickModalOpen}
-        onClose={() => setIsPickModalOpen(false)}
-        onSuccess={() => {
-          fetchCounts();
-          fetchPuts(1);
-        }}
-      />
+      {isPickModalOpen && (
+        <ScanAndStoreModal
+          isOpen={isPickModalOpen}
+          onClose={() => setIsPickModalOpen(false)}
+          onSuccess={() => {
+            fetchCounts();
+            fetchPuts(1);
+          }}
+        />
+      )}
 
-      <PartScanLogsModal
-        isOpen={isPartLogModalOpen}
-        onClose={() => setIsPartLogModalOpen(false)}
-        serialNumber={partLogSerial}
-      />
+      {isPartLogModalOpen && (
+        <PartScanLogsModal
+          isOpen={isPartLogModalOpen}
+          onClose={() => setIsPartLogModalOpen(false)}
+          serialNumber={partLogSerial}
+        />
+      )}
     </div>
   );
 }

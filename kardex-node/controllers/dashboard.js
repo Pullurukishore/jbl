@@ -29,50 +29,43 @@ exports.getAllCounts = asyncHandler(async (req, res) => {
             logDateFilter.log_date_time = { [Op.lte]: parsedEndDate };
         }
 
-        const [
-            putValidScans,
-            logValidScans,
-            invalidScanCount,
-            availablePartsCount,
-            pickedPartsCount,
-            holdPartsCount,
-            totalHUs,
-            inKardexHUs,
-            emptyHUs,
-            partialHUs,
-            fullHUs,
-            draftHUs,
-            verticalHUs
-        ] = await Promise.all([
-            db.put.count({ where: dateFilter }),
-            db.log.count({
+        const [putRow, logRow, huRow, verticalHUs] = await Promise.all([
+            db.put.findOne({
+                attributes: [
+                    [db.sequelize.fn('COUNT', db.sequelize.col('id')), 'putValidScans'],
+                    [db.sequelize.literal("COALESCE(SUM(CASE WHEN pick_status = 'AVAILABLE' THEN 1 ELSE 0 END), 0)"), 'availablePartsCount'],
+                    [db.sequelize.literal("COALESCE(SUM(CASE WHEN pick_status = 'PICKED' THEN 1 ELSE 0 END), 0)"), 'pickedPartsCount'],
+                    [db.sequelize.literal("COALESCE(SUM(CASE WHEN pick_status = 'HOLD' THEN 1 ELSE 0 END), 0)"), 'holdPartsCount'],
+                ],
+                where: dateFilter,
+                raw: true,
+            }),
+            db.log.findOne({
+                attributes: [
+                    [db.sequelize.literal("COUNT(DISTINCT CASE WHEN status = 'SUCCESS' AND activity IN ('CHECKING_AVAILABILITY', 'FILE_GENERATED') THEN process_id ELSE NULL END)"), 'logValidScans'],
+                    [db.sequelize.literal("COUNT(DISTINCT CASE WHEN status = 'FAILED' THEN process_id ELSE NULL END)"), 'invalidScanCount'],
+                ],
                 where: {
                     log_type: 'PUT_PROCESS',
-                    activity: { [Op.in]: ['CHECKING_AVAILABILITY', 'FILE_GENERATED'] },
-                    status: 'SUCCESS',
-                    ...logDateFilter
+                    [Op.or]: [
+                        { status: 'FAILED' },
+                        { status: 'SUCCESS', activity: { [Op.in]: ['CHECKING_AVAILABILITY', 'FILE_GENERATED'] } }
+                    ],
+                    ...logDateFilter,
                 },
-                distinct: true,
-                col: 'process_id'
+                raw: true,
             }),
-            db.log.count({
-                where: {
-                    log_type: 'PUT_PROCESS',
-                    status: 'FAILED',
-                    ...logDateFilter
-                },
-                distinct: true,
-                col: 'process_id',
+            db.handling_unit.findOne({
+                attributes: [
+                    [db.sequelize.fn('COUNT', db.sequelize.col('id')), 'totalHUs'],
+                    [db.sequelize.literal("COALESCE(SUM(CASE WHEN storage_status = 'IN_KARDEX' THEN 1 ELSE 0 END), 0)"), 'inKardexHUs'],
+                    [db.sequelize.literal("COALESCE(SUM(CASE WHEN hu_status = 'EMPTY' THEN 1 ELSE 0 END), 0)"), 'emptyHUs'],
+                    [db.sequelize.literal("COALESCE(SUM(CASE WHEN hu_status = 'PARTIALLY_FILLED' THEN 1 ELSE 0 END), 0)"), 'partialHUs'],
+                    [db.sequelize.literal("COALESCE(SUM(CASE WHEN hu_status = 'FULL' THEN 1 ELSE 0 END), 0)"), 'fullHUs'],
+                    [db.sequelize.literal("COALESCE(SUM(CASE WHEN storage_status = 'DRAFT' THEN 1 ELSE 0 END), 0)"), 'draftHUs'],
+                ],
+                raw: true,
             }),
-            db.put.count({ where: { pick_status: 'AVAILABLE', ...dateFilter } }),
-            db.put.count({ where: { pick_status: 'PICKED', ...dateFilter } }),
-            db.put.count({ where: { pick_status: 'HOLD', ...dateFilter } }),
-            db.handling_unit.count(),
-            db.handling_unit.count({ where: { storage_status: 'IN_KARDEX' } }),
-            db.handling_unit.count({ where: { hu_status: 'EMPTY' } }),
-            db.handling_unit.count({ where: { hu_status: 'PARTIALLY_FILLED' } }),
-            db.handling_unit.count({ where: { hu_status: 'FULL' } }),
-            db.handling_unit.count({ where: { storage_status: 'DRAFT' } }),
             db.handling_unit.count({
                 include: [{
                     model: db.bin_type,
@@ -85,6 +78,21 @@ exports.getAllCounts = asyncHandler(async (req, res) => {
                 }]
             }).catch(() => 0)
         ]);
+
+        const putValidScans = parseInt(putRow?.putValidScans || 0, 10) || 0;
+        const availablePartsCount = parseInt(putRow?.availablePartsCount || 0, 10) || 0;
+        const pickedPartsCount = parseInt(putRow?.pickedPartsCount || 0, 10) || 0;
+        const holdPartsCount = parseInt(putRow?.holdPartsCount || 0, 10) || 0;
+
+        const logValidScans = parseInt(logRow?.logValidScans || 0, 10) || 0;
+        const invalidScanCount = parseInt(logRow?.invalidScanCount || 0, 10) || 0;
+
+        const totalHUs = parseInt(huRow?.totalHUs || 0, 10) || 0;
+        const inKardexHUs = parseInt(huRow?.inKardexHUs || 0, 10) || 0;
+        const emptyHUs = parseInt(huRow?.emptyHUs || 0, 10) || 0;
+        const partialHUs = parseInt(huRow?.partialHUs || 0, 10) || 0;
+        const fullHUs = parseInt(huRow?.fullHUs || 0, 10) || 0;
+        const draftHUs = parseInt(huRow?.draftHUs || 0, 10) || 0;
 
         // Valid scans: highest between actual recorded put operations and successful logs for this date range
         const validScanCount = Math.max(putValidScans, logValidScans);
