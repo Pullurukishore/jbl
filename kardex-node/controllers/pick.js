@@ -16,30 +16,29 @@ const {
     heartbeatBinLocks,
     releaseBinLocks,
 } = require('../utils/binLock');
+const { APP_SETTING_KEYS, DEFAULT_APP_SETTINGS, getAppSetting, setAppSetting } = require('../utils/appSettings');
 
 const HARD_MAX_PICK_QUANTITY = 10000;
-const MAX_PICK_SETTING_KEY = 'MAX_PICK_QUANTITY';
+const MAX_PICK_SETTING_KEY = APP_SETTING_KEYS.MAX_PICK_QUANTITY;
 
 function getDefaultMaxPickQuantity() {
-    const envVal = parseInt(process.env.MAX_PICK_QUANTITY, 10);
-    if (!Number.isInteger(envVal) || envVal < 1) return HARD_MAX_PICK_QUANTITY;
-    return Math.min(HARD_MAX_PICK_QUANTITY, envVal);
+    const fallback = parseInt(DEFAULT_APP_SETTINGS[MAX_PICK_SETTING_KEY], 10);
+    if (!Number.isInteger(fallback) || fallback < 1) return HARD_MAX_PICK_QUANTITY;
+    return Math.min(HARD_MAX_PICK_QUANTITY, fallback);
 }
 
 async function getEffectiveMaxPickQuantity() {
     const fallback = getDefaultMaxPickQuantity();
     try {
-        if (db.app_setting) {
-            const row = await db.app_setting.findOne({ where: { key: MAX_PICK_SETTING_KEY } });
-            if (row && row.value != null) {
-                const parsed = parseInt(String(row.value).trim(), 10);
-                if (Number.isInteger(parsed) && parsed >= 1 && parsed <= HARD_MAX_PICK_QUANTITY) {
-                    return {
-                        maxQuantity: parsed,
-                        updatedBy: row.updated_by || null,
-                        updatedAt: row.updated_at || null,
-                    };
-                }
+        const row = await getAppSetting(MAX_PICK_SETTING_KEY);
+        if (row && row.value != null) {
+            const parsed = parseInt(String(row.value).trim(), 10);
+            if (Number.isInteger(parsed) && parsed >= 1 && parsed <= HARD_MAX_PICK_QUANTITY) {
+                return {
+                    maxQuantity: parsed,
+                    updatedBy: row.updated_by || null,
+                    updatedAt: row.updated_at || null,
+                };
             }
         }
     } catch (err) {
@@ -1504,20 +1503,7 @@ exports.updateMaxPickQuantity = asyncHandler(async (req, res) => {
     }
 
     const updatedBy = req.user?.user_id || req.user?.first_name || 'ADMIN';
-    const existing = await db.app_setting.findOne({ where: { key: MAX_PICK_SETTING_KEY } });
-    let savedRow;
-    if (existing) {
-        savedRow = await existing.update({
-            value: String(parsed),
-            updated_by: updatedBy,
-        });
-    } else {
-        savedRow = await db.app_setting.create({
-            key: MAX_PICK_SETTING_KEY,
-            value: String(parsed),
-            updated_by: updatedBy,
-        });
-    }
+    const savedRow = await setAppSetting(MAX_PICK_SETTING_KEY, parsed, updatedBy);
 
     return res.status(200).json({
         maxQuantity: parsed,

@@ -1,8 +1,9 @@
 'use client';
 
-import React, { useState } from 'react';
+import React, { useState, useEffect } from 'react';
 import { Modal } from '@/components/shared/Modal';
-import { apiPost } from '@/lib/api';
+import { apiGet, apiPost, apiPut } from '@/lib/api';
+import { useAuth } from '@/context/AuthContext';
 import { HandlingUnit, Compartment } from '@/types/hu';
 import { HUStatusBadge } from './HUStatusBadge';
 import { StorageStatusBadge } from './StorageStatusBadge';
@@ -51,11 +52,16 @@ export const SendToKardexModal: React.FC<SendToKardexModalProps> = ({
   hu,
   isResend = false,
 }) => {
+  const DEFAULT_EMPTY_BIN_MATERIAL = 'SFG613658';
+  const { isAdmin } = useAuth();
   const [step, setStep] = useState<Step>('preview');
   const [sending, setSending] = useState(false);
   const [error, setError] = useState('');
   const [copiedFile, setCopiedFile] = useState(false);
   const [emptyMaterialName, setEmptyMaterialName] = useState('');
+  const [defaultEmptyMaterial, setDefaultEmptyMaterial] = useState(DEFAULT_EMPTY_BIN_MATERIAL);
+  const [savingDefaultMaterial, setSavingDefaultMaterial] = useState(false);
+  const [saveDefaultFeedback, setSaveDefaultFeedback] = useState('');
   const [sendResult, setSendResult] = useState<SendResult | null>(null);
 
   const handleClose = () => {
@@ -65,7 +71,50 @@ export const SendToKardexModal: React.FC<SendToKardexModalProps> = ({
     setSendResult(null);
     setCopiedFile(false);
     setEmptyMaterialName('');
+    setSaveDefaultFeedback('');
     onClose();
+  };
+
+  const occupiedCompartments: Compartment[] = (hu.compartments || []).filter(
+    (c) => c.status === 'OCCUPIED'
+  );
+  const isEmptyBin = occupiedCompartments.length === 0;
+
+  useEffect(() => {
+    if (!isOpen || !isEmptyBin) return;
+    let cancelled = false;
+    apiGet<{ materialName?: string }>('/hu/empty-bin-material')
+      .then((res) => {
+        if (cancelled) return;
+        const val = typeof res?.materialName === 'string' ? res.materialName.trim() : '';
+        if (val) setDefaultEmptyMaterial(val);
+      })
+      .catch(() => { });
+    return () => {
+      cancelled = true;
+    };
+  }, [isOpen, isEmptyBin]);
+
+  const handleSaveAsDefaultMaterial = async () => {
+    const candidate = emptyMaterialName.trim();
+    if (!candidate) return;
+    try {
+      setSavingDefaultMaterial(true);
+      setError('');
+      setSaveDefaultFeedback('');
+      const res = await apiPut<{ materialName: string; message?: string }>(
+        '/hu/empty-bin-material',
+        { materialName: candidate }
+      );
+      const saved = res?.materialName || candidate;
+      setDefaultEmptyMaterial(saved);
+      setEmptyMaterialName('');
+      setSaveDefaultFeedback(`System default saved as ${saved}`);
+    } catch (err: unknown) {
+      setError(err instanceof Error ? err.message : 'Failed to save default empty bin material');
+    } finally {
+      setSavingDefaultMaterial(false);
+    }
   };
 
   const handleFinish = () => {
@@ -73,11 +122,6 @@ export const SendToKardexModal: React.FC<SendToKardexModalProps> = ({
     handleClose();
     onSuccess(result);
   };
-
-  const occupiedCompartments: Compartment[] = (hu.compartments || []).filter(
-    (c) => c.status === 'OCCUPIED'
-  );
-  const isEmptyBin = occupiedCompartments.length === 0;
 
   const handleSendToKardex = async () => {
     try {
@@ -570,7 +614,7 @@ export const SendToKardexModal: React.FC<SendToKardexModalProps> = ({
                 <div style={{ fontSize: '12.5px', color: '#0c4a6e', lineHeight: 1.45 }}>
                   <strong>Empty Bin Storage Mode (Quantity = 0):</strong> Generates a 1-line Handling Unit PUT order (
                   <code>
-                    {`${hu.hu_id}-PUT|${hu.hu_id}@1|${emptyMaterialName.trim() || 'SA005157'}|0|${hu.bin_type?.bin_name || 'CON_BINC'}||${hu.hu_id}|1`}
+                    {`${hu.hu_id}-PUT|${hu.hu_id}@1|${emptyMaterialName.trim() || defaultEmptyMaterial}|0|${hu.bin_type?.bin_name || 'CON_BINC'}||${hu.hu_id}|1`}
                   </code>
                   ). Kardex will create and store the empty bin without adding material stock.
                 </div>
@@ -585,17 +629,38 @@ export const SendToKardexModal: React.FC<SendToKardexModalProps> = ({
                       marginBottom: '4px',
                     }}
                   >
-                    Power Pick Material Reference (Optional)
+                    Power Pick Material Reference (DB Default: {defaultEmptyMaterial})
                   </label>
-                  <input
-                    id="empty-bin-material-input"
-                    type="text"
-                    className="form-control form-control-sm font-monospace"
-                    value={emptyMaterialName}
-                    onChange={(e) => setEmptyMaterialName(e.target.value)}
-                    placeholder="Default: SA005157"
-                    disabled={sending}
-                  />
+                  <div className="d-flex align-items-center gap-2">
+                    <input
+                      id="empty-bin-material-input"
+                      type="text"
+                      className="form-control form-control-sm font-monospace"
+                      value={emptyMaterialName}
+                      onChange={(e) => {
+                        setEmptyMaterialName(e.target.value);
+                        if (saveDefaultFeedback) setSaveDefaultFeedback('');
+                      }}
+                      placeholder={`Default: ${defaultEmptyMaterial}`}
+                      disabled={sending || savingDefaultMaterial}
+                    />
+                    {isAdmin && emptyMaterialName.trim() && emptyMaterialName.trim() !== defaultEmptyMaterial && (
+                      <button
+                        type="button"
+                        className="btn btn-sm btn-outline-primary text-nowrap fw-semibold"
+                        onClick={handleSaveAsDefaultMaterial}
+                        disabled={sending || savingDefaultMaterial}
+                        title="Save this material code as the system-wide default in database settings"
+                      >
+                        {savingDefaultMaterial ? 'Saving...' : 'Save Default'}
+                      </button>
+                    )}
+                  </div>
+                  {saveDefaultFeedback && (
+                    <div style={{ fontSize: '11px', color: '#15803d', fontWeight: 600, marginTop: '4px' }}>
+                      {saveDefaultFeedback}
+                    </div>
+                  )}
                 </div>
               </div>
             ) : (
@@ -727,7 +792,7 @@ export const SendToKardexModal: React.FC<SendToKardexModalProps> = ({
                 </span>
                 <span className="receipt-value">
                   {resolvedIsEmpty
-                    ? `Empty Bin (Qty = 0 · ${sendResult?.placeholderMaterial || emptyMaterialName.trim() || 'SA005157'})`
+                    ? `Empty Bin (Qty = 0 · ${sendResult?.placeholderMaterial || emptyMaterialName.trim() || defaultEmptyMaterial})`
                     : `${resolvedLineCount} Part${resolvedLineCount === 1 ? '' : 's'} Loaded`}
                 </span>
               </div>

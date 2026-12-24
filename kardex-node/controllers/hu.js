@@ -6,9 +6,34 @@ const { Op } = require('sequelize');
 const uuid4 = require('uuid4');
 const moment = require('moment');
 const { getBoardHistory, getPVStatusCheck, getWipBySerialNumber, updateBoardHistory, extractBoardMetadata } = require('../utils/api-call');
+const { APP_SETTING_KEYS, DEFAULT_APP_SETTINGS, getAppSetting, setAppSetting } = require('../utils/appSettings');
 
-const EMPTY_BIN_MATERIAL_SETTING_KEY = 'EMPTY_BIN_PLACEHOLDER_MATERIAL';
-const DEFAULT_EMPTY_BIN_MATERIAL = 'SA005157';
+const EMPTY_BIN_MATERIAL_SETTING_KEY = APP_SETTING_KEYS.EMPTY_BIN_MATERIAL;
+const DEFAULT_EMPTY_BIN_MATERIAL = DEFAULT_APP_SETTINGS[EMPTY_BIN_MATERIAL_SETTING_KEY];
+
+/**
+ * Read the effective placeholder material from PostgreSQL `app_setting`,
+ * falling back to DEFAULT_EMPTY_BIN_MATERIAL ('SFG613658').
+ */
+async function getEffectiveEmptyBinMaterial() {
+    try {
+        const setting = await getAppSetting(EMPTY_BIN_MATERIAL_SETTING_KEY);
+        const configured = setting?.value ? String(setting.value).trim() : '';
+        if (configured) {
+            return {
+                materialName: configured,
+                updatedBy: setting.updated_by || null,
+                updatedAt: setting.updated_at || null,
+            };
+        }
+    } catch (_) { }
+
+    return {
+        materialName: DEFAULT_EMPTY_BIN_MATERIAL,
+        updatedBy: null,
+        updatedAt: null,
+    };
+}
 
 /**
  * Resolve the placeholder material name required by Kardex Power Pick CEU
@@ -18,16 +43,8 @@ async function resolveEmptyBinMaterialName(explicitMaterial) {
     const manual = typeof explicitMaterial === 'string' ? explicitMaterial.trim() : '';
     if (manual) return manual;
 
-    try {
-        if (db.app_setting) {
-            const setting = await db.app_setting.findOne({ where: { key: EMPTY_BIN_MATERIAL_SETTING_KEY } });
-            const configured = setting?.value ? String(setting.value).trim() : '';
-            if (configured) return configured;
-        }
-    } catch (_) { }
-
-    const envVal = process.env.EMPTY_BIN_MATERIAL ? String(process.env.EMPTY_BIN_MATERIAL).trim() : '';
-    return envVal || DEFAULT_EMPTY_BIN_MATERIAL;
+    const { materialName } = await getEffectiveEmptyBinMaterial();
+    return materialName;
 }
 
 // ─────────────────────────────────────────────────────────────────────────────
@@ -506,6 +523,52 @@ exports.getDumpSummary = asyncHandler(async (req, res) => {
         unlocatedBins: Math.max(0, totalBins - locatedBins),
         vlmCounts,
         lastDump
+    });
+});
+
+// ─────────────────────────────────────────────────────────────────────────────
+// GET /empty-bin-material
+// Returns configured empty-bin placeholder material stored in app_setting
+// ─────────────────────────────────────────────────────────────────────────────
+exports.getEmptyBinMaterial = asyncHandler(async (req, res) => {
+    const { materialName, updatedBy, updatedAt } = await getEffectiveEmptyBinMaterial();
+    return res.status(200).json({
+        materialName,
+        defaultMaterial: DEFAULT_EMPTY_BIN_MATERIAL,
+        updatedBy,
+        updatedAt,
+    });
+});
+
+// ─────────────────────────────────────────────────────────────────────────────
+// PUT /empty-bin-material  (ADMIN ONLY)
+// Updates the empty-bin placeholder material stored in app_setting
+// ─────────────────────────────────────────────────────────────────────────────
+exports.updateEmptyBinMaterial = asyncHandler(async (req, res) => {
+    if (req.user?.role !== 'ADMIN') {
+        return res.status(403).json({ error: 'Only Admin can change Empty Bin Material.' });
+    }
+
+    const materialName = String(req.body?.materialName ?? '').trim();
+    if (!materialName) {
+        return res.status(400).json({ error: 'Material name is required.' });
+    }
+    if (materialName.length > 64) {
+        return res.status(400).json({ error: 'Material name must be 64 characters or fewer.' });
+    }
+    if (/[|\r\n]/.test(materialName)) {
+        return res.status(400).json({ error: 'Material name cannot contain "|" or line breaks.' });
+    }
+
+    const updatedBy = req.user?.user_id || req.user?.first_name || 'ADMIN';
+    const savedRow = await setAppSetting(EMPTY_BIN_MATERIAL_SETTING_KEY, materialName, updatedBy);
+
+    return res.status(200).json({
+        materialName,
+        defaultMaterial: DEFAULT_EMPTY_BIN_MATERIAL,
+        updatedBy: savedRow.updated_by || updatedBy,
+        updatedAt: savedRow.updated_at || new Date().toISOString(),
+        message: `Empty bin placeholder material updated to ${materialName}.`,
     });
 });
 

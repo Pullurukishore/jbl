@@ -1157,7 +1157,7 @@ exports.findByModelAndQty = asyncHandler(async (req, res) => {
         // Mode 2 (quantity === 0): return full list so UI can badge & disable locked bins cleanly
         const effectiveWhere = reqQty > 0 ? unlockedWhere : where;
 
-        const maxQueryLimit = Math.max(10000, parseInt(process.env.MAX_PICK_QUANTITY, 10) || 10000);
+        const maxQueryLimit = 10000;
         const limit = Math.min(Math.max(Number(size) || 20, 1), maxQueryLimit);
         const offset = (Number(page) - 1) * limit;
 

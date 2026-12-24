@@ -167,6 +167,7 @@ app.use(errorHandler);
 
 
 const db = require('./models');
+const { seedDefaultAppSettings } = require('./utils/appSettings');
 
 async function startServerWithDbRetry() {
   const maxRetries = 10;
@@ -268,6 +269,8 @@ async function startServerWithDbRetry() {
       await db.sequelize.query('CREATE INDEX IF NOT EXISTS idx_log_put_id ON "log" (put_id);').catch(() => { });
       await db.sequelize.query('CREATE INDEX IF NOT EXISTS idx_log_pick_id ON "log" (pick_id);').catch(() => { });
     }
+
+    await seedDefaultAppSettings();
   } catch (e) {
     console.warn('Auto column/index sync warning:', e.message);
   }

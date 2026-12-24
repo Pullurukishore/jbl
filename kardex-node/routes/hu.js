@@ -10,6 +10,8 @@ router.put('/bin-types/:id', authorize('ADMIN'), ctrl.updateBinType);
 router.delete('/bin-types/:id', authorize('ADMIN'), ctrl.deleteBinType);
 
 // HU Management — static routes MUST come before /:huId dynamic routes
+router.get('/empty-bin-material', ctrl.getEmptyBinMaterial);
+router.put('/empty-bin-material', authorize('ADMIN'), ctrl.updateEmptyBinMaterial);
 router.post('/register', requireAccess('PUT'), ctrl.registerHU);
 router.post('/dump-locations', requireAnyAccess('PUT', 'PICK'), ctrl.dumpLocations);
 router.get('/dump-summary', ctrl.getDumpSummary);

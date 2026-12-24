@@ -3,9 +3,10 @@
 import React, { useState, useEffect, useCallback, useMemo } from 'react';
 import Link from 'next/link';
 import { useRouter } from 'next/navigation';
-import { apiPost } from '@/lib/api';
+import { apiGet, apiPost, apiPut } from '@/lib/api';
 import { useAuth } from '@/context/AuthContext';
 import { HandlingUnit, StorageStatus, HUStatus, HUListResponse, HUStats, BinType } from '@/types/hu';
+import { Modal } from '@/components/shared/Modal';
 import { RegisterBinModal } from '@/components/bins/RegisterBinModal';
 import { SendToKardexModal } from '@/components/bins/SendToKardexModal';
 import { BinTypeFormModal } from '@/components/bins/BinTypeFormModal';
@@ -38,9 +39,11 @@ import {
   Edit2,
   Trash2,
   Sliders,
+  Loader2,
 } from 'lucide-react';
 
 const DEFAULT_PAGE_SIZE = 100;
+const DEFAULT_EMPTY_BIN_MATERIAL = 'SFG613658';
 
 export default function HUPutPage() {
   const router = useRouter();
@@ -86,6 +89,14 @@ export default function HUPutPage() {
   const [isRegisterOpen, setIsRegisterOpen] = useState(false);
   const [dispatchModalHU, setDispatchModalHU] = useState<HandlingUnit | null>(null);
 
+  // Admin Empty Bin Material Setting Modal
+  const [emptyBinMaterial, setEmptyBinMaterial] = useState(DEFAULT_EMPTY_BIN_MATERIAL);
+  const [emptyMatUpdatedBy, setEmptyMatUpdatedBy] = useState<string | null>(null);
+  const [isEmptyMatModalOpen, setIsEmptyMatModalOpen] = useState(false);
+  const [emptyMatDraftInput, setEmptyMatDraftInput] = useState(DEFAULT_EMPTY_BIN_MATERIAL);
+  const [emptyMatModalError, setEmptyMatModalError] = useState('');
+  const [isSavingEmptyMat, setIsSavingEmptyMat] = useState(false);
+
   const fetchHUs = useCallback(
     async (
       pageNum = page,
@@ -128,6 +139,68 @@ export default function HUPutPage() {
     }
     fetchHUs(1, pageSize, searchQuery);
   }, [authLoading, canPut, router]);
+
+  useEffect(() => {
+    if (authLoading || !canPut) return;
+    let cancelled = false;
+    apiGet<{ materialName?: string; updatedBy?: string | null }>('/hu/empty-bin-material')
+      .then((res) => {
+        if (cancelled) return;
+        const val = typeof res?.materialName === 'string' ? res.materialName.trim() : '';
+        if (val) setEmptyBinMaterial(val);
+        setEmptyMatUpdatedBy(res?.updatedBy || null);
+      })
+      .catch(() => { });
+    return () => {
+      cancelled = true;
+    };
+  }, [authLoading, canPut]);
+
+  const openEmptyMatModal = () => {
+    setEmptyMatDraftInput(emptyBinMaterial);
+    setEmptyMatModalError('');
+    setIsEmptyMatModalOpen(true);
+  };
+
+  const handleEmptyMatDraftChange = (val: string) => {
+    setEmptyMatDraftInput(val);
+    const trimmed = val.trim();
+    if (!trimmed) {
+      setEmptyMatModalError('Material code is required.');
+    } else if (trimmed.length > 64) {
+      setEmptyMatModalError('Material code must be 64 characters or fewer.');
+    } else if (/[|\r\n]/.test(trimmed)) {
+      setEmptyMatModalError('Material code cannot contain "|" or line breaks.');
+    } else {
+      setEmptyMatModalError('');
+    }
+  };
+
+  const handleSaveEmptyBinMaterial = async (e?: React.FormEvent) => {
+    if (e) e.preventDefault();
+    const trimmed = emptyMatDraftInput.trim();
+    if (!trimmed || trimmed.length > 64 || /[|\r\n]/.test(trimmed)) {
+      handleEmptyMatDraftChange(emptyMatDraftInput);
+      return;
+    }
+    try {
+      setIsSavingEmptyMat(true);
+      setEmptyMatModalError('');
+      const res = await apiPut<{ materialName?: string; updatedBy?: string | null }>(
+        '/hu/empty-bin-material',
+        { materialName: trimmed }
+      );
+      const saved = (res?.materialName || trimmed).trim();
+      setEmptyBinMaterial(saved);
+      setEmptyMatUpdatedBy(res?.updatedBy || null);
+      setIsEmptyMatModalOpen(false);
+      setSuccessBanner(`Default Empty Bin Material updated to ${saved}.`);
+    } catch (err: unknown) {
+      setEmptyMatModalError(err instanceof Error ? err.message : 'Failed to update Empty Bin Material.');
+    } finally {
+      setIsSavingEmptyMat(false);
+    }
+  };
 
   // Debounced search
   useEffect(() => {
@@ -1143,6 +1216,17 @@ export default function HUPutPage() {
         </div>
 
         <div className="header-actions">
+          {isAdmin && (
+            <button
+              type="button"
+              className="btn-reload"
+              onClick={openEmptyMatModal}
+              title="Admin Only: Change default Power Pick placeholder material for Empty Bin PUT orders"
+            >
+              <Sliders size={14} className="text-primary" />
+              <span>Empty Material: <strong>{emptyBinMaterial}</strong></span>
+            </button>
+          )}
           <button className="btn-reload" onClick={handleRefresh} title="Sync latest status from server">
             <RefreshCw size={14} className={loading ? 'spin-animation' : ''} />
             Refresh
@@ -1602,6 +1686,90 @@ export default function HUPutPage() {
             fetchHUs(page, pageSize, searchQuery);
           }}
         />
+      )}
+
+      {/* Admin Only: Empty Bin Material Settings Modal */}
+      {isAdmin && (
+        <Modal
+          isOpen={isEmptyMatModalOpen}
+          onClose={() => {
+            if (!isSavingEmptyMat) setIsEmptyMatModalOpen(false);
+          }}
+          title={
+            <div className="d-flex align-items-center gap-2">
+              <Sliders size={18} className="text-primary" />
+              <span>Empty Bin Material (Admin Only)</span>
+            </div>
+          }
+          maxWidth="440px"
+          footer={
+            <div className="d-flex align-items-center justify-content-end gap-2 w-100">
+              <button
+                type="button"
+                className="btn btn-sm btn-outline-secondary"
+                onClick={() => setIsEmptyMatModalOpen(false)}
+                disabled={isSavingEmptyMat}
+              >
+                Cancel
+              </button>
+              <button
+                type="button"
+                className="btn btn-sm btn-primary fw-bold d-inline-flex align-items-center gap-1"
+                onClick={() => void handleSaveEmptyBinMaterial()}
+                disabled={isSavingEmptyMat || Boolean(emptyMatModalError) || !emptyMatDraftInput.trim()}
+              >
+                {isSavingEmptyMat ? (
+                  <>
+                    <Loader2 size={13} className="spin-animation" />
+                    <span>Saving...</span>
+                  </>
+                ) : (
+                  <>
+                    <Check size={13} />
+                    <span>Save Material</span>
+                  </>
+                )}
+              </button>
+            </div>
+          }
+        >
+          <form onSubmit={(e) => void handleSaveEmptyBinMaterial(e)} className="d-flex flex-column gap-3">
+            <div style={{ fontSize: '12.5px', color: '#475569', lineHeight: 1.5 }}>
+              Set the default placeholder material code used when sending an{' '}
+              <strong>Empty Bin (Quantity = 0)</strong> PUT order to Kardex Power Pick. Stored in database{' '}
+              <code>app_setting</code>.
+            </div>
+            <div>
+              <label
+                className="form-label fw-bold text-secondary mb-1"
+                style={{ fontSize: '12px' }}
+                htmlFor="admin-empty-bin-material-input"
+              >
+                Placeholder Material Code
+              </label>
+              <input
+                id="admin-empty-bin-material-input"
+                type="text"
+                className={`form-control font-monospace fw-bold ${emptyMatModalError ? 'is-invalid' : ''}`}
+                value={emptyMatDraftInput}
+                onChange={(e) => handleEmptyMatDraftChange(e.target.value)}
+                disabled={isSavingEmptyMat}
+                placeholder={`Default: ${DEFAULT_EMPTY_BIN_MATERIAL}`}
+                autoFocus
+              />
+              {emptyMatModalError ? (
+                <div className="invalid-feedback d-block" style={{ fontSize: '11.5px' }}>
+                  {emptyMatModalError}
+                </div>
+              ) : (
+                <div className="text-muted mt-1" style={{ fontSize: '11px' }}>
+                  Current active setting: <strong>{emptyBinMaterial}</strong>
+                  {emptyMatUpdatedBy ? ` (last updated by ${emptyMatUpdatedBy})` : ''}
+                </div>
+              )}
+            </div>
+          </form>
+        </Modal>
       )}
     </div>
   );
