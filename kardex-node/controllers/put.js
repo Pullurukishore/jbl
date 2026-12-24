@@ -37,6 +37,18 @@ exports.createPut = asyncHandler(async (req, res) => {
     const serialNumber = req.params?.serialNumber?.trim();
     const process_id = uuid4();
     const serialKey = serialNumber ? serialNumber.toUpperCase() : null;
+    const requestedHuId = req.query?.hu_id ? String(req.query.hu_id).trim() : null;
+    const parsedReqComp = req.query?.compartment_number != null && String(req.query.compartment_number).trim() !== ''
+        ? parseInt(req.query.compartment_number, 10)
+        : null;
+    const logContext = {
+        hu_id: requestedHuId,
+        compartment_number: Number.isInteger(parsedReqComp) ? parsedReqComp : null,
+    };
+    if (res) {
+        res.locals = res.locals || {};
+        res.locals.logContext = logContext;
+    }
     const slotKey = (req.query?.hu_id && req.query?.compartment_number)
         ? `${String(req.query.hu_id).trim().toUpperCase()}#${parseInt(req.query.compartment_number, 10)}`
         : null;
@@ -195,6 +207,10 @@ exports.createPut = asyncHandler(async (req, res) => {
                 }
             } else {
                 targetComp = emptyComps.sort((a, b) => a.compartment_number - b.compartment_number)[0];
+            }
+            if (targetHU?.hu_id) logContext.hu_id = targetHU.hu_id;
+            if (targetComp?.compartment_number != null) {
+                logContext.compartment_number = targetComp.compartment_number;
             }
         }
 
@@ -1013,15 +1029,19 @@ exports.createPut = asyncHandler(async (req, res) => {
 
 
 async function createAndSendLog(log, res) {
+    const entry = {
+        ...(res?.locals?.logContext || {}),
+        ...log,
+    };
     let saved = null;
     try {
-        saved = await db.log.create(log);
+        saved = await db.log.create(entry);
     } catch (dbErr) {
-        if (log?.message && typeof log.message === 'string') {
+        if (entry?.message && typeof entry.message === 'string') {
             try {
                 saved = await db.log.create({
-                    ...log,
-                    message: log.message.slice(0, 250)
+                    ...entry,
+                    message: entry.message.slice(0, 250)
                 });
             } catch (e) {
                 console.error('Failed to persist log in DB:', e.message);
@@ -1029,13 +1049,13 @@ async function createAndSendLog(log, res) {
         }
     }
     const payload = {
-        ...log,
+        ...entry,
         ...(saved ? saved.get() : {}),
-        message: log.message,
+        message: entry.message,
         completed: true
     };
     safeWriteSSE(res, payload);
-    return saved || { id: null, ...log };
+    return saved || { id: null, ...entry };
 }
 
 exports.getAll = asyncHandler(async (req, res) => {

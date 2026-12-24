@@ -713,6 +713,12 @@ exports.scanCompartment = asyncHandler(async (req, res) => {
     const { huId } = req.params;
     const { compartment_number, serial_number } = req.body;
     const process_id = uuid4();
+    const parsedSlot = compartment_number != null && String(compartment_number).trim() !== ''
+        ? parseInt(compartment_number, 10)
+        : null;
+    const resolvedSlotFallback = Number.isInteger(parsedSlot) ? parsedSlot : null;
+    let hu = null;
+    let compartment = null;
 
     res.setHeader('Content-Type', 'text/event-stream');
     res.setHeader('Cache-Control', 'no-cache');
@@ -730,7 +736,9 @@ exports.scanCompartment = asyncHandler(async (req, res) => {
                     logged_by: req.user?.user_id || req.user?.id || 'SYSTEM',
                     log_date_time: new Date(),
                     process_id,
-                    log_type: 'PUT_PROCESS'
+                    log_type: 'PUT_PROCESS',
+                    hu_id: hu?.hu_id || (huId ? String(huId).trim() : null),
+                    compartment_number: compartment?.compartment_number ?? resolvedSlotFallback,
                 });
             }
         } catch (_) { }
@@ -756,13 +764,13 @@ exports.scanCompartment = asyncHandler(async (req, res) => {
         const startTime = moment().format('MM/DD/YYYY hh:mm:ss A');
 
         // ── 2. Find HU and compartment ────────────────────────────────────
-        const hu = await db.handling_unit.findOne({ where: { hu_id: huId } });
+        hu = await db.handling_unit.findOne({ where: { hu_id: huId } });
         if (!hu) {
             sendEvent({ activity: 'VALIDATE', status: 'FAILED', message: 'Handling unit not found.' });
             return res.end();
         }
 
-        const compartment = await db.compartment.findOne({
+        compartment = await db.compartment.findOne({
             where: { handling_unit_id: hu.id, compartment_number: parseInt(compartment_number, 10) }
         });
         if (!compartment) {
@@ -1039,7 +1047,7 @@ exports.sendToKardex = asyncHandler(async (req, res) => {
 
     // Sequence number for this bin PUT order batch
     const nextSeq = (hu.put_order_seq || 0) + 1;
-    const orderNumber = isEmptyPut ? `${hu.hu_id}-PUT-EMPTY` : `${hu.hu_id}-PUT`;
+    const orderNumber = isEmptyPut ? `${hu.hu_id}-PUT-EMPTY-BIN` : `${hu.hu_id}-PUT`;
     const totalCount = isEmptyPut ? 1 : occupiedCompartments.length;
 
     let placeholderMaterial = null;
@@ -1676,11 +1684,36 @@ exports.pickScanGet = asyncHandler(async (req, res) => {
     const process_id = uuid4();
     const startTime = moment().format('MM/DD/YYYY hh:mm:ss A');
     const pickProcessStep = process.env.KanbanOutProcessStep || 'KANBAN-OUT';
+    const parsedPickSlot = compartmentNumber != null && String(compartmentNumber).trim() !== ''
+        ? parseInt(compartmentNumber, 10)
+        : null;
+    const resolvedPickSlotFallback = Number.isInteger(parsedPickSlot) ? parsedPickSlot : null;
+    let hu = null;
+    let compartment = null;
 
     res.setHeader('Content-Type', 'text/event-stream');
     res.setHeader('Cache-Control', 'no-cache');
     res.setHeader('Connection', 'keep-alive');
     res.flushHeaders();
+
+    const logPickScanFailure = async (payload) => {
+        try {
+            if (payload.status === 'FAILED') {
+                await db.log.create({
+                    entity_number: payload.entity_number || serial_number || 'UNKNOWN',
+                    activity: payload.activity || 'FETCH_DETAILS',
+                    status: 'FAILED',
+                    message: typeof payload.message === 'string' ? payload.message.slice(0, 250) : (payload.activity || ''),
+                    logged_by: req.user?.user_id || req.user?.id || 'SYSTEM',
+                    log_date_time: new Date(),
+                    process_id,
+                    log_type: 'PICK_PROCESS',
+                    hu_id: hu?.hu_id || (huId ? String(huId).trim() : null),
+                    compartment_number: compartment?.compartment_number ?? resolvedPickSlotFallback,
+                });
+            }
+        } catch (_) { }
+    };
 
     const sendEvent = (payload) => {
         if (!res.writableEnded && !res.destroyed) {
@@ -1689,6 +1722,7 @@ exports.pickScanGet = asyncHandler(async (req, res) => {
                 if (typeof res.flush === 'function') res.flush();
             } catch (_) { }
         }
+        logPickScanFailure(payload);
     };
 
     try {
@@ -1697,14 +1731,13 @@ exports.pickScanGet = asyncHandler(async (req, res) => {
             return res.end();
         }
 
-        const hu = await db.handling_unit.findOne({ where: { hu_id: huId } });
+        hu = await db.handling_unit.findOne({ where: { hu_id: huId } });
         if (!hu) {
             sendEvent({ activity: 'FETCH_DETAILS', status: 'FAILED', message: `Handling unit ${huId} not found.` });
             return res.end();
         }
 
         // Find compartment by compartmentNumber or by serialNumber
-        let compartment = null;
         if (compartmentNumber) {
             compartment = await db.compartment.findOne({
                 where: { handling_unit_id: hu.id, compartment_number: parseInt(compartmentNumber, 10) }
@@ -1860,7 +1893,9 @@ exports.pickScanGet = asyncHandler(async (req, res) => {
             status: 'SUCCESS',
             message: `Serial ${serial_number} picked from compartment #${compNumber} of Bin ${hu.hu_id}.`,
             log_type: 'PICK_PROCESS',
-            process_id
+            process_id,
+            hu_id: hu.hu_id,
+            compartment_number: compNumber,
         }).catch(() => { });
 
         sendEvent({

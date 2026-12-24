@@ -38,6 +38,14 @@ module.exports = (sequelize, DataTypes) => {
         log_type: {
             type: DataTypes.ENUM(['PUT_PROCESS', 'PICK_PROCESS']),
             allowNull: false
+        },
+        hu_id: {
+            type: DataTypes.STRING,
+            allowNull: true
+        },
+        compartment_number: {
+            type: DataTypes.INTEGER,
+            allowNull: true
         }
     },
         {
@@ -51,7 +59,8 @@ module.exports = (sequelize, DataTypes) => {
                 { name: 'idx_log_entity_number', fields: ['entity_number'] },
                 { name: 'idx_log_date_time', fields: ['log_date_time'] },
                 { name: 'idx_log_type_status_time', fields: ['log_type', 'status', 'log_date_time'] },
-                { name: 'idx_log_process_id', fields: ['process_id'] }
+                { name: 'idx_log_process_id', fields: ['process_id'] },
+                { name: 'idx_log_hu_id', fields: ['hu_id'] }
             ]
         })
 

@@ -39,6 +39,8 @@ interface InvalidScanLog {
   logged_by: string;
   process_id: string;
   log_type: 'PUT_PROCESS' | 'PICK_PROCESS';
+  hu_id?: string | null;
+  compartment_number?: number | null;
   user_first_name?: string;
   user_last_name?: string;
   user_id?: string;
@@ -279,6 +281,8 @@ export default function InvalidScansPage() {
         return {
           '#': idx + 1,
           'Serial Number': item.entity_number,
+          Bin: item.hu_id || '',
+          Slot: item.compartment_number != null ? `#${item.compartment_number}` : '',
           'Process Type': item.log_type === 'PUT_PROCESS' ? 'PUT' : 'PICK',
           'Current Status': item.resolved_later ? 'Passed Later' : 'Unresolved',
           'Resolved Date & Time': item.resolved_at ? formatIndianDateTime(item.resolved_at) : '',
@@ -300,6 +304,8 @@ export default function InvalidScansPage() {
       worksheet['!cols'] = [
         { wch: 6 },
         { wch: 24 },
+        { wch: 14 },
+        { wch: 10 },
         { wch: 14 },
         { wch: 16 },
         { wch: 24 },
@@ -798,6 +804,41 @@ export default function InvalidScansPage() {
           text-decoration: underline;
         }
 
+        :global(a.bin-chip) {
+          display: inline-flex;
+          align-items: center;
+          padding: 3px 8px;
+          border-radius: 6px;
+          background: #eff6ff;
+          border: 1px solid #bfdbfe;
+          color: #1d4ed8;
+          font-family: ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace;
+          font-size: 11.5px;
+          font-weight: 800;
+          text-decoration: none;
+          white-space: nowrap;
+        }
+
+        :global(a.bin-chip:hover) {
+          background: #dbeafe;
+          border-color: #93c5fd;
+          color: #1e40af;
+        }
+
+        .slot-chip {
+          display: inline-flex;
+          align-items: center;
+          padding: 3px 8px;
+          border-radius: 6px;
+          background: #f1f5f9;
+          border: 1px solid #cbd5e1;
+          color: #0f172a;
+          font-family: ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace;
+          font-size: 11.5px;
+          font-weight: 800;
+          white-space: nowrap;
+        }
+
         /* Step Badges */
         .step-badge {
           display: inline-flex;
@@ -1088,7 +1129,7 @@ export default function InvalidScansPage() {
             <input
               type="text"
               className="search-input"
-              placeholder="Search Serial Number or Failure message..."
+              placeholder="Search Serial, Bin ID, or Failure message..."
               value={searchInput}
               onChange={(e) => setSearchInput(e.target.value)}
             />
@@ -1295,6 +1336,8 @@ export default function InvalidScansPage() {
                 <tr>
                   <th style={{ width: '45px' }}>#</th>
                   <th>Serial Number</th>
+                  <th>Bin</th>
+                  <th>Slot</th>
                   <th>Process</th>
                   <th>Failed Step</th>
                   <th>Failure Reason &amp; Error Details</th>
@@ -1348,6 +1391,32 @@ export default function InvalidScansPage() {
                             )}
                           </button>
                         </div>
+                      </td>
+
+                      {/* Bin */}
+                      <td>
+                        {item.hu_id ? (
+                          <Link
+                            href={`/app/bins/${encodeURIComponent(item.hu_id)}`}
+                            className="bin-chip"
+                            title={`Open layout for Bin ${item.hu_id}`}
+                          >
+                            {item.hu_id}
+                          </Link>
+                        ) : (
+                          <span className="text-muted" style={{ fontSize: '12px' }}>—</span>
+                        )}
+                      </td>
+
+                      {/* Slot */}
+                      <td>
+                        {item.compartment_number != null ? (
+                          <span className="slot-chip" title={`Compartment / Slot #${item.compartment_number}`}>
+                            #{item.compartment_number}
+                          </span>
+                        ) : (
+                          <span className="text-muted" style={{ fontSize: '12px' }}>—</span>
+                        )}
                       </td>
 
                       {/* Process Type */}

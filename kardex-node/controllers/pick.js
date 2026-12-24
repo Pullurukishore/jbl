@@ -62,6 +62,13 @@ exports.createPick = asyncHandler(async (req, res) => {
     const skipFile = req.body?.skipFile === true || req.body?.skipFile === 'true' || req.query?.skipFile === 'true';
     const targetHuId = String(req.body?.huId ?? req.query?.huId ?? '').trim();
     const targetCompartmentNumber = req.body?.compartmentNumber != null ? parseInt(req.body.compartmentNumber, 10) : null;
+    if (res) {
+        res.locals = res.locals || {};
+        res.locals.logContext = {
+            hu_id: targetHuId || null,
+            compartment_number: Number.isInteger(targetCompartmentNumber) ? targetCompartmentNumber : null,
+        };
+    }
     const progressTimeline = ['FETCH_DETAILS', 'CHECK_QTY', 'CHECK_STATUS', skipFile ? 'PICK_COMPLETED' : 'FILE_GENERATED'];
     let activeProgressStep = 0;
     const process_id = uuid4();
@@ -204,6 +211,7 @@ exports.createPick = asyncHandler(async (req, res) => {
                         activity: 'FETCH_DETAILS',
                         status: 'FAILED',
                         message: `Serial ${wrongBin.serial_number} is seated in "${wrongBin.handling_unit?.hu_id || 'Unassigned'}", not Bin ${targetHuId}.`,
+                        ...entryBinSlot(wrongBin, targetHuId, targetCompartmentNumber),
                         logged_by: req.user?.id,
                         log_type: 'PICK_PROCESS',
                         user_first_name: req.user?.first_name,
@@ -225,6 +233,7 @@ exports.createPick = asyncHandler(async (req, res) => {
                         activity: 'FETCH_DETAILS',
                         status: 'FAILED',
                         message: `Serial ${wrongSlot.serial_number} is not currently seated in compartment #${targetCompartmentNumber}.`,
+                        ...entryBinSlot(wrongSlot, targetHuId, targetCompartmentNumber),
                         logged_by: req.user?.id,
                         log_type: 'PICK_PROCESS',
                         user_first_name: req.user?.first_name,
@@ -249,6 +258,7 @@ exports.createPick = asyncHandler(async (req, res) => {
                     activity: 'FETCH_DETAILS',
                     status: 'FAILED',
                     message: `Bin ${huKey} (serial ${lockedCandidate.serial_number}) is currently in use by ${lockOwner}.`,
+                    ...entryBinSlot(lockedCandidate, targetHuId, targetCompartmentNumber),
                     logged_by: req.user?.id,
                     log_type: 'PICK_PROCESS',
                     user_first_name: req.user?.first_name,
@@ -266,7 +276,10 @@ exports.createPick = asyncHandler(async (req, res) => {
                     model_number: resolvedModelNumber,
                     pick_id: null
                 },
-                include: [{ model: db.handling_unit }],
+                include: [
+                    { model: db.handling_unit },
+                    { model: db.compartment, required: false }
+                ],
                 order: [['birth_date', 'ASC']]
             }) || [];
 
@@ -328,6 +341,7 @@ exports.createPick = asyncHandler(async (req, res) => {
                         activity: 'FETCH_DETAILS',
                         status: 'FAILED',
                         message: `PV Status API check failed for serial ${putEntry.serial_number}: ${pvStatusResponse?.error?.message || 'Error'}`,
+                        ...entryBinSlot(putEntry, targetHuId, targetCompartmentNumber),
                         logged_by: req.user?.id,
                         log_type: 'PICK_PROCESS',
                         user_first_name: req.user?.first_name,
@@ -349,6 +363,7 @@ exports.createPick = asyncHandler(async (req, res) => {
                         activity: 'CHECK_STATUS',
                         status: 'FAILED',
                         message: `Serial ${putEntry.serial_number} failed PV Status check (Result: ${pvStatusResponse}).`,
+                        ...entryBinSlot(putEntry, targetHuId, targetCompartmentNumber),
                         logged_by: req.user?.id,
                         log_type: 'PICK_PROCESS',
                         user_first_name: req.user?.first_name,
@@ -369,6 +384,7 @@ exports.createPick = asyncHandler(async (req, res) => {
                         activity: 'FETCH_DETAILS',
                         status: 'FAILED',
                         message: `Get WIP API failed for serial ${putEntry.serial_number}.`,
+                        ...entryBinSlot(putEntry, targetHuId, targetCompartmentNumber),
                         logged_by: req.user?.id,
                         log_type: 'PICK_PROCESS',
                         user_first_name: req.user?.first_name,
@@ -390,6 +406,7 @@ exports.createPick = asyncHandler(async (req, res) => {
                         activity: 'CHECK_STATUS',
                         status: 'FAILED',
                         message: `Serial ${putEntry.serial_number} is currently ON HOLD in MES WIP.`,
+                        ...entryBinSlot(putEntry, targetHuId, targetCompartmentNumber),
                         logged_by: req.user?.id,
                         log_type: 'PICK_PROCESS',
                         user_first_name: req.user?.first_name,
@@ -693,16 +710,30 @@ exports.createPick = asyncHandler(async (req, res) => {
     }
 });
 
+function entryBinSlot(putEntry, fallbackHuId = null, fallbackSlot = null) {
+    const huId = putEntry?.handling_unit?.hu_id || fallbackHuId || null;
+    const rawSlot = putEntry?.compartment?.compartment_number;
+    const compNum = rawSlot != null ? rawSlot : (Number.isInteger(fallbackSlot) ? fallbackSlot : null);
+    return {
+        hu_id: huId ? String(huId).trim() : null,
+        compartment_number: compNum,
+    };
+}
+
 async function createAndSendLog(log, res) {
+    const entry = {
+        ...(res?.locals?.logContext || {}),
+        ...log,
+    };
     let saved = null;
     try {
-        saved = await db.log.create(log);
+        saved = await db.log.create(entry);
     } catch (dbErr) {
-        if (log?.message && typeof log.message === 'string') {
+        if (entry?.message && typeof entry.message === 'string') {
             try {
                 saved = await db.log.create({
-                    ...log,
-                    message: log.message.slice(0, 250)
+                    ...entry,
+                    message: entry.message.slice(0, 250)
                 });
             } catch (e) {
                 console.error('Failed to persist log in DB:', e.message);
@@ -710,13 +741,13 @@ async function createAndSendLog(log, res) {
         }
     }
     const payload = {
-        ...log,
+        ...entry,
         ...(saved ? saved.get() : {}),
-        message: log.message,
+        message: entry.message,
         completed: true
     };
     safeWriteSSE(res, payload);
-    return saved || { id: null, ...log };
+    return saved || { id: null, ...entry };
 }
 
 // ─────────────────────────────────────────────────────────────────────────────
@@ -871,6 +902,13 @@ exports.createBinPick = asyncHandler(async (req, res) => {
     const pickProcessStep = process.env.KanbanOutProcessStep || 'KANBAN-OUT';
     const serialsQuery = req.query?.serials;
     const logs = [];
+    if (res) {
+        res.locals = res.locals || {};
+        res.locals.logContext = {
+            hu_id: targetHuId && targetHuId !== 'NO_BIN' ? targetHuId : null,
+            compartment_number: null,
+        };
+    }
 
     try {
         res.setHeader('Content-Type', 'text/event-stream');
@@ -912,6 +950,7 @@ exports.createBinPick = asyncHandler(async (req, res) => {
 
         candidates = await db.put.findAll({
             where: whereCondition,
+            include: [{ model: db.compartment, required: false }],
             order: [['birth_date', 'ASC']],
             limit: quantity
         });
@@ -956,6 +995,7 @@ exports.createBinPick = asyncHandler(async (req, res) => {
                     activity: 'CHECK_STATUS',
                     status: 'FAILED',
                     message: `[Bin ${targetHuId}] Serial ${putEntry.serial_number} failed PV Status check (${pvStatusResponse?.error?.message || pvStatusResponse}).`,
+                    ...entryBinSlot(putEntry, huRecord?.hu_id || (targetHuId !== 'NO_BIN' ? targetHuId : null)),
                     logged_by: req.user?.id,
                     log_type: 'PICK_PROCESS',
                     user_first_name: req.user?.first_name,
@@ -974,6 +1014,7 @@ exports.createBinPick = asyncHandler(async (req, res) => {
                     activity: 'CHECK_STATUS',
                     status: 'FAILED',
                     message: `[Bin ${targetHuId}] Serial ${putEntry.serial_number} is currently ON HOLD in MES WIP.`,
+                    ...entryBinSlot(putEntry, huRecord?.hu_id || (targetHuId !== 'NO_BIN' ? targetHuId : null)),
                     logged_by: req.user?.id,
                     log_type: 'PICK_PROCESS',
                     user_first_name: req.user?.first_name,

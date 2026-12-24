@@ -174,7 +174,7 @@ exports.getLogsByForPart = asyncHandler(async (req, res) => {
 
         // Return paginated results
         res.status(200).json({
-            data: rows,
+            data: formattedRows,
             totalItems: count,
             totalPages: Math.ceil(count / size),
             page: parseInt(page, 10),
@@ -260,7 +260,7 @@ exports.getAll = asyncHandler(async (req, res) => {
 
         // Return paginated results
         res.status(200).json({
-            data: rows,
+            data: formattedRows,
             totalItems: count,
             totalPages: Math.ceil(count / size),
             page: parseInt(page, 10),
@@ -326,7 +326,7 @@ exports.getChartData = asyncHandler(async (req, res) => {
 
         // Return paginated results
         res.status(200).json({
-            data: rows,
+            data: formattedRows,
             totalItems: count,
             totalPages: Math.ceil(count / size),
             page: parseInt(page, 10),
@@ -369,6 +369,44 @@ exports.getLog = asyncHandler(async (req, res) => {
         res.status(500).json({ error: err.message });
     }
 });
+
+/**
+ * Fallback extractor for legacy log messages created before hu_id / compartment_number
+ * were stored as first-class columns on the log table.
+ */
+function extractBinSlotFromMessage(message) {
+    if (!message || typeof message !== 'string') {
+        return { hu_id: null, compartment_number: null };
+    }
+
+    let slot = null;
+    const slotMatch = message.match(/\b(?:compartment|slot)\s*#?\s*(\d+)\b/i);
+    if (slotMatch) {
+        const parsed = parseInt(slotMatch[1], 10);
+        if (Number.isInteger(parsed) && parsed > 0) {
+            slot = parsed;
+        }
+    }
+
+    let binId = null;
+    const ignoredBins = new Set(['NOT', 'OR', 'IS', 'THIS', 'THE', 'A', 'AN', 'UNASSIGNED', 'EMPTY']);
+    const binPatterns = [
+        /\[Bin\s+([A-Za-z0-9_-]+)\]/i,
+        /\bHandling Unit\s+([A-Za-z0-9_-]+)/i,
+        /\b(?:in|from|not)\s+Bin\s+"?([A-Za-z0-9_-]+)"?/i,
+        /\bseated in\s+"([A-Za-z0-9_-]+)"/i,
+        /\bBin\s+([A-Za-z0-9_-]+)\b/i,
+    ];
+    for (const pattern of binPatterns) {
+        const m = message.match(pattern);
+        if (m && m[1] && !ignoredBins.has(m[1].toUpperCase())) {
+            binId = m[1].trim();
+            break;
+        }
+    }
+
+    return { hu_id: binId, compartment_number: slot };
+}
 
 exports.getInvalidScans = asyncHandler(async (req, res) => {
     try {
@@ -430,6 +468,65 @@ exports.getInvalidScans = asyncHandler(async (req, res) => {
             )
         )`;
 
+        const binLookupSql = `(
+            COALESCE(
+                NULLIF(TRIM(log.hu_id), ''),
+                (
+                    SELECT hu.hu_id
+                    FROM put AS p
+                    INNER JOIN handling_unit AS hu ON hu.id = p.handling_unit_id
+                    WHERE p.id = log.put_id
+                    LIMIT 1
+                ),
+                (
+                    SELECT hu.hu_id
+                    FROM compartment AS c
+                    INNER JOIN handling_unit AS hu ON hu.id = c.handling_unit_id
+                    WHERE c.serial_number = log.entity_number
+                      AND c.status = 'OCCUPIED'
+                    ORDER BY c.id DESC
+                    LIMIT 1
+                ),
+                (
+                    SELECT hu.hu_id
+                    FROM put AS p
+                    INNER JOIN handling_unit AS hu ON hu.id = p.handling_unit_id
+                    WHERE p.serial_number = log.entity_number
+                    ORDER BY p.id DESC
+                    LIMIT 1
+                )
+            )
+        )`;
+
+        const slotLookupSql = `(
+            COALESCE(
+                log.compartment_number,
+                (
+                    SELECT c.compartment_number
+                    FROM put AS p
+                    INNER JOIN compartment AS c ON c.id = p.compartment_id
+                    WHERE p.id = log.put_id
+                    LIMIT 1
+                ),
+                (
+                    SELECT c.compartment_number
+                    FROM compartment AS c
+                    WHERE c.serial_number = log.entity_number
+                      AND c.status = 'OCCUPIED'
+                    ORDER BY c.id DESC
+                    LIMIT 1
+                ),
+                (
+                    SELECT c.compartment_number
+                    FROM put AS p
+                    INNER JOIN compartment AS c ON c.id = p.compartment_id
+                    WHERE p.serial_number = log.entity_number
+                    ORDER BY p.id DESC
+                    LIMIT 1
+                )
+            )
+        )`;
+
         const where = {
             status: 'FAILED'
         };
@@ -444,10 +541,20 @@ exports.getInvalidScans = asyncHandler(async (req, res) => {
 
         if (search && search.trim()) {
             const term = search.trim();
-            where[Op.or] = [
+            const slotSearchMatch = term.match(/^#?(\d+)$/);
+            const orConditions = [
                 { entity_number: { [likeOp]: `%${term}%` } },
-                { message: { [likeOp]: `%${term}%` } }
+                { message: { [likeOp]: `%${term}%` } },
+                { hu_id: { [likeOp]: `%${term}%` } },
+                db.sequelize.where(db.sequelize.literal(binLookupSql), { [likeOp]: `%${term}%` }),
             ];
+            if (slotSearchMatch) {
+                const slotNum = parseInt(slotSearchMatch[1], 10);
+                if (Number.isInteger(slotNum) && slotNum > 0 && slotNum <= 1000) {
+                    orConditions.push({ compartment_number: slotNum });
+                }
+            }
+            where[Op.or] = orConditions;
         }
 
         if (startDate || endDate) {
@@ -486,7 +593,7 @@ exports.getInvalidScans = asyncHandler(async (req, res) => {
 
         const { rows, count } = await db.log.findAndCountAll({
             where,
-            order: safeOrder([sort, order], ['id', 'entity_number', 'activity', 'log_date_time'], 'id', 'DESC'),
+            order: safeOrder([sort, order], ['id', 'entity_number', 'hu_id', 'compartment_number', 'activity', 'log_date_time'], 'id', 'DESC'),
             ...(limit ? { limit, offset } : {}),
             attributes: {
                 include: [
@@ -510,8 +617,23 @@ exports.getInvalidScans = asyncHandler(async (req, res) => {
                     ],
                     [db.sequelize.literal(resolvedExistsSql), 'resolved_later'],
                     [db.sequelize.literal(resolvedAtSql), 'resolved_at'],
+                    [db.sequelize.literal(binLookupSql), 'resolved_hu_id'],
+                    [db.sequelize.literal(slotLookupSql), 'resolved_compartment_number'],
                 ],
             }
+        });
+
+        const formattedRows = rows.map((r) => {
+            const json = typeof r.toJSON === 'function' ? r.toJSON() : { ...r };
+            const fromMsg = extractBinSlotFromMessage(json.message);
+            json.hu_id = json.resolved_hu_id || json.hu_id || fromMsg.hu_id || null;
+            json.compartment_number =
+                json.resolved_compartment_number != null
+                    ? Number(json.resolved_compartment_number)
+                    : json.compartment_number != null
+                        ? Number(json.compartment_number)
+                        : fromMsg.compartment_number;
+            return json;
         });
 
         // Summary statistics consistent with active filters
@@ -549,7 +671,7 @@ exports.getInvalidScans = asyncHandler(async (req, res) => {
         ]);
 
         res.status(200).json({
-            data: rows,
+            data: formattedRows,
             totalItems: count,
             totalPages: isAll ? 1 : Math.ceil(count / limit) || 1,
             currentPage: isAll ? 1 : parsedPage,
