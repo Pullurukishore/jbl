@@ -1039,7 +1039,7 @@ exports.sendToKardex = asyncHandler(async (req, res) => {
 
     // Sequence number for this bin PUT order batch
     const nextSeq = (hu.put_order_seq || 0) + 1;
-    const orderNumber = `${hu.hu_id}-PUT`;
+    const orderNumber = isEmptyPut ? `${hu.hu_id}-PUT-EMPTY` : `${hu.hu_id}-PUT`;
     const totalCount = isEmptyPut ? 1 : occupiedCompartments.length;
 
     let placeholderMaterial = null;

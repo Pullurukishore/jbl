@@ -159,7 +159,9 @@ export const SendToKardexModal: React.FC<SendToKardexModalProps> = ({
     (resolvedIsEmpty ? 1 : occupiedCompartments.length);
 
   const resolvedOrderNumber =
-    sendResult?.orderNumber || sendResult?.orderRange || `${hu.hu_id}-PUT`;
+    sendResult?.orderNumber ||
+    sendResult?.orderRange ||
+    (resolvedIsEmpty ? `${hu.hu_id}-PUT-EMPTY` : `${hu.hu_id}-PUT`);
 
   const handleCopyFileName = () => {
     navigator.clipboard.writeText(resolvedFileName);
@@ -614,7 +616,7 @@ export const SendToKardexModal: React.FC<SendToKardexModalProps> = ({
                 <div style={{ fontSize: '12.5px', color: '#0c4a6e', lineHeight: 1.45 }}>
                   <strong>Empty Bin Storage Mode (Quantity = 0):</strong> Generates a 1-line Handling Unit PUT order (
                   <code>
-                    {`${hu.hu_id}-PUT|${hu.hu_id}@1|${emptyMaterialName.trim() || defaultEmptyMaterial}|0|${hu.bin_type?.bin_name || 'CON_BINC'}||${hu.hu_id}|1`}
+                    {`${hu.hu_id}-PUT-EMPTY|${hu.hu_id}@1|${emptyMaterialName.trim() || defaultEmptyMaterial}|0|${hu.bin_type?.bin_name || 'CON_BINC'}||${hu.hu_id}|1`}
                   </code>
                   ). Kardex will create and store the empty bin without adding material stock.
                 </div>
