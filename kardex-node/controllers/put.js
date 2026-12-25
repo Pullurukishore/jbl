@@ -11,6 +11,12 @@ const { getPVStatusCheck, updateBoardHistory, getBoardHistory, getWipBySerialNum
 const { safeOrder } = require('../utils/sqlSecurity');
 const { getLockedHandlingUnitPksForOtherUsers } = require('../utils/binLock');
 const { lookupHoldSerial, getHoldSerialMetadataMap } = require('../utils/holdExcelSync');
+const {
+    importSerialMetadataBatch,
+    getSerialMetadataImportSummary,
+    getMissingSerialMetadataRows,
+    saveSerialMetadataImportSummary,
+} = require('../utils/serialMetadataImport');
 
 
 // In-memory cache for parsed PO files to eliminate redundant parsing
@@ -1812,4 +1818,69 @@ exports.downloadFile = asyncHandler(async (req, res) => {
             res.status(500).send({ error: 'Error downloading file' });
         }
     });
+});
+
+exports.getImportMetadataSummary = asyncHandler(async (req, res) => {
+    const summary = await getSerialMetadataImportSummary();
+    return res.status(200).json(summary);
+});
+
+exports.exportMissingMetadataSerials = asyncHandler(async (req, res) => {
+    const rows = await getMissingSerialMetadataRows();
+    return res.status(200).json({
+        totalCount: rows.length,
+        rows,
+    });
+});
+
+exports.importSerialMetadata = asyncHandler(async (req, res) => {
+    const {
+        rows,
+        fileName,
+        onlyFillEmpty = true,
+        requireModelMatch = false,
+        dryRun = false,
+        persistSummary = true,
+        cumulativeStats = null,
+    } = req.body || {};
+
+    const importedBy = req.user?.user_id || req.user?.first_name || 'ADMIN';
+
+    if (!dryRun && persistSummary && cumulativeStats && (!Array.isArray(rows) || rows.length === 0)) {
+        const saved = await saveSerialMetadataImportSummary({
+            fileName,
+            importedBy,
+            onlyFillEmpty: Boolean(onlyFillEmpty),
+            requireModelMatch: Boolean(requireModelMatch),
+            stats: cumulativeStats,
+        });
+        return res.status(200).json({ saved });
+    }
+
+    try {
+        const result = await importSerialMetadataBatch({
+            rows,
+            onlyFillEmpty: Boolean(onlyFillEmpty),
+            requireModelMatch: Boolean(requireModelMatch),
+            dryRun: Boolean(dryRun),
+            fileName,
+            importedBy,
+            persistSummary: Boolean(persistSummary) && !cumulativeStats,
+        });
+
+        if (!dryRun && persistSummary && cumulativeStats) {
+            await saveSerialMetadataImportSummary({
+                fileName,
+                importedBy,
+                onlyFillEmpty: Boolean(onlyFillEmpty),
+                requireModelMatch: Boolean(requireModelMatch),
+                stats: cumulativeStats,
+            });
+        }
+
+        return res.status(200).json(result);
+    } catch (err) {
+        const statusCode = err?.statusCode || 500;
+        return res.status(statusCode).json({ error: err?.message || 'Failed to import serial metadata.' });
+    }
 });

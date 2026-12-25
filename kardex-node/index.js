@@ -257,6 +257,7 @@ async function startServerWithDbRetry() {
 
       // Put table indexes matching models/put.js
       await db.sequelize.query('CREATE INDEX IF NOT EXISTS idx_put_serial_number ON "put" (serial_number);').catch(() => { });
+      await db.sequelize.query('CREATE INDEX IF NOT EXISTS idx_put_serial_upper_trim ON "put" (UPPER(TRIM(serial_number)));').catch(() => { });
       await db.sequelize.query('CREATE INDEX IF NOT EXISTS idx_put_model_number ON "put" (model_number);').catch(() => { });
       await db.sequelize.query('CREATE INDEX IF NOT EXISTS idx_put_pick_status ON "put" (pick_status);').catch(() => { });
       await db.sequelize.query('CREATE INDEX IF NOT EXISTS idx_put_scanned_at ON "put" (scanned_at);').catch(() => { });
