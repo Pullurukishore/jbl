@@ -37,6 +37,7 @@ import {
   Trash2,
   Sliders,
   Loader2,
+  AlertTriangle,
 } from 'lucide-react';
 
 const DEFAULT_PAGE_SIZE = 100;
@@ -52,8 +53,9 @@ export default function HUPutPage() {
   const [totalPages, setTotalPages] = useState(1);
   const [totalItems, setTotalItems] = useState(0);
 
-  // Search
+  // Search & Hold filter
   const [searchQuery, setSearchQuery] = useState('');
+  const [onlyHoldBins, setOnlyHoldBins] = useState(false);
   const [copiedHuId, setCopiedHuId] = useState<string | null>(null);
 
   // Bin type modals for admin
@@ -97,7 +99,8 @@ export default function HUPutPage() {
     async (
       pageNum = page,
       limit = pageSize,
-      search = searchQuery
+      search = searchQuery,
+      holdOnly = onlyHoldBins
     ) => {
       try {
         setLoading(true);
@@ -108,6 +111,9 @@ export default function HUPutPage() {
 
         if (search.trim()) {
           body.search = search.trim();
+        }
+        if (holdOnly) {
+          body.has_hold = true;
         }
 
         const res = await apiPost<HUListResponse>('/hu/list', body);
@@ -125,7 +131,7 @@ export default function HUPutPage() {
         setLoading(false);
       }
     },
-    [page, pageSize, searchQuery]
+    [page, pageSize, searchQuery, onlyHoldBins]
   );
 
   useEffect(() => {
@@ -133,7 +139,7 @@ export default function HUPutPage() {
       router.replace('/error/403');
       return;
     }
-    fetchHUs(1, pageSize, searchQuery);
+    fetchHUs(1, pageSize, searchQuery, onlyHoldBins);
   }, [authLoading, canPut, router]);
 
   useEffect(() => {
@@ -198,13 +204,13 @@ export default function HUPutPage() {
     }
   };
 
-  // Debounced search
+  // Debounced search & hold toggle
   useEffect(() => {
     const timer = setTimeout(() => {
-      fetchHUs(1, pageSize, searchQuery);
+      fetchHUs(1, pageSize, searchQuery, onlyHoldBins);
     }, 250);
     return () => clearTimeout(timer);
-  }, [searchQuery, pageSize]);
+  }, [searchQuery, pageSize, onlyHoldBins]);
 
   const handleCopyId = (huId: string, e: React.MouseEvent) => {
     e.stopPropagation();
@@ -1282,6 +1288,20 @@ export default function HUPutPage() {
           </form>
 
           <div className="search-meta-cluster">
+            <button
+              type="button"
+              onClick={() => setOnlyHoldBins((prev) => !prev)}
+              className={`btn btn-sm fw-bold d-inline-flex align-items-center gap-1.5 ${
+                onlyHoldBins ? 'btn-danger text-white' : 'btn-outline-danger'
+              }`}
+              style={{ borderRadius: '8px', fontSize: '12px', padding: '6px 12px' }}
+              title="Filter bins containing HOLD serial numbers"
+            >
+              <AlertTriangle size={13} />
+              <span>
+                Hold Bins{stats.holdBins !== undefined ? ` (${stats.holdBins})` : ''}
+              </span>
+            </button>
             {isAdmin && (
               <Link
                 href="/app/bins"
@@ -1318,37 +1338,43 @@ export default function HUPutPage() {
             <table className="hu-singleline-table">
               <thead>
                 <tr>
-                  <th style={{ width: '18%' }}>
+                  <th style={{ width: '16%' }}>
                     <div className="d-flex align-items-center gap-1.5">
                       <Barcode size={14} className="text-primary" />
                       <span>Handling Unit</span>
                     </div>
                   </th>
-                  <th style={{ width: '25%' }}>
+                  <th style={{ width: '21%' }}>
                     <div className="d-flex align-items-center gap-1.5">
                       <Layers size={14} className="text-slate-600" />
                       <span>Bin Spec & PPS</span>
                     </div>
                   </th>
-                  <th style={{ width: '22%' }}>
+                  <th style={{ width: '20%' }}>
                     <div className="d-flex align-items-center gap-1.5">
                       <Activity size={14} className="text-emerald-600" />
                       <span>Compartment Load</span>
                     </div>
                   </th>
-                  <th style={{ width: '12%' }}>
+                  <th style={{ width: '16%' }}>
+                    <div className="d-flex align-items-center gap-1.5">
+                      <AlertTriangle size={14} className="text-danger" />
+                      <span>Hold Serials</span>
+                    </div>
+                  </th>
+                  <th style={{ width: '10%' }}>
                     <div className="d-flex align-items-center gap-1.5">
                       <CheckCircle2 size={14} className="text-slate-600" />
                       <span>Fill Status</span>
                     </div>
                   </th>
-                  <th style={{ width: '11%' }}>
+                  <th style={{ width: '9%' }}>
                     <div className="d-flex align-items-center gap-1.5">
                       <Clock size={14} className="text-slate-600" />
                       <span>Last Activity</span>
                     </div>
                   </th>
-                  <th style={{ width: '12%', textAlign: 'right' }}>
+                  <th style={{ width: '8%', textAlign: 'right' }}>
                     <div className="d-flex align-items-center justify-content-end gap-1.5">
                       <Zap size={14} className="text-amber-600" />
                       <span>Actions</span>
@@ -1487,6 +1513,52 @@ export default function HUPutPage() {
                             {pct}%
                           </span>
                         </div>
+                      </td>
+
+                      {/* Fill Status */}
+                      <td style={{ whiteSpace: 'normal', minWidth: '170px' }}>
+                        {(hu.holdSerials || []).length > 0 ? (
+                          <div className="d-flex flex-column gap-1">
+                            <span
+                              className="badge bg-danger text-white align-self-start d-inline-flex align-items-center gap-1"
+                              style={{ fontSize: '10.5px', fontWeight: 800 }}
+                            >
+                              <AlertTriangle size={11} />
+                              {hu.holdSerials!.length} HOLD
+                            </span>
+                            <div className="d-flex flex-wrap gap-1">
+                              {hu.holdSerials!.slice(0, 2).map((hs) => (
+                                <Link
+                                  key={hs.serial_number}
+                                  href={`/app/bins/${encodeURIComponent(hu.hu_id)}`}
+                                  className="badge font-monospace text-decoration-none"
+                                  style={{
+                                    background: '#fef2f2',
+                                    color: '#991b1b',
+                                    border: '1px solid #fca5a5',
+                                    fontSize: '10.5px',
+                                    fontWeight: 700,
+                                  }}
+                                  title={`${hs.serial_number}${hs.compartment_number ? ` (Slot #${hs.compartment_number})` : ''}${hs.hold_reason ? ` — ${hs.hold_reason}` : ''}`}
+                                >
+                                  {hs.compartment_number ? `#${hs.compartment_number} ` : ''}
+                                  {hs.serial_number}
+                                </Link>
+                              ))}
+                              {hu.holdSerials!.length > 2 && (
+                                <span
+                                  className="badge bg-light text-danger border border-danger-subtle"
+                                  style={{ fontSize: '10px', fontWeight: 700 }}
+                                  title={hu.holdSerials!.map((s) => `${s.serial_number}: ${s.hold_reason || 'Hold'}`).join('\n')}
+                                >
+                                  +{hu.holdSerials!.length - 2} more
+                                </span>
+                              )}
+                            </div>
+                          </div>
+                        ) : (
+                          <span className="text-muted" style={{ fontSize: '12px' }}>—</span>
+                        )}
                       </td>
 
                       {/* Fill Status */}

@@ -50,6 +50,8 @@ export const ScanPickModal: React.FC<ScanPickModalProps> = ({
     compartmentNumber: number;
     model: string;
     remaining: number;
+    isHold?: boolean;
+    holdReason?: string | null;
   } | null>(null);
 
   const inputRef = useRef<HTMLInputElement>(null);
@@ -162,6 +164,8 @@ export const ScanPickModal: React.FC<ScanPickModalProps> = ({
               compartmentNumber: compNum,
               model: modelNum,
               remaining: Math.max(0, remaining),
+              isHold: Boolean(data.is_hold),
+              holdReason: data.hold_reason || null,
             });
 
             onSuccess(cleanSerial, remaining);
@@ -380,6 +384,14 @@ export const ScanPickModal: React.FC<ScanPickModalProps> = ({
                   <span className="text-muted">Model Number:</span>{' '}
                   <strong className="text-dark">{completedData.model}</strong>
                 </div>
+                {completedData.isHold && (
+                  <div className="col-12 mt-1">
+                    <span className="badge bg-danger me-2">HOLD ALLOWED IN PICK</span>
+                    {completedData.holdReason && (
+                      <span className="text-danger fw-semibold">Reason: {completedData.holdReason}</span>
+                    )}
+                  </div>
+                )}
               </div>
             </div>
 

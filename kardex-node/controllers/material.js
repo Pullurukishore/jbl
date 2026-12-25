@@ -328,6 +328,8 @@ exports.getMaterialDetails = asyncHandler(async (req, res) => {
                     family_text: p.family_text || null,
                     compartment_number: p.compartment?.compartment_number || 'N/A',
                     pick_status: p.pick_status,
+                    hold_reason: p.hold_reason || null,
+                    hold_source: p.hold_source || null,
                     pv_status: p.pv_status
                 });
             }
@@ -364,6 +366,8 @@ exports.getMaterialDetails = asyncHandler(async (req, res) => {
                 pv_status: p.pv_status,
                 process_status: p.process_status,
                 pick_status: p.pick_status,
+                hold_reason: p.hold_reason || null,
+                hold_source: p.hold_source || null,
                 scanned_by: p.scanned_by,
                 scanned_at: p.scanned_at,
                 birth_date: p.birth_date,
@@ -442,6 +446,8 @@ exports.getMaterialSerials = asyncHandler(async (req, res) => {
             pv_status: p.pv_status,
             process_status: p.process_status,
             pick_status: p.pick_status,
+            hold_reason: p.hold_reason || null,
+            hold_source: p.hold_source || null,
             scanned_by: p.scanned_by,
             scanned_at: p.scanned_at,
             birth_date: p.birth_date,

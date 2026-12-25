@@ -10,7 +10,7 @@ import { HandlingUnit, Compartment } from '@/types/hu';
 import { HUStatusBadge } from '@/components/bins/HUStatusBadge';
 import { StorageStatusBadge } from '@/components/bins/StorageStatusBadge';
 import { CompartmentGrid } from '@/components/bins/CompartmentGrid';
-import { ScanModal } from '@/components/dashboard/ScanModal';
+import { ScanModal, PutScanHoldInfo } from '@/components/dashboard/ScanModal';
 import { SendToKardexModal } from '@/components/bins/SendToKardexModal';
 import { Modal } from '@/components/shared/Modal';
 import { Loader } from '@/components/shared/Loader';
@@ -52,7 +52,8 @@ export default function HUDetailPage({ params }: HUDetailPageProps) {
   const [copiedId, setCopiedId] = useState(false);
 
   // Filters for bin compartments
-  const [filterMode, setFilterMode] = useState<'ALL' | 'EMPTY' | 'OCCUPIED'>('ALL');
+  const [filterMode, setFilterMode] = useState<'ALL' | 'EMPTY' | 'OCCUPIED' | 'HOLD'>('ALL');
+  const [inspectedComp, setInspectedComp] = useState<Compartment | null>(null);
 
   // Modals & Side-by-Side Panel State
   const [selectedCompartment, setSelectedCompartment] = useState<number | null>(null);
@@ -148,7 +149,7 @@ export default function HUDetailPage({ params }: HUDetailPageProps) {
     }
   };
 
-  const handleScanSuccess = (scannedSerial?: string) => {
+  const handleScanSuccess = (scannedSerial?: string, holdInfo?: PutScanHoldInfo) => {
     // 1. Immediately update UI state optimistically (0ms update - no reload needed)
     const currentTarget =
       selectedCompartment ||
@@ -164,6 +165,14 @@ export default function HUDetailPage({ params }: HUDetailPageProps) {
               ...c,
               status: 'OCCUPIED' as const,
               serial_number: scannedSerial || c.serial_number || 'OCCUPIED',
+              put: {
+                ...(c.put || {}),
+                serial_number: scannedSerial || c.serial_number || 'OCCUPIED',
+                pick_status: holdInfo?.isHold ? 'HOLD' : 'AVAILABLE',
+                hold_reason: holdInfo?.holdReason ?? null,
+                hold_source: holdInfo?.holdSource ?? null,
+                hold_type: holdInfo?.holdType ?? null,
+              },
             };
           }
           return c;
@@ -212,6 +221,7 @@ export default function HUDetailPage({ params }: HUDetailPageProps) {
     return compartments.filter((c) => {
       if (filterMode === 'EMPTY' && c.status !== 'EMPTY') return false;
       if (filterMode === 'OCCUPIED' && c.status !== 'OCCUPIED') return false;
+      if (filterMode === 'HOLD' && !(c.status === 'OCCUPIED' && c.put?.pick_status === 'HOLD')) return false;
       return true;
     });
   }, [compartments, filterMode]);
@@ -244,6 +254,8 @@ export default function HUDetailPage({ params }: HUDetailPageProps) {
     c.status === 'OCCUPIED' && !isSlotPicked(c);
 
   const occupiedCompartments = compartments.filter(isSlotOccupied);
+  const holdCompartments = occupiedCompartments.filter((c) => c.put?.pick_status === 'HOLD');
+  const holdCount = holdCompartments.length;
   const occupiedCount = occupiedCompartments.length;
   const pickedCount = compartments.filter(isSlotPicked).length;
   const totalCount = compartments.length;
@@ -838,7 +850,11 @@ export default function HUDetailPage({ params }: HUDetailPageProps) {
               <div className="legend-group">
                 <span className="legend-item">
                   <span className="legend-indicator" style={{ background: '#22c55e' }} />
-                  Occupied ({occupiedCount})
+                  Occupied ({occupiedCount - holdCount})
+                </span>
+                <span className="legend-item" style={holdCount > 0 ? { color: '#b91c1c', fontWeight: 700 } : undefined}>
+                  <span className="legend-indicator" style={{ background: '#ef4444' }} />
+                  Hold ({holdCount})
                 </span>
                 <span className="legend-item">
                   <span className="legend-indicator" style={{ background: '#cbd5e1' }} />
@@ -883,9 +899,111 @@ export default function HUDetailPage({ params }: HUDetailPageProps) {
                 >
                   Occupied ({occupiedCount})
                 </button>
+                <button
+                  className={`filter-pill-btn ${filterMode === 'HOLD' ? 'active' : ''}`}
+                  onClick={() => setFilterMode('HOLD')}
+                  style={holdCount > 0 ? { color: '#b91c1c' } : undefined}
+                >
+                  Hold ({holdCount})
+                </button>
               </div>
             </div>
           </div>
+
+          {/* Hold Serials Summary Strip in Bin Put/Layout */}
+          {holdCompartments.length > 0 && (
+            <div
+              className="mb-2 px-2.5 py-2 rounded-2 d-flex align-items-center justify-content-between flex-wrap gap-2"
+              style={{
+                background: '#fef2f2',
+                border: '1.5px solid #fca5a5',
+                fontSize: '12px',
+              }}
+            >
+              <div className="d-flex align-items-center gap-2 flex-wrap">
+                <span className="badge bg-danger text-white d-inline-flex align-items-center gap-1" style={{ fontSize: '11px' }}>
+                  <AlertTriangle size={12} />
+                  {holdCompartments.length} HOLD SERIAL{holdCompartments.length > 1 ? 'S' : ''} IN BIN
+                </span>
+                {holdCompartments.map((hc) => (
+                  <button
+                    key={hc.id}
+                    type="button"
+                    onClick={() => setInspectedComp(hc)}
+                    className="badge border text-start d-inline-flex align-items-center gap-1"
+                    style={{
+                      background: '#ffffff',
+                      color: '#991b1b',
+                      borderColor: '#f87171',
+                      fontSize: '11px',
+                      fontWeight: 700,
+                      cursor: 'pointer',
+                      padding: '4px 8px',
+                    }}
+                    title={hc.put?.hold_reason || 'On Hold'}
+                  >
+                    <span className="font-monospace">
+                      #{hc.compartment_number < 10 ? `0${hc.compartment_number}` : hc.compartment_number} · {hc.serial_number || hc.put?.serial_number}
+                    </span>
+                    {hc.put?.hold_reason && (
+                      <span className="text-muted fw-normal">
+                        ({hc.put.hold_reason})
+                      </span>
+                    )}
+                  </button>
+                ))}
+              </div>
+            </div>
+          )}
+
+          {/* Selected Occupied Slot Inspector (especially useful for viewing full Hold Reason) */}
+          {inspectedComp && (
+            <div
+              className="mb-2 px-2.5 py-2 rounded-2 d-flex align-items-center justify-content-between flex-wrap gap-2"
+              style={{
+                background: inspectedComp.put?.pick_status === 'HOLD' ? '#fff1f2' : '#f8fafc',
+                border: inspectedComp.put?.pick_status === 'HOLD' ? '1.5px solid #fb7185' : '1px solid #cbd5e1',
+                fontSize: '12px',
+              }}
+            >
+              <div className="d-flex align-items-center gap-2 flex-wrap">
+                <span className="badge bg-dark font-monospace">
+                  Slot #{inspectedComp.compartment_number}
+                </span>
+                <span className="font-monospace fw-bold text-dark" style={{ fontSize: '13.5px' }}>
+                  {inspectedComp.serial_number || inspectedComp.put?.serial_number}
+                </span>
+                {inspectedComp.material_name && (
+                  <span
+                    className="badge bg-light text-dark border font-monospace fw-bold"
+                    style={{ fontSize: '12.5px' }}
+                  >
+                    {inspectedComp.material_name}
+                  </span>
+                )}
+                {inspectedComp.put?.pick_status === 'HOLD' ? (
+                  <span className="badge bg-danger">
+                    ON HOLD {inspectedComp.put?.hold_source ? `(${inspectedComp.put.hold_source})` : ''}
+                  </span>
+                ) : (
+                  <span className="badge bg-success">AVAILABLE</span>
+                )}
+                {inspectedComp.put?.hold_reason && (
+                  <span className="fw-semibold" style={{ color: '#991b1b' }}>
+                    Reason: {inspectedComp.put.hold_reason}
+                  </span>
+                )}
+              </div>
+              <button
+                type="button"
+                className="btn btn-sm btn-link p-0 text-muted"
+                onClick={() => setInspectedComp(null)}
+                title="Close slot details"
+              >
+                <X size={14} />
+              </button>
+            </div>
+          )}
 
           {/* Compartment Grid */}
           {filteredCompartments.length === 0 ? (
@@ -897,6 +1015,7 @@ export default function HUDetailPage({ params }: HUDetailPageProps) {
               <CompartmentGrid
                 compartments={filteredCompartments}
                 onSelectEmpty={isLocked ? undefined : handleSelectEmpty}
+                onSelectOccupied={(comp) => setInspectedComp((prev) => (prev?.id === comp.id ? null : comp))}
                 selectedCompartment={canPut && isScanModalOpen ? selectedCompartment : null}
                 huId={hu.hu_id}
                 binName={hu.bin_type?.bin_name || 'CON_BINC'}

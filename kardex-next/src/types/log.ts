@@ -23,6 +23,11 @@ export interface Log {
   // SSE specific
   completed?: boolean;
   success?: boolean;
+  is_hold?: boolean;
+  pick_status?: string;
+  hold_reason?: string | null;
+  hold_source?: string | null;
+  hold_type?: string | null;
 }
 
 export interface GetLogsByPartParams {

@@ -564,22 +564,15 @@ export const PickBinLayoutWorkspace: React.FC<PickBinLayoutWorkspaceProps> = ({
       const huId = activeBinState.config.huId;
       const modelFilter = (activeBinState.config.modelFilter || '').trim();
 
-      const held = activeBinState.holdItems.find(
-        (h) => h.compartment_number === comp.compartment_number
-      );
-      if (held) {
-        setSelectionNoticeByBin((prev) => ({
-          ...prev,
-          [huId]: `Slot #${comp.compartment_number} (${held.serial_number}) is ON HOLD and cannot be picked.`,
-        }));
-        return;
-      }
-
       const targetItem = activeBinState.pickableQueue.find(
         (item) => item.compartment_number === comp.compartment_number
       );
       if (targetItem) {
-        setSelectionNoticeByBin((prev) => ({ ...prev, [huId]: '' }));
+        const noticeMsg =
+          targetItem.pick_status === 'HOLD'
+            ? `Slot #${comp.compartment_number} (${targetItem.serial_number}) is ON HOLD${targetItem.hold_reason ? ` (${targetItem.hold_reason})` : ''} — Pick allowed.`
+            : '';
+        setSelectionNoticeByBin((prev) => ({ ...prev, [huId]: noticeMsg }));
         setSelectedSlotByBin((prev) => ({
           ...prev,
           [huId]: prev[huId] === comp.compartment_number ? null : comp.compartment_number,
@@ -687,16 +680,6 @@ export const PickBinLayoutWorkspace: React.FC<PickBinLayoutWorkspaceProps> = ({
             nonce: Date.now(),
           });
           return { handled: true };
-        }
-
-        const held = st.holdItems.find(
-          (h) => h.serial_number.toLowerCase() === lower
-        );
-        if (held) {
-          return {
-            handled: false,
-            message: `Serial ${held.serial_number} in ${b.huId} (Slot #${held.compartment_number}) is ON HOLD and cannot be picked.`,
-          };
         }
       }
 
@@ -1682,9 +1665,15 @@ export const PickBinLayoutWorkspace: React.FC<PickBinLayoutWorkspaceProps> = ({
                     Other Stored (
                     {Math.max(
                       0,
-                      activeBinState.totalOccupiedCount - activeBinState.pickableQueue.length
+                      activeBinState.totalOccupiedCount -
+                        activeBinState.pickableQueue.length -
+                        activeBinState.holdItems.length
                     )}
                     )
+                  </span>
+                  <span className="legend-item" style={{ color: '#b91c1c', fontWeight: 700 }}>
+                    <span className="legend-indicator" style={{ background: '#ef4444' }} />
+                    Hold ({activeBinState.holdItems.length})
                   </span>
                   <span className="legend-item">
                     <span className="legend-indicator" style={{ background: '#10b981' }} />

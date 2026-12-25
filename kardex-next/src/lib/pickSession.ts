@@ -27,6 +27,9 @@ export interface AvailableInventoryItem {
   birth_date?: string | null;
   process_status?: string | null;
   pick_status?: string | null;
+  hold_reason?: string | null;
+  hold_source?: string | null;
+  hold_type?: string | null;
   compartment_id?: number | null;
   handling_unit_id?: number | null;
   bin_lock?: BinLockInfo | null;
@@ -53,6 +56,9 @@ export interface PickPlanItem {
   birth_date?: string | null;
   process_status?: string | null;
   pick_status?: string | null;
+  hold_reason?: string | null;
+  hold_source?: string | null;
+  hold_type?: string | null;
 }
 
 export interface PickPlanBin {
@@ -162,6 +168,9 @@ export function buildPickPlanFromItems(
       birth_date: item.birth_date ?? null,
       process_status: item.process_status ?? null,
       pick_status: item.pick_status || 'AVAILABLE',
+      hold_reason: item.hold_reason ?? null,
+      hold_source: item.hold_source ?? null,
+      hold_type: item.hold_type ?? null,
     });
   }
 
@@ -195,6 +204,9 @@ export interface PickQueueItem {
   birth_date?: string | null;
   scanned_at?: string | null;
   pick_status?: string | null;
+  hold_reason?: string | null;
+  hold_source?: string | null;
+  hold_type?: string | null;
   fifoRank: number;
 }
 
@@ -214,6 +226,9 @@ interface CompartmentPutDetails {
   birth_date?: string | null;
   scanned_at?: string | null;
   pick_status?: string | null;
+  hold_reason?: string | null;
+  hold_source?: string | null;
+  hold_type?: string | null;
 }
 
 export function isLayoutBinId(huId: string | null | undefined): boolean {
@@ -268,6 +283,11 @@ export function classifyCompartments(
   }
 
   const sorted = [...matching].sort((a, b) => {
+    const aStatus = (a.put as CompartmentPutDetails | undefined)?.pick_status || 'AVAILABLE';
+    const bStatus = (b.put as CompartmentPutDetails | undefined)?.pick_status || 'AVAILABLE';
+    const aHoldRank = aStatus === 'HOLD' ? 1 : 0;
+    const bHoldRank = bStatus === 'HOLD' ? 1 : 0;
+    if (aHoldRank !== bHoldRank) return aHoldRank - bHoldRank;
     const ta = getTimeSortValue(a);
     const tb = getTimeSortValue(b);
     if (ta !== tb) return ta - tb;
@@ -286,33 +306,25 @@ export function classifyCompartments(
 
     const model = putDetails?.model_number || comp.material_name || modelFilter || 'MODEL';
     const pickStatus = putDetails?.pick_status || 'AVAILABLE';
+    const queueItem: PickQueueItem = {
+      compartment_number: comp.compartment_number,
+      serial_number: serial,
+      model_number: model,
+      revision: putDetails?.revision ?? null,
+      batch_id: putDetails?.batch_id ?? null,
+      family_text: putDetails?.family_text ?? null,
+      birth_date: putDetails?.birth_date || null,
+      scanned_at: putDetails?.scanned_at || null,
+      pick_status: pickStatus,
+      hold_reason: putDetails?.hold_reason ?? null,
+      hold_source: putDetails?.hold_source ?? null,
+      hold_type: putDetails?.hold_type ?? null,
+      fifoRank: rankCounter++,
+    };
 
+    availableList.push(queueItem);
     if (pickStatus === 'HOLD') {
-      holdList.push({
-        compartment_number: comp.compartment_number,
-        serial_number: serial,
-        model_number: model,
-        revision: putDetails?.revision ?? null,
-        batch_id: putDetails?.batch_id ?? null,
-        family_text: putDetails?.family_text ?? null,
-        birth_date: putDetails?.birth_date || null,
-        scanned_at: putDetails?.scanned_at || null,
-        pick_status: pickStatus,
-        fifoRank: 0,
-      });
-    } else {
-      availableList.push({
-        compartment_number: comp.compartment_number,
-        serial_number: serial,
-        model_number: model,
-        revision: putDetails?.revision ?? null,
-        batch_id: putDetails?.batch_id ?? null,
-        family_text: putDetails?.family_text ?? null,
-        birth_date: putDetails?.birth_date || null,
-        scanned_at: putDetails?.scanned_at || null,
-        pick_status: pickStatus,
-        fifoRank: rankCounter++,
-      });
+      holdList.push(queueItem);
     }
   }
 
@@ -420,9 +432,9 @@ export function recordLayoutSerialPickInSession(
     ...(session.pickedBins || {}),
   };
 
-  const pickablePlanSerials = targetBin.items
-    .filter((item) => item.pick_status !== 'HOLD')
-    .map((item) => item.serial_number.toUpperCase());
+  const pickablePlanSerials = targetBin.items.map((item) =>
+    item.serial_number.toUpperCase()
+  );
   const expectedTargetSerials =
     pickablePlanSerials.length > 0
       ? pickablePlanSerials

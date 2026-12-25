@@ -5,12 +5,20 @@ import { Modal } from '@/components/shared/Modal';
 import { TimelineProgress } from '@/components/shared/TimelineProgress';
 import { connectSSE, SSEConnection } from '@/lib/api';
 import { Log } from '@/types';
-import { Scan, RotateCcw, PackagePlus, CheckCircle2, AlertCircle, X, ArrowRight, Send } from 'lucide-react';
+import { Scan, RotateCcw, PackagePlus, CheckCircle2, AlertCircle, AlertTriangle, X, ArrowRight, Send } from 'lucide-react';
+
+export interface PutScanHoldInfo {
+  isHold: boolean;
+  pickStatus: string;
+  holdReason?: string | null;
+  holdSource?: string | null;
+  holdType?: string | null;
+}
 
 interface ScanModalProps {
   isOpen: boolean;
   onClose: () => void;
-  onSuccess: (serialNumber?: string) => void;
+  onSuccess: (serialNumber?: string, holdInfo?: PutScanHoldInfo) => void;
   huId?: string;
   compartmentNumber?: number | null;
   embedded?: boolean;
@@ -43,6 +51,14 @@ export const ScanModal: React.FC<ScanModalProps> = ({
   const [isProcessing, setIsProcessing] = useState(false);
   const [errorMsg, setErrorMsg] = useState('');
   const [isCompleted, setIsCompleted] = useState(false);
+  const [completedHoldInfo, setCompletedHoldInfo] = useState<PutScanHoldInfo | null>(null);
+  const [lastHoldAlert, setLastHoldAlert] = useState<{
+    serialNumber: string;
+    compartmentNumber: number | null | undefined;
+    holdReason?: string | null;
+    holdSource?: string | null;
+    holdType?: string | null;
+  } | null>(null);
   const inputRef = useRef<HTMLInputElement>(null);
   const logsEndRef = useRef<HTMLDivElement>(null);
   const sseRef = useRef<SSEConnection | null>(null);
@@ -64,6 +80,8 @@ export const ScanModal: React.FC<ScanModalProps> = ({
       setIsProcessing(false);
       setErrorMsg('');
       setIsCompleted(false);
+      setCompletedHoldInfo(null);
+      setLastHoldAlert(null);
     } else if (!isFull) {
       setTimeout(() => inputRef.current?.focus(), 100);
     }
@@ -76,6 +94,7 @@ export const ScanModal: React.FC<ScanModalProps> = ({
       setIsProcessing(false);
       setErrorMsg('');
       setIsCompleted(false);
+      setCompletedHoldInfo(null);
       if (!isFull) {
         setTimeout(() => inputRef.current?.focus(), 100);
       }
@@ -96,6 +115,8 @@ export const ScanModal: React.FC<ScanModalProps> = ({
     setIsProcessing(false);
     setErrorMsg('');
     setIsCompleted(false);
+    setCompletedHoldInfo(null);
+    setLastHoldAlert(null);
     if (!isFull) {
       setTimeout(() => inputRef.current?.focus(), 50);
     }
@@ -109,6 +130,7 @@ export const ScanModal: React.FC<ScanModalProps> = ({
     setLogs([]);
     setErrorMsg('');
     setIsCompleted(false);
+    setCompletedHoldInfo(null);
 
     const queryParams = new URLSearchParams();
     if (huId) queryParams.append('hu_id', huId);
@@ -148,11 +170,29 @@ export const ScanModal: React.FC<ScanModalProps> = ({
               data.success === true);
 
           if (isFinished) {
+            const isHoldSerial = Boolean(data.is_hold || data.pick_status === 'HOLD');
+            const holdInfo: PutScanHoldInfo = {
+              isHold: isHoldSerial,
+              pickStatus: data.pick_status || (isHoldSerial ? 'HOLD' : 'AVAILABLE'),
+              holdReason: data.hold_reason || null,
+              holdSource: data.hold_source || null,
+              holdType: data.hold_type || null,
+            };
             setIsProcessing(false);
             setIsCompleted(true);
+            setCompletedHoldInfo(holdInfo);
+            if (isHoldSerial) {
+              setLastHoldAlert({
+                serialNumber: serialNumber.trim(),
+                compartmentNumber,
+                holdReason: holdInfo.holdReason,
+                holdSource: holdInfo.holdSource,
+                holdType: holdInfo.holdType,
+              });
+            }
             sseRef.current?.close();
             sseRef.current = null;
-            onSuccess(serialNumber.trim());
+            onSuccess(serialNumber.trim(), holdInfo);
           }
         }
       },
@@ -497,17 +537,73 @@ export const ScanModal: React.FC<ScanModalProps> = ({
         </form>
       )}
 
+      {/* Persistent Last Hold Serial Alert (survives auto-advance to next empty slot) */}
+      {lastHoldAlert && (
+        <div
+          className="p-2 rounded-3 d-flex align-items-start gap-2"
+          style={{
+            background: '#fef2f2',
+            border: '1.5px solid #f87171',
+            color: '#991b1b',
+            fontSize: '12px',
+          }}
+        >
+          <AlertTriangle size={18} className="text-danger flex-shrink-0 mt-0.5" />
+          <div style={{ minWidth: 0, flex: 1 }}>
+            <div className="fw-bold d-flex align-items-center justify-content-between gap-1 flex-wrap">
+              <span>HOLD Serial Allowed in PUT</span>
+              <span className="badge bg-danger text-white" style={{ fontSize: '10px' }}>
+                {lastHoldAlert.holdSource || 'HOLD'}
+                {lastHoldAlert.compartmentNumber ? ` · Slot #${lastHoldAlert.compartmentNumber}` : ''}
+              </span>
+            </div>
+            <div className="font-monospace fw-bold text-dark mt-0.5" style={{ fontSize: '12.5px' }}>
+              {lastHoldAlert.serialNumber}
+            </div>
+            {lastHoldAlert.holdReason && (
+              <div className="mt-0.5" style={{ fontSize: '11.5px', color: '#7f1d1d' }}>
+                <strong>Reason:</strong> {lastHoldAlert.holdReason}
+              </div>
+            )}
+          </div>
+          <button
+            type="button"
+            className="btn btn-link p-0 text-danger"
+            onClick={() => setLastHoldAlert(null)}
+            title="Dismiss hold notice"
+          >
+            <X size={14} />
+          </button>
+        </div>
+      )}
+
       {/* Success Banner */}
       {isCompleted && (
-        <div className="success-banner">
+        <div
+          className="success-banner"
+          style={
+            completedHoldInfo?.isHold
+              ? { background: '#fff7ed', borderColor: '#fb923c' }
+              : undefined
+          }
+        >
           <div className="success-meta">
-            <CheckCircle2 size={24} className="text-success flex-shrink-0" />
+            {completedHoldInfo?.isHold ? (
+              <AlertTriangle size={24} className="text-danger flex-shrink-0" />
+            ) : (
+              <CheckCircle2 size={24} className="text-success flex-shrink-0" />
+            )}
             <div>
               <div className="fw-bold text-dark" style={{ fontSize: '13.5px' }}>
-                PUT Process Completed Successfully!
+                {completedHoldInfo?.isHold
+                  ? 'PUT Completed (Stored as ON HOLD)'
+                  : 'PUT Process Completed Successfully!'}
               </div>
-              <div style={{ fontSize: '12px', color: '#15803d' }}>
-                Serial <span className="fw-bold">{serialNumber}</span> verified and processed successfully.
+              <div style={{ fontSize: '12px', color: completedHoldInfo?.isHold ? '#9a3412' : '#15803d' }}>
+                Serial <span className="fw-bold font-monospace">{serialNumber}</span>{' '}
+                {completedHoldInfo?.isHold
+                  ? `allowed in PUT and flagged ON HOLD${completedHoldInfo.holdReason ? `: ${completedHoldInfo.holdReason}` : '.'}`
+                  : 'verified and processed successfully.'}
               </div>
             </div>
           </div>

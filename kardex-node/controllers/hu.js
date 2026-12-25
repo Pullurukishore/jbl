@@ -7,6 +7,7 @@ const uuid4 = require('uuid4');
 const moment = require('moment');
 const { getBoardHistory, getPVStatusCheck, getWipBySerialNumber, updateBoardHistory, extractBoardMetadata } = require('../utils/api-call');
 const { APP_SETTING_KEYS, DEFAULT_APP_SETTINGS, getAppSetting, setAppSetting } = require('../utils/appSettings');
+const { lookupHoldSerial } = require('../utils/holdExcelSync');
 
 const EMPTY_BIN_MATERIAL_SETTING_KEY = APP_SETTING_KEYS.EMPTY_BIN_MATERIAL;
 const DEFAULT_EMPTY_BIN_MATERIAL = DEFAULT_APP_SETTINGS[EMPTY_BIN_MATERIAL_SETTING_KEY];
@@ -576,7 +577,7 @@ exports.updateEmptyBinMaterial = asyncHandler(async (req, res) => {
 // POST /list  (paginated)
 // ─────────────────────────────────────────────────────────────────────────────
 exports.getAllHUs = asyncHandler(async (req, res) => {
-    const { page = 1, size = 20, search = '', hu_status, storage_status, vlm_name } = req.body;
+    const { page = 1, size = 20, search = '', hu_status, storage_status, vlm_name, has_hold } = req.body;
     const where = {};
     if (hu_status) {
         if (Array.isArray(hu_status)) where.hu_status = { [Op.in]: hu_status };
@@ -593,6 +594,39 @@ exports.getAllHUs = asyncHandler(async (req, res) => {
             where.vlm_name = String(vlm_name).trim().toUpperCase();
         }
     }
+    if (has_hold === true || has_hold === 'true') {
+        const holdHuRows = await db.put.findAll({
+            attributes: [[db.sequelize.fn('DISTINCT', db.sequelize.col('handling_unit_id')), 'handling_unit_id']],
+            where: {
+                pick_status: 'HOLD',
+                pick_id: null,
+                handling_unit_id: { [Op.ne]: null }
+            },
+            raw: true
+        });
+        const holdHuIds = holdHuRows.map((r) => r.handling_unit_id).filter(Boolean);
+        if (holdHuIds.length === 0) {
+            return res.status(200).json({
+                data: [],
+                totalItems: 0,
+                totalPages: 1,
+                page: parseInt(page, 10),
+                vlmCounts: [],
+                stats: {
+                    total: await db.handling_unit.count().catch(() => 0),
+                    inKardex: await db.handling_unit.count({ where: { storage_status: 'IN_KARDEX' } }).catch(() => 0),
+                    draft: await db.handling_unit.count({ where: { storage_status: 'DRAFT' } }).catch(() => 0),
+                    outsideKardex: await db.handling_unit.count({ where: { storage_status: 'OUTSIDE_KARDEX' } }).catch(() => 0),
+                    empty: await db.handling_unit.count({ where: { hu_status: 'EMPTY' } }).catch(() => 0),
+                    partial: await db.handling_unit.count({ where: { hu_status: 'PARTIALLY_FILLED' } }).catch(() => 0),
+                    full: await db.handling_unit.count({ where: { hu_status: 'FULL' } }).catch(() => 0),
+                    holdUnits: 0,
+                    holdBins: 0,
+                }
+            });
+        }
+        where.id = { [Op.in]: holdHuIds };
+    }
     if (search && search.trim()) {
         const likeOp = Op.iLike || Op.like;
         const term = `%${search.trim()}%`;
@@ -606,7 +640,7 @@ exports.getAllHUs = asyncHandler(async (req, res) => {
     const offset = (page - 1) * size;
     const limit = parseInt(size, 10);
 
-    const [{ rows, count }, inKardexCount, draftCount, outsideKardexCount, emptyCount, partialCount, fullCount, totalAll, vlmRows] = await Promise.all([
+    const [{ rows, count }, inKardexCount, draftCount, outsideKardexCount, emptyCount, partialCount, fullCount, totalAll, vlmRows, holdUnitCount, holdBinRows] = await Promise.all([
         db.handling_unit.findAndCountAll({
             where,
             include: huIncludes(),
@@ -630,8 +664,55 @@ exports.getAllHUs = asyncHandler(async (req, res) => {
             where: { vlm_name: { [Op.ne]: null } },
             group: ['vlm_name'],
             raw: true
+        }).catch(() => []),
+        db.put.count({ where: { pick_status: 'HOLD', pick_id: null, handling_unit_id: { [Op.ne]: null } } }).catch(() => 0),
+        db.put.findAll({
+            attributes: [[db.sequelize.fn('DISTINCT', db.sequelize.col('handling_unit_id')), 'handling_unit_id']],
+            where: { pick_status: 'HOLD', pick_id: null, handling_unit_id: { [Op.ne]: null } },
+            raw: true
         }).catch(() => [])
     ]);
+
+    const pageHuIds = rows.map((r) => r.id).filter(Boolean);
+    const holdByHuId = new Map();
+    if (pageHuIds.length > 0) {
+        const holdPuts = await db.put.findAll({
+            attributes: ['handling_unit_id', 'serial_number', 'model_number', 'hold_reason', 'hold_source', 'hold_type'],
+            where: {
+                handling_unit_id: { [Op.in]: pageHuIds },
+                pick_status: 'HOLD',
+                pick_id: null
+            },
+            include: [{ model: db.compartment, attributes: ['compartment_number'], required: false }],
+            order: [['id', 'ASC']],
+            raw: true,
+            nest: true
+        }).catch(() => []);
+
+        for (const hp of holdPuts) {
+            if (!holdByHuId.has(hp.handling_unit_id)) {
+                holdByHuId.set(hp.handling_unit_id, []);
+            }
+            holdByHuId.get(hp.handling_unit_id).push({
+                serial_number: hp.serial_number,
+                model_number: hp.model_number || null,
+                compartment_number: hp.compartment?.compartment_number ?? null,
+                hold_reason: hp.hold_reason || null,
+                hold_source: hp.hold_source || null,
+                hold_type: hp.hold_type || null,
+            });
+        }
+    }
+
+    const enrichedRows = rows.map((hu) => {
+        const plain = typeof hu.get === 'function' ? hu.get({ plain: true }) : hu;
+        const holdSerials = holdByHuId.get(plain.id) || [];
+        return {
+            ...plain,
+            holdCount: holdSerials.length,
+            holdSerials,
+        };
+    });
 
     const vlmCounts = vlmRows
         .filter((r) => r.vlm_name)
@@ -639,7 +720,7 @@ exports.getAllHUs = asyncHandler(async (req, res) => {
         .sort((a, b) => a.vlm.localeCompare(b.vlm, undefined, { numeric: true }));
 
     return res.status(200).json({
-        data: rows,
+        data: enrichedRows,
         totalItems: count,
         totalPages: Math.ceil(count / size),
         page: parseInt(page, 10),
@@ -651,7 +732,9 @@ exports.getAllHUs = asyncHandler(async (req, res) => {
             outsideKardex: outsideKardexCount,
             empty: emptyCount,
             partial: partialCount,
-            full: fullCount
+            full: fullCount,
+            holdUnits: holdUnitCount,
+            holdBins: holdBinRows.length
         }
     });
 });
@@ -928,17 +1011,28 @@ exports.scanCompartment = asyncHandler(async (req, res) => {
         // ── 6. FIND_MODEL – WIP lookup ────────────────────────────────────
         sendEvent({ entity_number: serialNumber, activity: 'FIND_MODEL', status: 'IN_PROGRESS', message: 'Fetching model number from MES...', completed: false });
 
-        const wipResponse = await getWipBySerialNumber(serialNumber);
+        const [wipResponse, excelHold] = await Promise.all([
+            getWipBySerialNumber(serialNumber),
+            lookupHoldSerial(serialNumber, { refreshIfStale: true }),
+        ]);
         if (wipResponse?.isError) {
             sendEvent({ entity_number: serialNumber, activity: 'FIND_MODEL', status: 'FAILED', message: `Get WIP By Serial Api Failed. ${wipResponse?.error?.message ? `(${wipResponse?.error?.message})` : ''}` });
             return res.end();
         }
 
-        const isOnHold = wipResponse.data?.CurrentlyOnHold;
-        if (isOnHold) {
-            sendEvent({ entity_number: serialNumber, activity: 'FIND_MODEL', status: 'FAILED', message: 'Serial Number is On Hold.' });
-            return res.end();
-        }
+        const isMesHold = Boolean(wipResponse.data?.CurrentlyOnHold);
+        const isExcelHold = Boolean(excelHold?.isHold);
+        const isOnHold = isMesHold || isExcelHold;
+        const holdSource = isExcelHold && isMesHold ? 'EXCEL+MES' : isExcelHold ? 'EXCEL' : isMesHold ? 'MES' : null;
+        const holdReason = isExcelHold
+            ? (excelHold.holdReason || 'On Hold in Excel')
+            : isMesHold
+                ? 'Serial Number is On Hold in MES'
+                : null;
+        const holdExcelStatus = excelHold ? (excelHold.holdStatus || null) : null;
+        const holdType = isExcelHold ? (excelHold.holdType || null) : null;
+        const holdFileName = excelHold ? (excelHold.sourceFile || null) : null;
+        const targetPickStatus = isOnHold ? 'HOLD' : 'AVAILABLE';
 
         const modelNumber = wipResponse.data?.Part_Number
             || wipResponse.data?.PartNumber
@@ -947,7 +1041,19 @@ exports.scanCompartment = asyncHandler(async (req, res) => {
             || serialNumber;
         const boardMeta = extractBoardMetadata(historyData, birthProcess, wipResponse?.data);
 
-        sendEvent({ entity_number: serialNumber, activity: 'FIND_MODEL', status: 'SUCCESS', model_number: modelNumber, completed: true });
+        sendEvent({
+            entity_number: serialNumber,
+            activity: 'FIND_MODEL',
+            status: 'SUCCESS',
+            model_number: modelNumber,
+            is_hold: isOnHold,
+            pick_status: targetPickStatus,
+            hold_reason: holdReason,
+            hold_source: holdSource,
+            hold_type: holdType,
+            message: isOnHold ? `HOLD serial allowed (${holdSource}): ${holdReason}` : undefined,
+            completed: true
+        });
 
         // ── 7. ALLOCATE ───────────────────────────────────────────────────
         sendEvent({ entity_number: serialNumber, activity: 'ALLOCATE', status: 'IN_PROGRESS', message: `Updating MES Kanban history to ${testProcess}...`, completed: false });
@@ -982,20 +1088,52 @@ exports.scanCompartment = asyncHandler(async (req, res) => {
             allocated_by: req.user?.user_id || 'SYSTEM'
         });
 
-        const putRecord = await db.put.create({
-            serial_number: serialNumber,
-            birth_date: birthProcess?.StartDateTime ? new Date(birthProcess.StartDateTime) : null,
-            pv_status: pvStatus,
-            process_status: testProcess,
-            model_number: modelNumber,
-            revision: boardMeta.revision,
-            batch_id: boardMeta.batch_id,
-            family_text: boardMeta.family_text,
-            pick_status: 'AVAILABLE',
-            scanned_by: req.user?.user_id || 'SYSTEM',
-            handling_unit_id: hu.id,
-            compartment_id: compartment.id
-        });
+        let putRecord = null;
+        if (existingPut?.id && existingPut.pick_status !== 'PICKED') {
+            await existingPut.update({
+                serial_number: serialNumber,
+                birth_date: birthProcess?.StartDateTime ? new Date(birthProcess.StartDateTime) : existingPut.birth_date,
+                pv_status: pvStatus,
+                process_status: testProcess,
+                model_number: modelNumber,
+                revision: boardMeta.revision || existingPut.revision,
+                batch_id: boardMeta.batch_id || existingPut.batch_id,
+                family_text: boardMeta.family_text || existingPut.family_text,
+                pick_status: targetPickStatus,
+                hold_reason: holdReason,
+                hold_source: holdSource,
+                hold_excel_status: holdExcelStatus,
+                hold_type: holdType,
+                hold_file_name: holdFileName,
+                hold_updated_at: isOnHold || excelHold ? new Date() : null,
+                scanned_by: req.user?.user_id || 'SYSTEM',
+                scanned_at: new Date(),
+                handling_unit_id: hu.id,
+                compartment_id: compartment.id
+            });
+            putRecord = existingPut;
+        } else {
+            putRecord = await db.put.create({
+                serial_number: serialNumber,
+                birth_date: birthProcess?.StartDateTime ? new Date(birthProcess.StartDateTime) : null,
+                pv_status: pvStatus,
+                process_status: testProcess,
+                model_number: modelNumber,
+                revision: boardMeta.revision,
+                batch_id: boardMeta.batch_id,
+                family_text: boardMeta.family_text,
+                pick_status: targetPickStatus,
+                hold_reason: holdReason,
+                hold_source: holdSource,
+                hold_excel_status: holdExcelStatus,
+                hold_type: holdType,
+                hold_file_name: holdFileName,
+                hold_updated_at: isOnHold || excelHold ? new Date() : null,
+                scanned_by: req.user?.user_id || 'SYSTEM',
+                handling_unit_id: hu.id,
+                compartment_id: compartment.id
+            });
+        }
 
         const newHuStatus = await recalcHUStatus(hu.id);
 
@@ -1006,8 +1144,17 @@ exports.scanCompartment = asyncHandler(async (req, res) => {
             entity_number: serialNumber,
             activity: 'COMPLETE',
             status: 'SUCCESS',
-            message: 'Compartment allocated successfully.',
+            message: isOnHold
+                ? `HOLD Serial ${serialNumber} allowed and allocated to compartment #${compartment.compartment_number} (${holdReason}).`
+                : 'Compartment allocated successfully.',
             completed: true,
+            is_hold: isOnHold,
+            pick_status: targetPickStatus,
+            hold_reason: holdReason,
+            hold_source: holdSource,
+            hold_type: holdType,
+            material_name: modelNumber,
+            model_number: modelNumber,
             compartment: updatedCompartment,
             put: putRecord,
             hu_status: newHuStatus
@@ -1507,6 +1654,19 @@ exports.pickCompartment = asyncHandler(async (req, res) => {
     const pickProcessStep = process.env.KanbanOutProcessStep || 'KANBAN-OUT';
 
     const putRecord = await db.put.findOne({ where: { compartment_id: compartment.id } });
+    const excelHold = serialNumber ? await lookupHoldSerial(serialNumber, { refreshIfStale: true }) : null;
+    const isCompHold = putRecord?.pick_status === 'HOLD' || Boolean(excelHold?.isHold);
+    const compHoldReason = isCompHold ? (excelHold?.holdReason || putRecord?.hold_reason || 'On Hold') : null;
+    if (isCompHold && putRecord && excelHold?.isHold) {
+        await putRecord.update({
+            hold_reason: compHoldReason,
+            hold_source: putRecord.hold_source === 'MES' ? 'EXCEL+MES' : (putRecord.hold_source || 'EXCEL'),
+            hold_excel_status: excelHold.holdStatus || 'On Hold',
+            hold_type: excelHold.holdType || null,
+            hold_file_name: excelHold.sourceFile || null,
+            hold_updated_at: new Date(),
+        });
+    }
     const modelNumber = putRecord?.model_number || compartment.material_name || 'MODEL';
 
     // Update MES board history if serial exists
@@ -1601,7 +1761,11 @@ exports.pickCompartment = asyncHandler(async (req, res) => {
     }
 
     return res.status(200).json({
-        message: `Serial ${serialNumber} picked successfully from compartment #${num}. File ${genFileName} generated.`,
+        message: isCompHold
+            ? `HOLD Serial ${serialNumber} allowed and picked from compartment #${num} (${compHoldReason}). File ${genFileName} generated.`
+            : `Serial ${serialNumber} picked successfully from compartment #${num}. File ${genFileName} generated.`,
+        is_hold: isCompHold,
+        hold_reason: compHoldReason,
         compartment,
         hu_status: newHuStatus,
         fileName: genFileName,
@@ -1625,11 +1789,38 @@ exports.pickAllCompartments = asyncHandler(async (req, res) => {
         return res.status(400).json({ error: 'No parts to pick in this handling unit.' });
     }
 
-    const pickProcessStep = process.env.KanbanOutProcessStep || 'KANBAN-OUT';
-    const compIds = occupiedCompartments.map(c => c.id);
+    const occCompIds = occupiedCompartments.map(c => c.id);
+    const putRows = await db.put.findAll({ where: { compartment_id: { [Op.in]: occCompIds } } });
+    const putByCompId = new Map(putRows.map(p => [p.compartment_id, p]));
 
-    // Update MES board history for all serials
+    const eligibleCompartments = [];
+    const pickedHoldSerials = [];
     for (const comp of occupiedCompartments) {
+        const putRec = putByCompId.get(comp.id);
+        const excelHold = comp.serial_number ? await lookupHoldSerial(comp.serial_number, { refreshIfStale: true }) : null;
+        const isCompHold = putRec?.pick_status === 'HOLD' || Boolean(excelHold?.isHold);
+        if (isCompHold) {
+            const holdReason = excelHold?.holdReason || putRec?.hold_reason || 'On Hold';
+            if (putRec && excelHold?.isHold) {
+                await putRec.update({
+                    hold_reason: holdReason,
+                    hold_source: putRec.hold_source === 'MES' ? 'EXCEL+MES' : (putRec.hold_source || 'EXCEL'),
+                    hold_excel_status: excelHold.holdStatus || 'On Hold',
+                    hold_type: excelHold.holdType || null,
+                    hold_file_name: excelHold.sourceFile || null,
+                    hold_updated_at: new Date(),
+                });
+            }
+            pickedHoldSerials.push(comp.serial_number);
+        }
+        eligibleCompartments.push(comp);
+    }
+
+    const pickProcessStep = process.env.KanbanOutProcessStep || 'KANBAN-OUT';
+    const compIds = eligibleCompartments.map(c => c.id);
+
+    // Update MES board history for all eligible serials
+    for (const comp of eligibleCompartments) {
         if (comp.serial_number) {
             try {
                 await updateBoardHistory({
@@ -1661,15 +1852,20 @@ exports.pickAllCompartments = asyncHandler(async (req, res) => {
         where: { id: { [Op.in]: compIds } }
     });
 
+    const newHuStatus = await recalcHUStatus(hu.id);
+
     await hu.update({
-        hu_status: 'EMPTY',
+        hu_status: newHuStatus,
         last_transaction: 'MATERIAL_PICK',
-        storage_status: 'OUTSIDE_KARDEX'
+        ...(newHuStatus === 'EMPTY' ? { storage_status: 'OUTSIDE_KARDEX' } : {})
     });
 
     return res.status(200).json({
-        message: `Successfully picked and unloaded all ${occupiedCompartments.length} parts from ${hu.hu_id}.`,
-        pickedCount: occupiedCompartments.length
+        message: pickedHoldSerials.length > 0
+            ? `Successfully picked all ${eligibleCompartments.length} parts from ${hu.hu_id} (including ${pickedHoldSerials.length} HOLD serial(s): ${pickedHoldSerials.join(', ')}).`
+            : `Successfully picked and unloaded all ${eligibleCompartments.length} parts from ${hu.hu_id}.`,
+        pickedCount: eligibleCompartments.length,
+        pickedHoldSerials
     });
 });
 
@@ -1790,19 +1986,56 @@ exports.pickScanGet = asyncHandler(async (req, res) => {
         }
         sendEvent({ activity: 'CHECK_STATUS', status: 'SUCCESS', message: `PV Status check PASSED.`, completed: true });
 
-        // Step 3: PASS_FAIL (MES WIP Hold Status)
-        sendEvent({ activity: 'PASS_FAIL', status: 'IN_PROGRESS', message: `Checking MES WIP Hold status...`, completed: false });
-        const wipResponse = await getWipBySerialNumber(serial_number);
+        // Step 3: PASS_FAIL (MES WIP & Hold Excel Status)
+        sendEvent({ activity: 'PASS_FAIL', status: 'IN_PROGRESS', message: `Checking MES WIP & Hold status...`, completed: false });
+        const [wipResponse, excelHold, compPutRecord] = await Promise.all([
+            getWipBySerialNumber(serial_number),
+            lookupHoldSerial(serial_number, { refreshIfStale: true }),
+            db.put.findOne({ where: { compartment_id: compartment.id } }),
+        ]);
         if (wipResponse?.isError) {
             sendEvent({ activity: 'PASS_FAIL', status: 'FAILED', message: `WIP API Failed: ${wipResponse?.error?.message || ''}` });
             return res.end();
         }
-        if (wipResponse.data?.CurrentlyOnHold) {
-            sendEvent({ activity: 'PASS_FAIL', status: 'FAILED', message: `Serial ${serial_number} is currently ON HOLD in MES.` });
-            return res.end();
+        const isMesHold = Boolean(wipResponse.data?.CurrentlyOnHold);
+        const isExcelHold = Boolean(excelHold?.isHold);
+        const isDbHold = compPutRecord?.pick_status === 'HOLD';
+        const isPickHold = isMesHold || isExcelHold || isDbHold;
+        const pickHoldReason = isPickHold
+            ? (isExcelHold
+                ? (excelHold.holdReason || 'On Hold in Excel')
+                : (compPutRecord?.hold_reason || (isMesHold ? 'On Hold in MES' : 'On Hold')))
+            : null;
+        const pickHoldSource = isPickHold
+            ? (isExcelHold && isMesHold ? 'EXCEL+MES' : isExcelHold ? 'EXCEL' : isMesHold ? 'MES' : (compPutRecord?.hold_source || null))
+            : null;
+        const pickHoldType = isPickHold ? (isExcelHold ? (excelHold.holdType || null) : (compPutRecord?.hold_type || null)) : null;
+
+        if (isPickHold && compPutRecord && (isMesHold || isExcelHold)) {
+            await compPutRecord.update({
+                hold_reason: pickHoldReason,
+                hold_source: pickHoldSource,
+                ...(excelHold ? {
+                    hold_excel_status: excelHold.holdStatus || 'On Hold',
+                    hold_type: pickHoldType,
+                    hold_file_name: excelHold.sourceFile || null,
+                } : {}),
+                hold_updated_at: new Date(),
+            });
         }
         const modelNumber = wipResponse.data?.Part_Number || wipResponse.data?.PartNumber || compartment.material_name || serial_number;
-        sendEvent({ activity: 'PASS_FAIL', status: 'SUCCESS', message: `WIP Hold check PASSED. Model: ${modelNumber}`, completed: true });
+        sendEvent({
+            activity: 'PASS_FAIL',
+            status: 'SUCCESS',
+            is_hold: isPickHold,
+            hold_reason: pickHoldReason,
+            hold_source: pickHoldSource,
+            hold_type: pickHoldType,
+            message: isPickHold
+                ? `HOLD serial allowed for PICK (${pickHoldSource}): ${pickHoldReason}. Model: ${modelNumber}`
+                : `WIP Hold check PASSED. Model: ${modelNumber}`,
+            completed: true
+        });
 
         // Step 4: FILE_GENERATED (Update MES Kanban & Pick from Bin)
         sendEvent({ activity: 'FILE_GENERATED', status: 'IN_PROGRESS', message: `Updating MES Kanban board history to ${pickProcessStep}...`, completed: false });
@@ -1901,8 +2134,14 @@ exports.pickScanGet = asyncHandler(async (req, res) => {
         sendEvent({
             activity: 'FILE_GENERATED',
             status: 'SUCCESS',
-            message: `Serial ${serial_number} successfully validated & picked from compartment #${compNumber}.`,
+            message: isPickHold
+                ? `HOLD Serial ${serial_number} allowed & picked from compartment #${compNumber} (${pickHoldReason}).`
+                : `Serial ${serial_number} successfully validated & picked from compartment #${compNumber}.`,
             completed: true,
+            is_hold: isPickHold,
+            hold_reason: pickHoldReason,
+            hold_source: pickHoldSource,
+            hold_type: pickHoldType,
             compartment_number: compNumber,
             serial_number,
             model_number: modelNumber,

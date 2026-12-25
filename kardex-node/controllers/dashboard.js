@@ -1,6 +1,11 @@
 const asyncHandler = require('express-async-handler');
 const db = require('../models');
 const { Op } = require('sequelize');
+const {
+    maybeSyncHoldExcelIfStale,
+    syncHoldExcelToDatabase,
+    getHoldSyncStatus,
+} = require('../utils/holdExcelSync');
 
 exports.getAllCounts = asyncHandler(async (req, res) => {
     try {
@@ -29,7 +34,14 @@ exports.getAllCounts = asyncHandler(async (req, res) => {
             logDateFilter.log_date_time = { [Op.lte]: parsedEndDate };
         }
 
-        const [putRow, logRow, huRow, verticalHUs] = await Promise.all([
+        // Check Excel directly on Dashboard load/refresh (throttled & time-bounded) before querying totals
+        const syncedHoldStatus = await maybeSyncHoldExcelIfStale({
+            maxAgeMs: 5000,
+            smbTimeoutMs: 2500,
+            triggeredBy: 'DASHBOARD_REFRESH',
+        }).catch(() => null);
+
+        const [putRow, logRow, huRow, verticalHUs, fallbackHoldSync] = await Promise.all([
             db.put.findOne({
                 attributes: [
                     [db.sequelize.fn('COUNT', db.sequelize.col('id')), 'putValidScans'],
@@ -76,8 +88,11 @@ exports.getAllCounts = asyncHandler(async (req, res) => {
                         ]
                     }
                 }]
-            }).catch(() => 0)
+            }).catch(() => 0),
+            getHoldSyncStatus().catch(() => null)
         ]);
+
+        const holdSync = syncedHoldStatus || fallbackHoldSync;
 
         const putValidScans = parseInt(putRow?.putValidScans || 0, 10) || 0;
         const availablePartsCount = parseInt(putRow?.availablePartsCount || 0, 10) || 0;
@@ -113,11 +128,32 @@ exports.getAllCounts = asyncHandler(async (req, res) => {
             fullHUs,
             draftHUs,
             regularHUs,
-            verticalHUs
+            verticalHUs,
+            holdSync
         });
 
     } catch (err) {
         console.error('Dashboard getAllCounts error:', err);
         res.status(500).json({ error: err.message });
+    }
+});
+
+exports.getHoldSyncStatus = asyncHandler(async (req, res) => {
+    try {
+        const status = await getHoldSyncStatus();
+        res.status(200).json(status);
+    } catch (err) {
+        res.status(500).json({ error: err.message || 'Failed to get hold sync status.' });
+    }
+});
+
+exports.syncHoldExcel = asyncHandler(async (req, res) => {
+    try {
+        const force = req.body?.force !== false;
+        const triggeredBy = req.user?.user_id || req.user?.first_name || 'DASHBOARD_MANUAL';
+        const summary = await syncHoldExcelToDatabase({ force, triggeredBy });
+        res.status(200).json(summary);
+    } catch (err) {
+        res.status(500).json({ error: err.message || 'Failed to sync Hold Serial Excel.' });
     }
 });

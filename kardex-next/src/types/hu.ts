@@ -24,6 +24,15 @@ export interface Compartment {
   put?: any;
 }
 
+export interface HoldBinSerialItem {
+  serial_number: string;
+  model_number?: string | null;
+  compartment_number?: number | null;
+  hold_reason?: string | null;
+  hold_source?: string | null;
+  hold_type?: string | null;
+}
+
 export interface HandlingUnit {
   id: number;
   hu_id: string;
@@ -42,6 +51,8 @@ export interface HandlingUnit {
   location_updated_by?: string | null;
   bin_type?: BinType;
   compartments?: Compartment[];
+  holdCount?: number;
+  holdSerials?: HoldBinSerialItem[];
 }
 
 export interface VlmCountItem {
@@ -91,6 +102,8 @@ export interface HUStats {
   empty: number;
   partial: number;
   full: number;
+  holdUnits?: number;
+  holdBins?: number;
 }
 
 export interface HUListResponse {

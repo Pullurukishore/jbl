@@ -50,7 +50,7 @@ const InventoryRow = React.memo<InventoryRowProps>(function InventoryRow({
   const lockOwnerName =
     otherLock?.locked_by_name || otherLock?.locked_by_user_id || 'Another operator';
   const isLockedAtLimit =
-    !isSelected && !isAlreadyPicked && (isHold || isLockedByOther || isAtTargetLimit);
+    !isSelected && !isAlreadyPicked && (isLockedByOther || isAtTargetLimit);
   const upperProcess = item.process_status ? item.process_status.toUpperCase() : '';
   const huId = item.handling_unit?.hu_id || '';
   const revisionVal = item.revision?.trim() || '';
@@ -74,7 +74,7 @@ const InventoryRow = React.memo<InventoryRowProps>(function InventoryRow({
           : isLockedByOther
           ? `Bin ${huId} is currently being worked on by ${lockOwnerName}`
           : isHold
-          ? 'Serial is ON HOLD in MES and cannot be picked'
+          ? `Serial is ON HOLD${item.hold_reason ? ` (${item.hold_reason})` : ''} — Pick allowed (click to select)`
           : isLockedAtLimit
           ? `Target limit reached (${selectTargetQty}). Uncheck a serial or increase Target.`
           : undefined
@@ -165,11 +165,16 @@ const InventoryRow = React.memo<InventoryRowProps>(function InventoryRow({
               border: '1px solid #fca5a5',
               borderRadius: '4px',
               fontWeight: 700,
+              maxWidth: '220px',
+              overflow: 'hidden',
+              textOverflow: 'ellipsis',
             }}
-            title="Serial is currently on HOLD in MES"
+            title={item.hold_reason ? `ON HOLD: ${item.hold_reason}` : 'Serial is currently on HOLD'}
           >
-            <AlertCircle size={10} />
-            ON HOLD
+            <AlertCircle size={10} className="flex-shrink-0" />
+            <span className="text-truncate">
+              ON HOLD{item.hold_reason ? ` · ${item.hold_reason}` : ''}
+            </span>
           </span>
         )}
 
@@ -381,6 +386,11 @@ export const SelectableInventoryList: React.FC<SelectableInventoryListProps> = R
 
           .pick-v-inventory-list .v-inventory-row.is-hold {
             border-bottom-color: #fee2e2;
+            background: #fff5f5;
+          }
+
+          .pick-v-inventory-list .v-inventory-row.is-hold:hover:not(.picked-done):not(.limit-disabled) {
+            background: #fee2e2;
           }
 
           .pick-v-inventory-list .v-inventory-row.is-locked-other {

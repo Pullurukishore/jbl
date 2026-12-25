@@ -1982,10 +1982,28 @@ export default function LogDetailPage({ params, searchParams }: LogDetailPagePro
               </h3>
               <div className="spec-row">
                 <span className="spec-key">Inventory Pick Status</span>
-                <span className="spec-val" style={{ color: put?.pick_status === 'AVAILABLE' ? '#16a34a' : put?.pick_status === 'PICKED' ? '#2563eb' : '#d97706' }}>
+                <span className="spec-val" style={{ color: put?.pick_status === 'AVAILABLE' ? '#16a34a' : put?.pick_status === 'PICKED' ? '#2563eb' : '#dc2626' }}>
                   {put?.pick_status || 'AVAILABLE'}
                 </span>
               </div>
+              {(put?.pick_status === 'HOLD' || put?.hold_reason) ? (
+                <div className="spec-row">
+                  <span className="spec-key">Hold Reason</span>
+                  <span className="spec-val" style={{ color: '#991b1b' }}>
+                    {put?.hold_reason || 'On Hold'}
+                    {put?.hold_source ? ` (${put.hold_source})` : ''}
+                  </span>
+                </div>
+              ) : (put?.hold_excel_status || put?.hold_excel_reason) ? (
+                <div className="spec-row">
+                  <span className="spec-key">Excel Hold Status</span>
+                  <span className="spec-val" style={{ color: '#15803d' }}>
+                    {put?.hold_excel_status || 'Release'}
+                    {put?.hold_excel_type ? ` (${put.hold_excel_type})` : ''}
+                    {put?.hold_excel_reason ? ` — ${put.hold_excel_reason}` : ''}
+                  </span>
+                </div>
+              ) : null}
               <div className="spec-row">
                 <span className="spec-key">Pick Order ID</span>
                 <span className="spec-val font-monospace">{put?.pick_id ? `#${put.pick_id}` : 'Not Picked'}</span>

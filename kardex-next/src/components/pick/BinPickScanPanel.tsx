@@ -358,36 +358,27 @@ export const BinPickScanPanel: React.FC<BinPickScanPanelProps> = ({
         }
       }
 
-      const heldItem = holdItems.find(
-        (h) => h.serial_number.toLowerCase() === lower
+      const outsideAllocated = allEligibleItems.find(
+        (item) => item.serial_number.toLowerCase() === lower
       );
-      if (heldItem) {
+      if (outsideAllocated) {
         setMismatchError(
-          `Serial ${heldItem.serial_number} in Slot #${heldItem.compartment_number} is ON HOLD and cannot be picked.`
+          `Serial ${outsideAllocated.serial_number} (Slot #${outsideAllocated.compartment_number}) is outside the ${totalTargetCount} allocated pick target(s) for this bin.`
         );
       } else {
-        const outsideAllocated = allEligibleItems.find(
-          (item) => item.serial_number.toLowerCase() === lower
+        const otherModel = otherModelItems.find(
+          (o) => o.serial_number.toLowerCase() === lower
         );
-        if (outsideAllocated) {
+        if (otherModel) {
           setMismatchError(
-            `Serial ${outsideAllocated.serial_number} (Slot #${outsideAllocated.compartment_number}) is outside the ${totalTargetCount} allocated pick target(s) for this bin.`
+            `Serial ${otherModel.serial_number} (Slot #${otherModel.compartment_number}) belongs to model ${otherModel.model_number} and is not in this pick target.`
           );
         } else {
-          const otherModel = otherModelItems.find(
-            (o) => o.serial_number.toLowerCase() === lower
+          setMismatchError(
+            remainingNeededCount > 0
+              ? `Serial "${clean}" was not found among the ${remainingNeededCount} remaining pick targets in Bin ${huId}.`
+              : `Serial "${clean}" was not found among any remaining opened bins.`
           );
-          if (otherModel) {
-            setMismatchError(
-              `Serial ${otherModel.serial_number} (Slot #${otherModel.compartment_number}) belongs to model ${otherModel.model_number} and is not in this pick target.`
-            );
-          } else {
-            setMismatchError(
-              remainingNeededCount > 0
-                ? `Serial "${clean}" was not found among the ${remainingNeededCount} remaining pick targets in Bin ${huId}.`
-                : `Serial "${clean}" was not found among any remaining opened bins.`
-            );
-          }
         }
       }
 
@@ -401,7 +392,6 @@ export const BinPickScanPanel: React.FC<BinPickScanPanelProps> = ({
       totalOpenedBins,
       totalBatchRemainingBins,
       pickableQueue,
-      holdItems,
       allEligibleItems,
       totalTargetCount,
       otherModelItems,
@@ -534,11 +524,10 @@ export const BinPickScanPanel: React.FC<BinPickScanPanelProps> = ({
       return;
     }
 
-    // 3. Auto-verify known blocked/outside/other-model serials so operator gets immediate feedback without clicking
+    // 3. Auto-verify known outside/other-model serials so operator gets immediate feedback without clicking
     const knownNonTargetMatch =
       remainingNeededCount > 0 &&
-      (holdItems.some((h) => h.serial_number.toLowerCase() === lower) ||
-        allEligibleItems.some((a) => a.serial_number.toLowerCase() === lower) ||
+      (allEligibleItems.some((a) => a.serial_number.toLowerCase() === lower) ||
         otherModelItems.some((o) => o.serial_number.toLowerCase() === lower));
     if (knownNonTargetMatch) {
       autoScanTimerRef.current = setTimeout(
@@ -1063,6 +1052,15 @@ export const BinPickScanPanel: React.FC<BinPickScanPanelProps> = ({
                     <span className="font-monospace text-truncate text-dark fw-semibold">
                       {item.serial_number}
                     </span>
+                    {item.pick_status === 'HOLD' && (
+                      <span
+                        className="badge bg-danger text-white flex-shrink-0"
+                        style={{ fontSize: '9px', padding: '1px 5px' }}
+                        title={item.hold_reason || 'On Hold'}
+                      >
+                        HOLD
+                      </span>
+                    )}
                   </div>
                   <span
                     className={`font-monospace ${isSelectedRow ? 'fw-bold text-warning-emphasis' : 'text-muted'}`}
@@ -1077,7 +1075,7 @@ export const BinPickScanPanel: React.FC<BinPickScanPanelProps> = ({
         </div>
       )}
 
-      {/* ON HOLD Skipped Slots Warning */}
+      {/* ON HOLD Units in Bin Notice */}
       {holdItems.length > 0 && (
         <div
           className="p-2 rounded border d-flex flex-column gap-1 flex-shrink-0"
@@ -1085,11 +1083,16 @@ export const BinPickScanPanel: React.FC<BinPickScanPanelProps> = ({
         >
           <div className="fw-bold text-danger d-flex align-items-center gap-1">
             <Lock size={12} />
-            <span>Skipped ON HOLD Units ({holdItems.length})</span>
+            <span>ON HOLD Units in Bin ({holdItems.length} — Pick Allowed)</span>
           </div>
           {holdItems.map((h) => (
             <div key={h.serial_number} className="font-monospace text-danger">
               Slot #{h.compartment_number}: {h.serial_number}
+              {h.hold_reason && (
+                <span className="fw-normal ms-1" style={{ fontFamily: 'inherit', color: '#7f1d1d' }}>
+                  — {h.hold_reason}
+                </span>
+              )}
             </div>
           ))}
         </div>

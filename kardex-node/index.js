@@ -168,6 +168,7 @@ app.use(errorHandler);
 
 const db = require('./models');
 const { seedDefaultAppSettings } = require('./utils/appSettings');
+const { startHoldExcelSyncScheduler } = require('./scheduler/hold_excel_sync');
 
 /**
  * Adds newly introduced columns to existing PostgreSQL tables before
@@ -188,6 +189,12 @@ async function ensurePostgresColumns() {
     'ALTER TABLE IF EXISTS "put" ADD COLUMN IF NOT EXISTS "revision" VARCHAR(255);',
     'ALTER TABLE IF EXISTS "put" ADD COLUMN IF NOT EXISTS "batch_id" VARCHAR(255);',
     'ALTER TABLE IF EXISTS "put" ADD COLUMN IF NOT EXISTS "family_text" VARCHAR(255);',
+    'ALTER TABLE IF EXISTS "put" ADD COLUMN IF NOT EXISTS "hold_reason" TEXT;',
+    'ALTER TABLE IF EXISTS "put" ADD COLUMN IF NOT EXISTS "hold_source" VARCHAR(50);',
+    'ALTER TABLE IF EXISTS "put" ADD COLUMN IF NOT EXISTS "hold_excel_status" VARCHAR(100);',
+    'ALTER TABLE IF EXISTS "put" ADD COLUMN IF NOT EXISTS "hold_type" VARCHAR(100);',
+    'ALTER TABLE IF EXISTS "put" ADD COLUMN IF NOT EXISTS "hold_file_name" VARCHAR(255);',
+    'ALTER TABLE IF EXISTS "put" ADD COLUMN IF NOT EXISTS "hold_updated_at" TIMESTAMP WITH TIME ZONE;',
     'ALTER TABLE IF EXISTS "pick" ADD COLUMN IF NOT EXISTS "text_file_id" INTEGER;',
     'ALTER TABLE IF EXISTS "compartment" ADD COLUMN IF NOT EXISTS "handling_unit_id" INTEGER;',
     'ALTER TABLE IF EXISTS "handling_unit" ADD COLUMN IF NOT EXISTS "bin_type_id" INTEGER;',
@@ -283,9 +290,12 @@ async function startServerWithDbRetry() {
       await db.sequelize.query('CREATE INDEX IF NOT EXISTS idx_log_put_id ON "log" (put_id);').catch(() => { });
       await db.sequelize.query('CREATE INDEX IF NOT EXISTS idx_log_pick_id ON "log" (pick_id);').catch(() => { });
       await db.sequelize.query('CREATE INDEX IF NOT EXISTS idx_log_hu_id ON "log" (hu_id);').catch(() => { });
+      await db.sequelize.query('CREATE INDEX IF NOT EXISTS idx_hold_serial_sn ON "hold_serial" (serial_number);').catch(() => { });
+      await db.sequelize.query('CREATE INDEX IF NOT EXISTS idx_hold_serial_is_hold ON "hold_serial" (is_hold);').catch(() => { });
     }
 
     await seedDefaultAppSettings();
+    startHoldExcelSyncScheduler();
   } catch (e) {
     console.warn('Auto column/index sync warning:', e.message);
   }

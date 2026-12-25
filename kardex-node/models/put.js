@@ -47,6 +47,30 @@ module.exports = (sequelize, DataTypes) => {
             type: DataTypes.ENUM(['AVAILABLE', 'PICKED', 'HOLD']),
             allowNull: false
         },
+        hold_reason: {
+            type: DataTypes.TEXT,
+            allowNull: true
+        },
+        hold_source: {
+            type: DataTypes.STRING(50),
+            allowNull: true
+        },
+        hold_excel_status: {
+            type: DataTypes.STRING(100),
+            allowNull: true
+        },
+        hold_type: {
+            type: DataTypes.STRING(100),
+            allowNull: true
+        },
+        hold_file_name: {
+            type: DataTypes.STRING(255),
+            allowNull: true
+        },
+        hold_updated_at: {
+            type: DataTypes.DATE,
+            allowNull: true
+        },
         handling_unit_id: {
             type: DataTypes.INTEGER,
             allowNull: true

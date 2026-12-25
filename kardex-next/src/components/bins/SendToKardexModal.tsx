@@ -672,13 +672,36 @@ export const SendToKardexModal: React.FC<SendToKardexModalProps> = ({
                   Parts Ready to Dispatch ({occupiedCompartments.length})
                 </div>
                 <div style={{ maxHeight: '180px', overflowY: 'auto' }}>
-                  {occupiedCompartments.map((comp) => (
-                    <div key={comp.id} className="compartment-row">
+                  {occupiedCompartments.map((comp) => {
+                    const isCompHold = comp.put?.pick_status === 'HOLD';
+                    return (
+                    <div
+                      key={comp.id}
+                      className="compartment-row"
+                      style={isCompHold ? { background: '#fff5f5' } : undefined}
+                    >
                       <span className="comp-num">#{comp.compartment_number}</span>
                       <span className="comp-serial">{comp.serial_number || '—'}</span>
                       {comp.material_name && (
                         <span className="comp-model" title={comp.material_name}>
                           {comp.material_name}
+                        </span>
+                      )}
+                      {isCompHold && (
+                        <span
+                          className="badge"
+                          style={{
+                            background: '#fee2e2',
+                            color: '#991b1b',
+                            border: '1px solid #fca5a5',
+                            fontSize: '10px',
+                            padding: '2px 6px',
+                            fontWeight: 700,
+                            borderRadius: '4px',
+                          }}
+                          title={comp.put?.hold_reason || 'On Hold'}
+                        >
+                          HOLD{comp.put?.hold_reason ? `: ${comp.put.hold_reason}` : ''}
                         </span>
                       )}
                       {!comp.put?.text_file_id && (
@@ -692,14 +715,15 @@ export const SendToKardexModal: React.FC<SendToKardexModalProps> = ({
                             padding: '2px 6px',
                             fontWeight: 700,
                             borderRadius: '4px',
-                            marginLeft: 'auto',
+                            marginLeft: isCompHold ? '4px' : 'auto',
                           }}
                         >
                           NEW
                         </span>
                       )}
                     </div>
-                  ))}
+                  );
+                  })}
                 </div>
               </div>
             )}

@@ -62,6 +62,9 @@ export interface SerialAgingItem {
   family_text?: string | null;
   process_status: string;
   pick_status: string;
+  hold_reason?: string | null;
+  hold_source?: string | null;
+  hold_type?: string | null;
   pv_status: string;
   scanned_at: string;
   birth_date: string | null;
@@ -101,6 +104,9 @@ export interface KanbanAgingItem {
   family_text?: string | null;
   process_status: string;
   pick_status: string;
+  hold_reason?: string | null;
+  hold_source?: string | null;
+  hold_type?: string | null;
   pv_status: string;
   scanned_at: string;
   birth_date: string | null;

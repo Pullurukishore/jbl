@@ -10,6 +10,7 @@ const moment = require('moment');
 const { getPVStatusCheck, updateBoardHistory, getBoardHistory, getWipBySerialNumber, extractBoardMetadata } = require('../utils/api-call');
 const { safeOrder } = require('../utils/sqlSecurity');
 const { getLockedHandlingUnitPksForOtherUsers } = require('../utils/binLock');
+const { lookupHoldSerial, getHoldSerialMetadataMap } = require('../utils/holdExcelSync');
 
 
 // In-memory cache for parsed PO files to eliminate redundant parsing
@@ -452,7 +453,10 @@ exports.createPut = asyncHandler(async (req, res) => {
             return res.end();
         }
 
-        const getWipSerialRespone = await getWipBySerialNumber(serialNumber);
+        const [getWipSerialRespone, excelHold] = await Promise.all([
+            getWipBySerialNumber(serialNumber),
+            lookupHoldSerial(serialNumber, { refreshIfStale: true }),
+        ]);
         if (getWipSerialRespone?.isError) {
             logs.push(await createAndSendLog({
                 entity_number: serialNumber,
@@ -468,24 +472,30 @@ exports.createPut = asyncHandler(async (req, res) => {
             }, res));
             return res.end();
         }
-        const isOnHold = getWipSerialRespone.data?.CurrentlyOnHold;
-        if (existingPart?.id && existingPart.pick_status !== 'PICKED') {
-            await existingPart.update({ pick_status: isOnHold ? 'HOLD' : existingPart.pick_status });
-        }
-        if (isOnHold) {
-            logs.push(await createAndSendLog({
-                entity_number: serialNumber,
-                activity: 'PASS_FAIL',
-                status: 'FAILED',
-                message: 'Serial Number is On Hold.',
-                logged_by: req.user?.id,
-                log_type: 'PUT_PROCESS',
-                user_first_name: req.user?.first_name,
-                user_last_name: req.user?.last_name,
-                user_id: req.user?.user_id,
-                process_id
-            }, res));
-            return res.end();
+        const isMesHold = Boolean(getWipSerialRespone.data?.CurrentlyOnHold);
+        const isExcelHold = Boolean(excelHold?.isHold);
+        const isOnHold = isMesHold || isExcelHold;
+        const holdSource = isExcelHold && isMesHold ? 'EXCEL+MES' : isExcelHold ? 'EXCEL' : isMesHold ? 'MES' : null;
+        const holdReason = isExcelHold
+            ? (excelHold.holdReason || 'On Hold in Excel')
+            : isMesHold
+                ? 'Serial Number is On Hold in MES'
+                : null;
+        const holdExcelStatus = excelHold ? (excelHold.holdStatus || null) : null;
+        const holdType = isExcelHold ? (excelHold.holdType || null) : null;
+        const holdFileName = excelHold ? (excelHold.sourceFile || null) : null;
+        const targetPickStatus = isOnHold ? 'HOLD' : 'AVAILABLE';
+
+        if (existingPart?.id && existingPart.pick_status !== 'PICKED' && isOnHold) {
+            await existingPart.update({
+                pick_status: 'HOLD',
+                hold_reason: holdReason,
+                hold_source: holdSource,
+                hold_excel_status: holdExcelStatus,
+                hold_type: holdType,
+                hold_file_name: holdFileName,
+                hold_updated_at: new Date(),
+            });
         }
 
 
@@ -542,11 +552,19 @@ exports.createPut = asyncHandler(async (req, res) => {
             return res.end();
         }
 
-        //status success
+        //status success (Hold serials are allowed for PUT and flagged for operator visibility)
         logs.push(await createAndSendLog({
             entity_number: serialNumber,
             activity: 'PASS_FAIL',
             status: 'SUCCESS',
+            message: isOnHold
+                ? `HOLD serial allowed for PUT (${holdSource}): ${holdReason}`
+                : undefined,
+            is_hold: isOnHold,
+            pick_status: targetPickStatus,
+            hold_reason: holdReason,
+            hold_source: holdSource,
+            hold_type: holdType,
             logged_by: req.user?.id,
             log_type: 'PUT_PROCESS',
             user_first_name: req.user?.first_name,
@@ -893,7 +911,13 @@ exports.createPut = asyncHandler(async (req, res) => {
                 await entry.update({
                     serial_number: finalSerial,
                     process_status: testProcess,
-                    pick_status: 'AVAILABLE',
+                    pick_status: targetPickStatus,
+                    hold_reason: holdReason,
+                    hold_source: holdSource,
+                    hold_excel_status: holdExcelStatus,
+                    hold_type: holdType,
+                    hold_file_name: holdFileName,
+                    hold_updated_at: isOnHold || excelHold ? new Date() : null,
                     po_file_id: savedCsvFile?.id,
                     text_file_id: null,
                     pick_id: null,
@@ -917,7 +941,13 @@ exports.createPut = asyncHandler(async (req, res) => {
                     family_text: boardMeta.family_text,
                     scanned_by: finalUserId,
                     text_file_id: null,
-                    pick_status: 'AVAILABLE',
+                    pick_status: targetPickStatus,
+                    hold_reason: holdReason,
+                    hold_source: holdSource,
+                    hold_excel_status: holdExcelStatus,
+                    hold_type: holdType,
+                    hold_file_name: holdFileName,
+                    hold_updated_at: isOnHold || excelHold ? new Date() : null,
                     scanned_at: new Date()
                 }, { transaction });
             }
@@ -982,9 +1012,13 @@ exports.createPut = asyncHandler(async (req, res) => {
             return entry;
         });
 
-        const successMessage = isBinScan
-            ? `Serial Number ${finalSerial} verified and allocated to Bin ${req.query.hu_id}.`
-            : `Serial Number ${finalSerial} verified and processed successfully.`;
+        const successMessage = isOnHold
+            ? (isBinScan
+                ? `HOLD Serial ${finalSerial} allowed and allocated to Bin ${req.query.hu_id} (${holdReason}).`
+                : `HOLD Serial ${finalSerial} allowed and processed (${holdReason}).`)
+            : (isBinScan
+                ? `Serial Number ${finalSerial} verified and allocated to Bin ${req.query.hu_id}.`
+                : `Serial Number ${finalSerial} verified and processed successfully.`);
 
         logs.push(await createAndSendLog({
             entity_number: finalSerial,
@@ -992,6 +1026,12 @@ exports.createPut = asyncHandler(async (req, res) => {
             status: 'SUCCESS',
             message: successMessage,
             success: true,
+            is_hold: isOnHold,
+            pick_status: targetPickStatus,
+            hold_reason: holdReason,
+            hold_source: holdSource,
+            hold_type: holdType,
+            model_number: finalModel,
             logged_by: req.user?.id,
             log_type: 'PUT_PROCESS',
             user_first_name: req.user?.first_name,
@@ -1158,7 +1198,8 @@ exports.findByModelAndQty = asyncHandler(async (req, res) => {
 
         const where = {
             model_number: resolvedModelNumber,
-            pick_id: null
+            pick_id: null,
+            pick_status: { [Op.in]: ['AVAILABLE', 'HOLD'] }
         };
 
         const { otherLockMap, lockedHuPkIds } = await getLockedHandlingUnitPksForOtherUsers(req.user);
@@ -1181,15 +1222,21 @@ exports.findByModelAndQty = asyncHandler(async (req, res) => {
         const limit = Math.min(Math.max(Number(size) || 20, 1), maxQueryLimit);
         const offset = (Number(page) - 1) * limit;
 
-        // Fetch paginated rows (putting seed serial first if one was scanned)
+        // Fetch paginated rows (scanned seedSerial first, then AVAILABLE FIFO, then HOLD FIFO)
         const isPg = db.sequelize.getDialect() === 'postgres';
         const putSerialCol = isPg ? '"put"."serial_number"' : 'put.serial_number';
+        const putStatusCol = isPg ? '"put"."pick_status"' : 'put.pick_status';
+        const holdLastOrder = [
+            db.sequelize.literal(`CASE WHEN ${putStatusCol} = 'HOLD' THEN 1 ELSE 0 END`),
+            'ASC',
+        ];
         const orderClause = seedSerial
             ? [
                 [db.sequelize.literal(`CASE WHEN ${putSerialCol} = ${db.sequelize.escape(seedSerial)} THEN 0 ELSE 1 END`), 'ASC'],
+                holdLastOrder,
                 ['birth_date', 'ASC']
             ]
-            : [['birth_date', 'ASC']];
+            : [holdLastOrder, ['birth_date', 'ASC']];
 
         const compactAttributes = [
             'id',
@@ -1199,6 +1246,9 @@ exports.findByModelAndQty = asyncHandler(async (req, res) => {
             'birth_date',
             'process_status',
             'pick_status',
+            'hold_reason',
+            'hold_source',
+            'hold_type',
             'handling_unit_id',
             'compartment_id'
         ];
@@ -1309,7 +1359,7 @@ exports.findByModelAndQty = asyncHandler(async (req, res) => {
 
 exports.searchAll = asyncHandler(async (req, res) => {
     try {
-        const { search, isExport = false, compact = false, page = 1, size = 100, sort = ['id', 'DESC'], startDate, endDate } = req.body;
+        const { search, isExport = false, compact = false, page = 1, size = 100, sort = ['id', 'DESC'], startDate, endDate, pickStatus } = req.body;
         const useCompact = (compact === true || compact === 'true') && !isExport;
 
         const dialect = db.sequelize.getDialect();
@@ -1337,8 +1387,16 @@ exports.searchAll = asyncHandler(async (req, res) => {
         const likeOp = dialect === 'postgres' ? Op.iLike : Op.like;
         const iLikeText = dialect === 'postgres' ? 'ILIKE' : 'LIKE';
 
+        const cleanPickStatus = String(pickStatus || '').trim().toUpperCase();
+
         // Dynamic search conditions for all columns
         const searchConditions = {
+            ...(cleanPickStatus === 'ACTIVE' && {
+                pick_status: { [Op.in]: ['AVAILABLE', 'HOLD'] },
+            }),
+            ...(['AVAILABLE', 'HOLD', 'PICKED'].includes(cleanPickStatus) && {
+                pick_status: cleanPickStatus,
+            }),
             // Apply date range filter
             ...(parsedStartDate && parsedEndDate && {
                 scanned_at: { [Op.between]: [parsedStartDate, parsedEndDate] },
@@ -1357,6 +1415,17 @@ exports.searchAll = asyncHandler(async (req, res) => {
                     { batch_id: { [likeOp]: `%${cleanSearch}%` } },
                     { family_text: { [likeOp]: `%${cleanSearch}%` } },
                     { scanned_by: { [likeOp]: `%${cleanSearch}%` } },
+                    { hold_reason: { [likeOp]: `%${cleanSearch}%` } },
+                    { hold_excel_status: { [likeOp]: `%${cleanSearch}%` } },
+                    { hold_type: { [likeOp]: `%${cleanSearch}%` } },
+                    { hold_source: { [likeOp]: `%${cleanSearch}%` } },
+                    db.sequelize.literal(
+                        `EXISTS (SELECT 1 FROM hold_serial hs
+                          WHERE hs.serial_number = UPPER(TRIM(${pTable}.serial_number))
+                          AND (hs.hold_reason ${iLikeText} '%${cleanSearch}%'
+                            OR hs.hold_status ${iLikeText} '%${cleanSearch}%'
+                            OR hs.hold_type ${iLikeText} '%${cleanSearch}%'))`
+                    ),
                     db.sequelize.literal(`CAST(${pTable}.pv_status AS TEXT) ${iLikeText} '%${cleanSearch}%'`),
                     db.sequelize.literal(`CAST(${pTable}.process_status AS TEXT) ${iLikeText} '%${cleanSearch}%'`),
                     db.sequelize.literal(`CAST(${pTable}.pick_status AS TEXT) ${iLikeText} '%${cleanSearch}%'`),
@@ -1436,6 +1505,11 @@ exports.searchAll = asyncHandler(async (req, res) => {
                         'birth_date',
                         'scanned_at',
                         'pick_status',
+                        'hold_reason',
+                        'hold_source',
+                        'hold_excel_status',
+                        'hold_type',
+                        'hold_updated_at',
                         'scanned_by',
                         'pick_id',
                     ],
@@ -1461,10 +1535,17 @@ exports.searchAll = asyncHandler(async (req, res) => {
                 if (u.user_id) userByKey.set(String(u.user_id), u);
             }
 
+            const excelMetaMap = await getHoldSerialMetadataMap(rawRows.map((r) => r.serial_number));
+
             const compactRows = rawRows.map((row) => {
                 const matchedUser = row.scanned_by ? userByKey.get(String(row.scanned_by)) : null;
+                const snUpper = String(row.serial_number || '').trim().toUpperCase();
+                const excelMeta = snUpper ? excelMetaMap.get(snUpper) : null;
                 return {
                     ...row,
+                    hold_excel_status: row.hold_excel_status || excelMeta?.hold_status || null,
+                    hold_excel_reason: excelMeta?.hold_reason || null,
+                    hold_excel_type: row.hold_type || excelMeta?.hold_type || null,
                     pick: row.pick?.id != null ? row.pick : null,
                     user_first_name: matchedUser?.first_name ?? null,
                     user_last_name: matchedUser?.last_name ?? null,
@@ -1537,22 +1618,32 @@ exports.searchAll = asyncHandler(async (req, res) => {
             const workbook = new ExcelJS.Workbook();
             const worksheet = workbook.addWorksheet('Data Sheet');
 
+            const exportExcelMap = await getHoldSerialMetadataMap(results.rows.map((e) => e?.serial_number));
+
             if (results?.rows?.length > 0) {
-                const data = results.rows.map((entry) => ({
-                    serial_number: entry?.serial_number,
-                    model_number: entry?.model_number,
-                    revision: entry?.revision || 'N/A',
-                    batch_id: entry?.batch_id || 'N/A',
-                    family_text: entry?.family_text || 'N/A',
-                    scanned_at: entry?.scanned_at ? moment(entry.scanned_at).format('DD-MM-YYYY HH:mm:ss') : 'N/A',
-                    scanned_by: entry?.scanned_by,
-                    birth_date: entry?.birth_date ? moment(entry.birth_date).format('DD-MM-YYYY') : 'N/A',
-                    pick_status: entry?.pick_status,
-                    put_po_file: entry?.put_po_file?.name,
-                    pv_status: entry?.pv_status,
-                    put_text_file: entry?.put_text_file?.name,
-                    pick_text_file: entry.pick?.pick_text_file?.name,
-                }));
+                const data = results.rows.map((entry) => {
+                    const snUpper = String(entry?.serial_number || '').trim().toUpperCase();
+                    const excelMeta = snUpper ? exportExcelMap.get(snUpper) : null;
+                    return {
+                        serial_number: entry?.serial_number,
+                        model_number: entry?.model_number,
+                        revision: entry?.revision || 'N/A',
+                        batch_id: entry?.batch_id || 'N/A',
+                        family_text: entry?.family_text || 'N/A',
+                        scanned_at: entry?.scanned_at ? moment(entry.scanned_at).format('DD-MM-YYYY HH:mm:ss') : 'N/A',
+                        scanned_by: entry?.scanned_by,
+                        birth_date: entry?.birth_date ? moment(entry.birth_date).format('DD-MM-YYYY') : 'N/A',
+                        pick_status: entry?.pick_status,
+                        hold_reason: entry?.hold_reason || excelMeta?.hold_reason || '',
+                        hold_excel_status: entry?.hold_excel_status || excelMeta?.hold_status || '',
+                        hold_type: entry?.hold_type || excelMeta?.hold_type || '',
+                        hold_source: entry?.hold_source || '',
+                        put_po_file: entry?.put_po_file?.name,
+                        pv_status: entry?.pv_status,
+                        put_text_file: entry?.put_text_file?.name,
+                        pick_text_file: entry.pick?.pick_text_file?.name,
+                    };
+                });
 
                 const columns = Object.keys(data[0]);
 

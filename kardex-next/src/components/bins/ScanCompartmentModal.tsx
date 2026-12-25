@@ -5,7 +5,7 @@ import { Modal } from '@/components/shared/Modal';
 import { TimelineProgress } from '@/components/shared/TimelineProgress';
 import { connectSSE, SSEConnection } from '@/lib/api';
 import { Log } from '@/types';
-import { Scan, RotateCcw, CheckCircle2, AlertCircle, X } from 'lucide-react';
+import { Scan, RotateCcw, CheckCircle2, AlertCircle, AlertTriangle, X } from 'lucide-react';
 
 interface ScanCompartmentModalProps {
   isOpen: boolean;
@@ -34,7 +34,13 @@ export const ScanCompartmentModal: React.FC<ScanCompartmentModalProps> = ({
   const [isProcessing, setIsProcessing] = useState(false);
   const [isCompleted, setIsCompleted] = useState(false);
   const [errorMsg, setErrorMsg] = useState('');
-  const [completedData, setCompletedData] = useState<{ serial: string; material: string } | null>(null);
+  const [completedData, setCompletedData] = useState<{
+    serial: string;
+    material: string;
+    isHold?: boolean;
+    holdReason?: string | null;
+    holdSource?: string | null;
+  } | null>(null);
   const inputRef = useRef<HTMLInputElement>(null);
   const logsEndRef = useRef<HTMLDivElement>(null);
   const sseRef = useRef<SSEConnection | null>(null);
@@ -112,13 +118,20 @@ export const ScanCompartmentModal: React.FC<ScanCompartmentModalProps> = ({
             sseRef.current = null;
           }
 
-          if (data.activity === 'ALLOCATE' && data.status === 'SUCCESS') {
+          if ((data.activity === 'ALLOCATE' || data.activity === 'COMPLETE') && data.status === 'SUCCESS') {
             setIsProcessing(false);
             setIsCompleted(true);
             sseRef.current?.close();
             sseRef.current = null;
             const materialName = data.material_name || data.model_number || '';
-            setCompletedData({ serial: serialNumber.trim(), material: materialName });
+            const isHold = Boolean(data.is_hold || data.pick_status === 'HOLD');
+            setCompletedData({
+              serial: serialNumber.trim(),
+              material: materialName,
+              isHold,
+              holdReason: data.hold_reason || null,
+              holdSource: data.hold_source || null,
+            });
             if (compartmentNumber !== null) {
               onSuccess(compartmentNumber, serialNumber.trim(), materialName);
             }
@@ -403,17 +416,33 @@ export const ScanCompartmentModal: React.FC<ScanCompartmentModalProps> = ({
 
         {/* Success Banner */}
         {isCompleted && completedData && (
-          <div className="success-banner">
+          <div
+            className="success-banner"
+            style={
+              completedData.isHold
+                ? { background: '#fef2f2', borderColor: '#f87171' }
+                : undefined
+            }
+          >
             <div className="success-meta">
-              <CheckCircle2 size={24} className="text-success flex-shrink-0" />
+              {completedData.isHold ? (
+                <AlertTriangle size={24} className="text-danger flex-shrink-0" />
+              ) : (
+                <CheckCircle2 size={24} className="text-success flex-shrink-0" />
+              )}
               <div>
                 <div className="fw-bold text-dark" style={{ fontSize: '13.5px' }}>
-                  Compartment #{compartmentNumber} allocated successfully!
+                  {completedData.isHold
+                    ? `Compartment #${compartmentNumber} allocated (ON HOLD)!`
+                    : `Compartment #${compartmentNumber} allocated successfully!`}
                 </div>
-                <div style={{ fontSize: '12px', color: '#15803d' }}>
-                  Serial <strong>{completedData.serial}</strong>
+                <div style={{ fontSize: '12px', color: completedData.isHold ? '#991b1b' : '#15803d' }}>
+                  Serial <strong className="font-monospace">{completedData.serial}</strong>
                   {completedData.material && (
                     <> — Model: <strong>{completedData.material}</strong></>
+                  )}
+                  {completedData.isHold && completedData.holdReason && (
+                    <> · <strong>Hold Reason:</strong> {completedData.holdReason}</>
                   )}
                 </div>
               </div>

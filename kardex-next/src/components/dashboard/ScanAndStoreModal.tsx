@@ -407,6 +407,17 @@ export const ScanAndStoreModal: React.FC<ScanAndStoreModalProps> = ({
             </div>
           )}
 
+          {serialDetails?.is_hold && (
+            <div className="alert alert-danger py-2 px-3 mb-0 d-flex align-items-center gap-2" style={{ fontSize: '12.5px' }}>
+              <AlertCircle size={16} className="flex-shrink-0 text-danger" />
+              <div>
+                <strong>ON HOLD Serial (Pick Allowed)</strong>
+                {serialDetails.hold_source ? ` · ${serialDetails.hold_source}` : ''}
+                {serialDetails.hold_reason ? ` — Reason: ${serialDetails.hold_reason}` : ''}
+              </div>
+            </div>
+          )}
+
           {/* Stock Preview (when quantity > 1) */}
           {previewPuts.length > 0 && quantity > 1 && (
             <div className="bg-warning-subtle border border-warning-subtle rounded-2 p-2">
@@ -417,17 +428,21 @@ export const ScanAndStoreModal: React.FC<ScanAndStoreModalProps> = ({
                 </span>
               </div>
               <div className="d-flex flex-wrap gap-1">
-                {previewPuts.slice(0, quantity).map((p) => (
-                  <span
-                    key={p.id}
-                    className="badge bg-white text-dark border font-monospace px-2 py-1"
-                    style={{ cursor: 'pointer' }}
-                    onClick={() => copyToClipboard(p.serial_number)}
-                  >
-                    {p.serial_number}
-                    {copiedSerial === p.serial_number ? <Check size={10} className="text-success ms-1" /> : <Copy size={10} className="text-muted ms-1" />}
-                  </span>
-                ))}
+                {previewPuts.slice(0, quantity).map((p) => {
+                  const isHoldPut = p.pick_status === 'HOLD';
+                  return (
+                    <span
+                      key={p.id}
+                      className={`badge border font-monospace px-2 py-1 ${isHoldPut ? 'bg-danger-subtle text-danger border-danger-subtle' : 'bg-white text-dark'}`}
+                      style={{ cursor: 'pointer' }}
+                      onClick={() => copyToClipboard(p.serial_number)}
+                      title={isHoldPut ? `ON HOLD${p.hold_reason ? `: ${p.hold_reason}` : ''} — Click to copy` : 'Click to copy serial'}
+                    >
+                      {p.serial_number}{isHoldPut ? ' (HOLD)' : ''}
+                      {copiedSerial === p.serial_number ? <Check size={10} className="text-success ms-1" /> : <Copy size={10} className="text-muted ms-1" />}
+                    </span>
+                  );
+                })}
               </div>
             </div>
           )}

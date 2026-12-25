@@ -66,6 +66,9 @@ export const CompartmentGrid: React.FC<CompartmentGridProps> = ({
     c.status === 'OCCUPIED' && !isSlotPicked(c);
 
   const occupiedCount = compartments.filter(isSlotOccupied).length;
+  const holdCount = compartments.filter(
+    (c) => isSlotOccupied(c) && c.put?.pick_status === 'HOLD'
+  ).length;
   const pickedCount = compartments.filter(isSlotPicked).length;
   const emptyCount = compartments.length - occupiedCount - pickedCount;
   const pickTargetCount = isPickMode
@@ -96,8 +99,8 @@ export const CompartmentGrid: React.FC<CompartmentGridProps> = ({
     const isTargetSlot = isOccupied && Boolean(fifoRank);
     const isPickTarget = isPickMode && isOccupied && selectedCompartment === comp.compartment_number;
     const isHold = isOccupied && comp.put?.pick_status === 'HOLD';
+    const isHoldSlot = isOccupied && !isTargetSlot && !isPickTarget && isHold;
     const isDimmedNonTarget = isPickMode && isOccupied && !isTargetSlot && !isPickTarget && !isHold;
-    const isHoldInPickMode = isPickMode && isOccupied && !isTargetSlot && !isPickTarget && isHold;
     const isPickedInPickMode = isPicked && isPickMode;
     const isSelected = !isPickMode && selectedCompartment === comp.compartment_number;
     const isNextTarget = !isOccupied && !isPicked && comp.compartment_number === nextTargetComp;
@@ -112,8 +115,8 @@ export const CompartmentGrid: React.FC<CompartmentGridProps> = ({
       pocketClass += ' fifo-queued';
     } else if (isSelected) {
       pocketClass += ' scanning-active';
-    } else if (isHoldInPickMode) {
-      pocketClass += ' occupied pick-hold';
+    } else if (isHoldSlot) {
+      pocketClass += isPickMode ? ' occupied slot-hold pick-hold' : ' occupied slot-hold';
     } else if (isDimmedNonTarget) {
       pocketClass += ' occupied pick-dimmed';
     } else if (isOccupied) {
@@ -136,6 +139,7 @@ export const CompartmentGrid: React.FC<CompartmentGridProps> = ({
 
     const displaySerial = sessionPicked?.serial_number || comp.serial_number || comp.put?.serial_number;
     const displayModel = sessionPicked?.model_number || comp.material_name || comp.put?.model_number;
+    const displayHoldReason = comp.put?.hold_reason || null;
     const displayRevision = comp.put?.revision || 'N/A';
     const displayBatch = comp.put?.batch_id || 'N/A';
     const displayFamily = comp.put?.family_text || 'N/A';
@@ -176,7 +180,7 @@ export const CompartmentGrid: React.FC<CompartmentGridProps> = ({
             : isPickTarget
               ? `Pocket #${comp.compartment_number} | ${enforceOrder && fifoRank ? `FIFO #${fifoRank}` : 'SELECTED'} TARGET TO PICK | Serial: ${displaySerial || 'N/A'} | ${metaLabel}`
               : isOccupied
-                ? `Pocket #${comp.compartment_number} | ${fifoRank ? 'ALLOCATED PICK TARGET | ' : 'LOADED | '}Serial: ${displaySerial || 'N/A'} | Model: ${displayModel || 'N/A'} | ${metaLabel}`
+                ? `Pocket #${comp.compartment_number} | ${isHold ? `ON HOLD${displayHoldReason ? ` (${displayHoldReason})` : ''} | ` : fifoRank ? 'ALLOCATED PICK TARGET | ' : 'LOADED | '}Serial: ${displaySerial || 'N/A'} | Model: ${displayModel || 'N/A'} | ${metaLabel}`
                 : disabled || isPickMode
                   ? `Pocket #${comp.compartment_number} (Empty)`
                   : isNextTarget
@@ -212,8 +216,8 @@ export const CompartmentGrid: React.FC<CompartmentGridProps> = ({
                       ? '#090d16'
                       : isDimmedNonTarget
                         ? '#e2e8f0'
-                        : isHoldInPickMode
-                          ? '#fecaca'
+                        : isHoldSlot
+                          ? '#ffffff'
                           : isOccupied
                             ? '#ffffff'
                             : isSelected || isNextTarget
@@ -229,8 +233,8 @@ export const CompartmentGrid: React.FC<CompartmentGridProps> = ({
                       ? '#fbbf24'
                       : isDimmedNonTarget
                         ? '#1e293b'
-                        : isHoldInPickMode
-                          ? '#991b1b'
+                        : isHoldSlot
+                          ? '#dc2626'
                           : isOccupied
                             ? '#059669'
                             : isSelected || isNextTarget
@@ -246,8 +250,8 @@ export const CompartmentGrid: React.FC<CompartmentGridProps> = ({
                       ? '1px solid #fde68a'
                       : isDimmedNonTarget
                         ? '1px solid #475569'
-                        : isHoldInPickMode
-                          ? '1px solid #f87171'
+                        : isHoldSlot
+                          ? '1px solid #fca5a5'
                           : isOccupied
                             ? '1px solid #34d399'
                             : isSelected || isNextTarget
@@ -319,7 +323,7 @@ export const CompartmentGrid: React.FC<CompartmentGridProps> = ({
               <span
                 style={{
                   fontFamily: 'ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace',
-                  fontSize: '9.5px',
+                  fontSize: '12px',
                   fontWeight: 800,
                   color: isPickedInPickMode ? '#a7f3d0' : '#fbbf24',
                   whiteSpace: 'normal',
@@ -334,13 +338,13 @@ export const CompartmentGrid: React.FC<CompartmentGridProps> = ({
               <span
                 style={{
                   fontFamily: 'ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace',
-                  fontSize: '8px',
-                  fontWeight: 700,
+                  fontSize: '11px',
+                  fontWeight: 800,
                   color: isPickedInPickMode ? '#6ee7b7' : '#f59e0b',
                   background: isPickedInPickMode ? 'rgba(6, 78, 59, 0.35)' : 'rgba(245, 158, 11, 0.15)',
                   border: isPickedInPickMode ? '1px solid rgba(52, 211, 153, 0.35)' : '1px solid rgba(245, 158, 11, 0.3)',
-                  borderRadius: '2px',
-                  padding: '0.5px 3px',
+                  borderRadius: '3px',
+                  padding: '1.5px 6px',
                   whiteSpace: 'nowrap',
                   flexShrink: 0,
                 }}
@@ -355,7 +359,7 @@ export const CompartmentGrid: React.FC<CompartmentGridProps> = ({
               <span
                 style={{
                   fontFamily: 'ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace',
-                  fontSize: isTargetSlot || isPickTarget ? '10.5px' : '9.5px',
+                  fontSize: isTargetSlot || isPickTarget ? '12.5px' : '12px',
                   fontWeight: isTargetSlot || isPickTarget ? 900 : 800,
                   color: isDimmedNonTarget ? '#94a3b8' : '#ffffff',
                   whiteSpace: 'normal',
@@ -371,27 +375,27 @@ export const CompartmentGrid: React.FC<CompartmentGridProps> = ({
                 <span
                   style={{
                     fontFamily: 'ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace',
-                    fontSize: '8px',
-                    fontWeight: 700,
+                    fontSize: '11px',
+                    fontWeight: 800,
                     color: isDimmedNonTarget
                       ? '#94a3b8'
-                      : isHoldInPickMode
-                        ? '#fca5a5'
+                      : isHoldSlot
+                        ? '#fecaca'
                         : isTargetSlot || isPickTarget
                           ? '#fef08a'
                           : '#fbbf24',
                     background: isDimmedNonTarget
                       ? 'rgba(30, 41, 59, 0.7)'
-                      : isHoldInPickMode
-                        ? 'rgba(127, 29, 29, 0.5)'
+                      : isHoldSlot
+                        ? 'rgba(153, 27, 27, 0.65)'
                         : 'rgba(245, 158, 11, 0.22)',
                     border: isDimmedNonTarget
                       ? '1px solid #334155'
-                      : isHoldInPickMode
-                        ? '1px solid rgba(239, 68, 68, 0.45)'
+                      : isHoldSlot
+                        ? '1px solid rgba(248, 113, 113, 0.55)'
                         : '1px solid rgba(253, 224, 71, 0.45)',
-                    borderRadius: '2px',
-                    padding: '0.5px 3px',
+                    borderRadius: '3px',
+                    padding: '1.5px 6px',
                     whiteSpace: 'nowrap',
                     flexShrink: 0,
                   }}
@@ -413,6 +417,27 @@ export const CompartmentGrid: React.FC<CompartmentGridProps> = ({
               >
                 {displayRevision}·{displayBatch}·{displayFamily}
               </span>
+              {isHold && displayHoldReason && (
+                <span
+                  style={{
+                    fontFamily: 'ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace',
+                    fontSize: '7.5px',
+                    fontWeight: 700,
+                    color: '#fecaca',
+                    background: 'rgba(153, 27, 27, 0.65)',
+                    border: '1px solid rgba(248, 113, 113, 0.45)',
+                    borderRadius: '2px',
+                    padding: '0.5px 4px',
+                    maxWidth: '140px',
+                    overflow: 'hidden',
+                    textOverflow: 'ellipsis',
+                    whiteSpace: 'nowrap',
+                  }}
+                  title={displayHoldReason}
+                >
+                  {displayHoldReason}
+                </span>
+              )}
             </div>
           )}
 
@@ -696,7 +721,7 @@ export const CompartmentGrid: React.FC<CompartmentGridProps> = ({
           box-shadow: inset 0 6px 18px rgba(0, 0, 0, 0.85);
           display: grid;
           grid-template-columns: repeat(15, minmax(0, 1fr));
-          grid-template-rows: repeat(2, minmax(185px, 1fr));
+          grid-template-rows: repeat(2, minmax(200px, 1fr));
           column-gap: 4px;
           row-gap: 10px;
           width: 100%;
@@ -709,7 +734,7 @@ export const CompartmentGrid: React.FC<CompartmentGridProps> = ({
         .socket-pocket {
           border-radius: 6px;
           height: 100%;
-          min-height: 185px;
+          min-height: 200px;
           padding: 6px 3px;
           display: flex;
           flex-direction: column;
@@ -798,7 +823,7 @@ export const CompartmentGrid: React.FC<CompartmentGridProps> = ({
           background: linear-gradient(180deg, rgba(6, 78, 59, 0.45) 0%, rgba(4, 40, 30, 0.5) 100%);
           border: 1px solid rgba(16, 185, 129, 0.35);
           border-radius: 6px;
-          padding: 7px 3px;
+          padding: 5px 3px;
           margin: 3px 0;
           position: relative;
           flex: 1;
@@ -806,7 +831,7 @@ export const CompartmentGrid: React.FC<CompartmentGridProps> = ({
           flex-direction: column;
           justify-content: space-evenly;
           align-items: center;
-          gap: 4px;
+          gap: 3px;
           overflow: hidden;
           min-width: 0;
           box-shadow: inset 0 1px 3px rgba(110, 231, 183, 0.08);
@@ -858,14 +883,14 @@ export const CompartmentGrid: React.FC<CompartmentGridProps> = ({
 
         .serial-code-text {
           font-family: ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace;
-          font-size: 9.5px;
-          font-weight: 800;
+          font-size: 11.5px;
+          font-weight: 900;
           color: #ffffff;
-          letter-spacing: -0.2px;
+          letter-spacing: -0.25px;
           white-space: normal;
           overflow-wrap: anywhere;
           word-break: break-all;
-          line-height: 1.2;
+          line-height: 1.15;
           text-align: center;
           display: block;
           width: 100%;
@@ -874,10 +899,10 @@ export const CompartmentGrid: React.FC<CompartmentGridProps> = ({
 
         .material-code-text {
           font-family: ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace;
-          font-size: 8px;
-          font-weight: 800;
+          font-size: 11px;
+          font-weight: 900;
           color: #fbbf24;
-          letter-spacing: -0.2px;
+          letter-spacing: -0.25px;
           white-space: normal;
           overflow-wrap: anywhere;
           word-break: break-all;
@@ -887,8 +912,8 @@ export const CompartmentGrid: React.FC<CompartmentGridProps> = ({
           max-width: 100%;
           background: rgba(245, 158, 11, 0.15);
           border: 1px solid rgba(245, 158, 11, 0.3);
-          border-radius: 2px;
-          padding: 1.5px 3px;
+          border-radius: 3px;
+          padding: 2px 4px;
         }
 
         /* PCB Lower Footer */
@@ -955,7 +980,7 @@ export const CompartmentGrid: React.FC<CompartmentGridProps> = ({
           background: linear-gradient(180deg, rgba(120, 53, 15, 0.45) 0%, rgba(69, 26, 3, 0.45) 100%);
           border: 1px solid rgba(245, 158, 11, 0.35);
           border-radius: 6px;
-          padding: 7px 3px;
+          padding: 5px 3px;
           margin: 3px 0;
           position: relative;
           flex: 1;
@@ -963,7 +988,7 @@ export const CompartmentGrid: React.FC<CompartmentGridProps> = ({
           flex-direction: column;
           justify-content: space-evenly;
           align-items: center;
-          gap: 4px;
+          gap: 3px;
           overflow: hidden;
           min-width: 0;
           box-shadow: inset 0 1px 3px rgba(251, 191, 36, 0.08);
@@ -1007,14 +1032,14 @@ export const CompartmentGrid: React.FC<CompartmentGridProps> = ({
 
         .serial-code-text-picked {
           font-family: ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace;
-          font-size: 9.5px;
-          font-weight: 800;
+          font-size: 11.5px;
+          font-weight: 900;
           color: #ffffff;
-          letter-spacing: -0.2px;
+          letter-spacing: -0.25px;
           white-space: normal;
           overflow-wrap: anywhere;
           word-break: break-all;
-          line-height: 1.2;
+          line-height: 1.15;
           text-align: center;
           display: block;
           width: 100%;
@@ -1023,10 +1048,10 @@ export const CompartmentGrid: React.FC<CompartmentGridProps> = ({
 
         .material-code-text-picked {
           font-family: ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace;
-          font-size: 8px;
-          font-weight: 800;
+          font-size: 11px;
+          font-weight: 900;
           color: #fbbf24;
-          letter-spacing: -0.2px;
+          letter-spacing: -0.25px;
           white-space: normal;
           overflow-wrap: anywhere;
           word-break: break-all;
@@ -1036,8 +1061,8 @@ export const CompartmentGrid: React.FC<CompartmentGridProps> = ({
           max-width: 100%;
           background: rgba(245, 158, 11, 0.15);
           border: 1px solid rgba(245, 158, 11, 0.3);
-          border-radius: 2px;
-          padding: 1.5px 3px;
+          border-radius: 3px;
+          padding: 2px 4px;
         }
 
         .pocket-footer-picked {
@@ -1343,12 +1368,67 @@ export const CompartmentGrid: React.FC<CompartmentGridProps> = ({
           border-color: #1e293b;
         }
 
+        /* HOLD SLOT (DISTINCT CRIMSON/RED IN ALL MODES) */
+        .socket-pocket.occupied.slot-hold {
+          background: linear-gradient(180deg, #3b0a14 0%, #24060d 55%, #160408 100%);
+          border: 1.5px solid #ef4444;
+          box-shadow: 0 0 12px rgba(239, 68, 68, 0.28),
+                      inset 0 1px 0 rgba(252, 165, 165, 0.22),
+                      inset 0 -2px 4px rgba(0, 0, 0, 0.8);
+        }
+
+        .socket-pocket.occupied.slot-hold:hover {
+          border-color: #f87171;
+          box-shadow: 0 0 18px rgba(239, 68, 68, 0.45),
+                      inset 0 1px 0 rgba(252, 165, 165, 0.35);
+          transform: translateY(-1px);
+        }
+
+        .socket-pocket.occupied.slot-hold .slot-badge-occupied {
+          background: #dc2626;
+          border-color: #fca5a5;
+          color: #ffffff;
+        }
+
+        .socket-pocket.occupied.slot-hold .status-led-green {
+          background: #ef4444;
+          box-shadow: 0 0 7px #ef4444;
+        }
+
+        .socket-pocket.occupied.slot-hold .pcb-module-body {
+          background: linear-gradient(180deg, rgba(127, 29, 29, 0.5) 0%, rgba(69, 10, 10, 0.55) 100%);
+          border-color: rgba(248, 113, 113, 0.45);
+          box-shadow: inset 0 1px 3px rgba(252, 165, 165, 0.1);
+        }
+
+        .socket-pocket.occupied.slot-hold .unit-field-label {
+          color: #fca5a5;
+        }
+
+        .socket-pocket.occupied.slot-hold .pcb-ic-notch {
+          background: linear-gradient(90deg, transparent, rgba(248, 113, 113, 0.45), transparent);
+        }
+
+        .socket-pocket.occupied.slot-hold .material-code-text {
+          color: #fecaca;
+          background: rgba(153, 27, 27, 0.5);
+          border-color: rgba(248, 113, 113, 0.45);
+        }
+
+        .socket-pocket.occupied.slot-hold .pocket-footer-occupied {
+          border-top-color: rgba(248, 113, 113, 0.35);
+        }
+
+        .socket-pocket.occupied.slot-hold .footer-tag-stored {
+          color: #fca5a5;
+        }
+
         /* HOLD SLOT IN PICK MODE */
         .socket-pocket.occupied.pick-hold {
-          background: linear-gradient(180deg, #22090c 0%, #140507 100%);
-          border: 1.5px solid rgba(239, 68, 68, 0.5);
-          box-shadow: none;
-          opacity: 0.65;
+          background: linear-gradient(180deg, #3b0a14 0%, #24060d 55%, #160408 100%);
+          border: 1.5px solid #ef4444;
+          box-shadow: 0 0 10px rgba(239, 68, 68, 0.25);
+          opacity: 0.9;
         }
 
         .socket-pocket.occupied.pick-hold .pcb-module-body {
@@ -1428,7 +1508,7 @@ export const CompartmentGrid: React.FC<CompartmentGridProps> = ({
           background: linear-gradient(180deg, rgba(28, 13, 2, 0.88) 0%, rgba(18, 9, 2, 0.94) 100%);
           border: 1.5px solid rgba(253, 224, 71, 0.85);
           border-radius: 6px;
-          padding: 7px 3px;
+          padding: 5px 3px;
           margin: 3px 0;
           position: relative;
           flex: 1;
@@ -1436,7 +1516,7 @@ export const CompartmentGrid: React.FC<CompartmentGridProps> = ({
           flex-direction: column;
           justify-content: space-evenly;
           align-items: center;
-          gap: 4px;
+          gap: 3px;
           overflow: hidden;
           min-width: 0;
           box-shadow: inset 0 0 10px rgba(250, 204, 21, 0.18);
@@ -1655,11 +1735,23 @@ export const CompartmentGrid: React.FC<CompartmentGridProps> = ({
           transform: none;
         }
 
+        .vertical-pocket-row.occupied.slot-hold {
+          background: linear-gradient(90deg, #3b0a14 0%, #24060d 65%, #160408 100%);
+          border: 1.5px solid #ef4444;
+          box-shadow: 0 0 10px rgba(239, 68, 68, 0.25), inset 0 1px 0 rgba(252, 165, 165, 0.18);
+        }
+
+        .vertical-pocket-row.occupied.slot-hold:hover {
+          border-color: #f87171;
+          box-shadow: 0 0 14px rgba(239, 68, 68, 0.42);
+          transform: translateY(-1px);
+        }
+
         .vertical-pocket-row.occupied.pick-hold {
-          background: linear-gradient(90deg, #22090c 0%, #140507 100%);
-          border: 1.5px solid rgba(239, 68, 68, 0.5);
-          box-shadow: none;
-          opacity: 0.65;
+          background: linear-gradient(90deg, #3b0a14 0%, #24060d 65%, #160408 100%);
+          border: 1.5px solid #ef4444;
+          box-shadow: 0 0 10px rgba(239, 68, 68, 0.25);
+          opacity: 0.9;
         }
 
         .vertical-pocket-row.picked {
@@ -1759,7 +1851,7 @@ export const CompartmentGrid: React.FC<CompartmentGridProps> = ({
 
         .v-serial-text {
           font-family: ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace;
-          font-size: 11px;
+          font-size: 12px;
           font-weight: 800;
           color: #ffffff;
           white-space: normal;
@@ -1770,8 +1862,8 @@ export const CompartmentGrid: React.FC<CompartmentGridProps> = ({
 
         .v-model-text {
           font-family: ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace;
-          font-size: 9.5px;
-          font-weight: 700;
+          font-size: 11px;
+          font-weight: 800;
           color: #fbbf24;
           white-space: nowrap;
           overflow: hidden;
@@ -1924,8 +2016,26 @@ export const CompartmentGrid: React.FC<CompartmentGridProps> = ({
                 boxShadow: isPickMode ? 'none' : '0 0 8px #10b981',
               }}
             />
-            {occupiedCount} LOADED{isPickMode ? '' : ' (PASS)'}
+            {occupiedCount - holdCount} LOADED{isPickMode ? '' : ' (PASS)'}
           </span>
+          {holdCount > 0 && (
+            <span
+              style={{
+                color: '#fca5a5',
+                display: 'flex',
+                alignItems: 'center',
+                gap: '5px',
+                fontWeight: 900,
+              }}
+              title={`${holdCount} slot(s) currently ON HOLD`}
+            >
+              <span
+                className="indicator-dot"
+                style={{ background: '#ef4444', boxShadow: '0 0 8px #ef4444' }}
+              />
+              {holdCount} HOLD
+            </span>
+          )}
           {pickedCount > 0 && (
             <span
               style={{
@@ -1970,8 +2080,8 @@ export const CompartmentGrid: React.FC<CompartmentGridProps> = ({
           const isTargetSlot = isOccupied && Boolean(fifoRank);
           const isPickTarget = isPickMode && isOccupied && selectedCompartment === comp.compartment_number;
           const isHold = isOccupied && comp.put?.pick_status === 'HOLD';
+          const isHoldSlot = isOccupied && !isTargetSlot && !isPickTarget && isHold;
           const isDimmedNonTarget = isPickMode && isOccupied && !isTargetSlot && !isPickTarget && !isHold;
-          const isHoldInPickMode = isPickMode && isOccupied && !isTargetSlot && !isPickTarget && isHold;
           const isPickedInPickMode = isPicked && isPickMode;
           const isSelected = !isPickMode && selectedCompartment === comp.compartment_number;
           const isNextTarget = !isOccupied && !isPicked && comp.compartment_number === nextTargetComp;
@@ -1988,8 +2098,8 @@ export const CompartmentGrid: React.FC<CompartmentGridProps> = ({
             pocketClass += ' scanning-active';
           } else if (isTargetSlot) {
             pocketClass += ' fifo-queued';
-          } else if (isHoldInPickMode) {
-            pocketClass += ' occupied pick-hold';
+          } else if (isHoldSlot) {
+            pocketClass += isPickMode ? ' occupied slot-hold pick-hold' : ' occupied slot-hold';
           } else if (isDimmedNonTarget) {
             pocketClass += ' occupied pick-dimmed';
           } else if (isOccupied) {
@@ -2014,6 +2124,7 @@ export const CompartmentGrid: React.FC<CompartmentGridProps> = ({
           const isPickedClickable = isPicked && !disabled && !isPickMode && !!onSelectOccupied;
           const displaySerial = sessionPicked?.serial_number || comp.serial_number || comp.put?.serial_number;
           const displayModel = sessionPicked?.model_number || comp.material_name || comp.put?.model_number;
+          const displayHoldReason = comp.put?.hold_reason || null;
           const displayRevision = comp.put?.revision || 'N/A';
           const displayBatch = comp.put?.batch_id || 'N/A';
           const displayFamily = comp.put?.family_text || 'N/A';
@@ -2048,7 +2159,7 @@ export const CompartmentGrid: React.FC<CompartmentGridProps> = ({
                   : isPickTarget
                     ? `Pocket #${comp.compartment_number} | ${enforceOrder && fifoRank ? `FIFO #${fifoRank}` : 'SELECTED'} TARGET TO PICK | Serial: ${displaySerial || 'N/A'} | ${metaLabel}`
                     : isOccupied
-                      ? `Pocket #${comp.compartment_number} | ${fifoRank ? 'ALLOCATED PICK TARGET | ' : 'LOADED | '}Serial: ${displaySerial || 'N/A'} | Model: ${displayModel || 'N/A'} | ${metaLabel}${isOccupiedClickable && (!isPickMode || enforceOrder || Boolean(fifoRank)) ? (isPickMode ? ' (Click to select for pick)' : ' (Click to inspect)') : ''}`
+                      ? `Pocket #${comp.compartment_number} | ${isHold ? `ON HOLD${displayHoldReason ? ` (${displayHoldReason})` : ''} | ` : fifoRank ? 'ALLOCATED PICK TARGET | ' : 'LOADED | '}Serial: ${displaySerial || 'N/A'} | Model: ${displayModel || 'N/A'} | ${metaLabel}${isOccupiedClickable && (!isPickMode || enforceOrder || Boolean(fifoRank)) ? (isPickMode ? ' (Click to select for pick)' : ' (Click to inspect)') : ''}`
                       : disabled || isPickMode
                         ? `Pocket #${comp.compartment_number} (Empty)`
                         : isNextTarget
@@ -2184,8 +2295,8 @@ export const CompartmentGrid: React.FC<CompartmentGridProps> = ({
                         </span>
                         <div
                           className="status-led-green"
-                          style={isHoldInPickMode ? { background: '#ef4444', boxShadow: '0 0 6px #ef4444' } : undefined}
-                          title={isHold ? 'Serial ON HOLD' : 'Module Seated - PASS & STORED'}
+                          style={isHold ? { background: '#ef4444', boxShadow: '0 0 6px #ef4444' } : undefined}
+                          title={isHold ? `Serial ON HOLD${displayHoldReason ? `: ${displayHoldReason}` : ''}` : 'Module Seated - PASS & STORED'}
                         />
                       </div>
                     )}
@@ -2193,7 +2304,7 @@ export const CompartmentGrid: React.FC<CompartmentGridProps> = ({
 
                   <div
                     className={isTargetSlot || isPickTarget ? 'pcb-module-body-target' : 'pcb-module-body'}
-                    title={`Serial: ${displaySerial || 'N/A'}\nModel: ${displayModel || 'N/A'}\n${metaLabel}\nStatus: ${isPickTarget ? (enforceOrder && fifoRank ? `FIFO #${fifoRank} TARGET` : 'SELECTED TARGET') : isTargetSlot ? 'ALLOCATED PICK TARGET' : isHold ? 'ON HOLD' : 'PASS & STORED'}`}
+                    title={`Serial: ${displaySerial || 'N/A'}\nModel: ${displayModel || 'N/A'}\n${metaLabel}\nStatus: ${isPickTarget ? (enforceOrder && fifoRank ? `FIFO #${fifoRank} TARGET` : 'SELECTED TARGET') : isTargetSlot ? 'ALLOCATED PICK TARGET' : isHold ? `ON HOLD${displayHoldReason ? ` — ${displayHoldReason}` : ''}` : 'PASS & STORED'}`}
                   >
                     <div className="unit-data-group">
                       <span className={isTargetSlot || isPickTarget ? 'unit-field-label-picked' : 'unit-field-label'}>
@@ -2215,12 +2326,26 @@ export const CompartmentGrid: React.FC<CompartmentGridProps> = ({
                       </span>
                     </div>
 
+                    {(isTargetSlot || isPickTarget) && isHold && (
+                      <div
+                        className="unit-pass-pill"
+                        style={{
+                          background: 'rgba(220, 38, 38, 0.7)',
+                          borderColor: '#fca5a5',
+                          color: '#ffffff',
+                        }}
+                        title={displayHoldReason || 'On Hold'}
+                      >
+                        <span>ON HOLD</span>
+                      </div>
+                    )}
+
                     {!(isTargetSlot || isPickTarget) && (
                       <div
                         className="unit-pass-pill"
                         style={
                           isHold
-                            ? { background: 'rgba(239, 68, 68, 0.25)', borderColor: 'rgba(239, 68, 68, 0.5)', color: '#fca5a5' }
+                            ? { background: 'rgba(220, 38, 38, 0.35)', borderColor: 'rgba(248, 113, 113, 0.65)', color: '#fecaca' }
                             : undefined
                         }
                       >

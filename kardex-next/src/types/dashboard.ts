@@ -1,3 +1,24 @@
+export interface HoldSyncSummary {
+  excelDir: string;
+  fileName: string | null;
+  fileModifiedAt: string | null;
+  lastSyncAt: string | null;
+  lastAttemptAt?: string | null;
+  totalExcelRows: number;
+  uniqueSerials: number;
+  activeOnHoldInExcel: number;
+  offHoldInExcel: number;
+  matchedActiveInDb: number;
+  matchedHoldInDb?: number;
+  matchedOffHoldInDb?: number;
+  newlyHeldCount: number;
+  updatedReasonCount: number;
+  releasedCount: number;
+  cacheSize?: number;
+  skippedUnchanged?: boolean;
+  error: string | null;
+}
+
 export interface DashboardCounts {
   validScanCount: number;
   invalidScanCount: number;
@@ -14,4 +35,5 @@ export interface DashboardCounts {
   draftHUs: number;
   regularHUs?: number;
   verticalHUs?: number;
+  holdSync?: HoldSyncSummary | null;
 }

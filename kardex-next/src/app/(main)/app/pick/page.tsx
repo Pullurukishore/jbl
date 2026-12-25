@@ -842,9 +842,7 @@ export default function PickWorkstationPage() {
 
           if (!preserveSelection) {
             const eligibleCount = res.data.filter(
-              (it) =>
-                it.pick_status !== 'HOLD' &&
-                !(it.bin_lock && !it.bin_lock.is_mine)
+              (it) => !(it.bin_lock && !it.bin_lock.is_mine)
             ).length;
             const maxAllowed = Math.min(maxPickQuantityRef.current, Math.max(1, eligibleCount));
             const clampedTarget = Math.min(Math.max(1, selectTargetQtyRef.current), maxAllowed);
@@ -900,9 +898,7 @@ export default function PickWorkstationPage() {
   const eligibleInventoryCount = useMemo(
     () =>
       inventoryList.filter(
-        (item) =>
-          item.pick_status !== 'HOLD' &&
-          !getOtherLockForHuId(item.handling_unit?.hu_id, lockedBinsByOther)
+        (item) => !getOtherLockForHuId(item.handling_unit?.hu_id, lockedBinsByOther)
       ).length,
     [inventoryList, lockedBinsByOther, getOtherLockForHuId]
   );
@@ -1031,10 +1027,6 @@ export default function PickWorkstationPage() {
   const handleToggleSelectSerial = useCallback(
     (item: AvailableInventoryItem) => {
       if (isProcessing) return;
-      if (item.pick_status === 'HOLD') {
-        setErrorMsg(`Serial ${item.serial_number} is ON HOLD in MES and cannot be picked.`);
-        return;
-      }
       const otherLock = getOtherLockForHuId(item.handling_unit?.hu_id);
       if (otherLock) {
         const owner = otherLock.locked_by_name || otherLock.locked_by_user_id || 'another operator';
@@ -1103,13 +1095,16 @@ export default function PickWorkstationPage() {
   const handleSelectFirstN = () => {
     if (isProcessing) return;
     setSelectSessionFinished(false);
-    const toSelect = filteredInventory
-      .filter(
-        (item) =>
-          item.pick_status !== 'HOLD' &&
-          !getOtherLockForHuId(item.handling_unit?.hu_id) &&
-          !selectPickedSerialSet.has(item.serial_number.toUpperCase())
-      )
+    const unlockedUnpicked = filteredInventory.filter(
+      (item) =>
+        !getOtherLockForHuId(item.handling_unit?.hu_id) &&
+        !selectPickedSerialSet.has(item.serial_number.toUpperCase())
+    );
+    const orderedForFirstN = [
+      ...unlockedUnpicked.filter((item) => item.pick_status !== 'HOLD'),
+      ...unlockedUnpicked.filter((item) => item.pick_status === 'HOLD'),
+    ];
+    const toSelect = orderedForFirstN
       .slice(0, selectTargetQty)
       .map((item) => item.serial_number);
     pruneAndReleaseUnrepresentedSelectBins(toSelect);

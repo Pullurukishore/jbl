@@ -716,6 +716,9 @@ exports.getSerialAgingList = asyncHandler(async (req, res) => {
                 family_text: r.family_text || null,
                 process_status: r.process_status,
                 pick_status: r.pick_status,
+                hold_reason: r.hold_reason || null,
+                hold_source: r.hold_source || null,
+                hold_type: r.hold_type || null,
                 pv_status: r.pv_status,
                 scanned_at: r.scanned_at,
                 birth_date: r.birth_date,
@@ -827,6 +830,9 @@ exports.getKanbanAgingList = asyncHandler(async (req, res) => {
                 family_text: r.family_text || null,
                 process_status: r.process_status,
                 pick_status: r.pick_status,
+                hold_reason: r.hold_reason || null,
+                hold_source: r.hold_source || null,
+                hold_type: r.hold_type || null,
                 pv_status: r.pv_status,
                 scanned_at: r.scanned_at,
                 birth_date: r.birth_date,
@@ -932,6 +938,9 @@ exports.getAgingExportData = asyncHandler(async (req, res) => {
                 storage_status: r.handling_unit?.storage_status || 'N/A',
                 process_status: r.process_status || 'N/A',
                 pick_status: r.pick_status,
+                hold_reason: r.hold_reason || 'N/A',
+                hold_source: r.hold_source || 'N/A',
+                hold_type: r.hold_type || 'N/A',
                 pv_status: r.pv_status || 'PASS',
                 scanned_at: r.scanned_at,
                 birth_date: r.birth_date || 'N/A',
@@ -1007,6 +1016,7 @@ const EXPORT_COLUMNS = [
     { header: 'INBOUND TIME', key: 'inbound_time', width: 20 },
     { header: 'OUTBOUND PICK', key: 'outbound_pick', width: 20 },
     { header: 'STATUS', key: 'status', width: 12 },
+    { header: 'HOLD REASON', key: 'hold_reason', width: 32 },
     { header: 'SCANNED BY', key: 'scanned_by', width: 15 }
 ];
 
@@ -1075,6 +1085,7 @@ function formatExportRowValues(r, rowIndex, now) {
         formatExportDateTime(scannedAt),
         outboundPick,
         pickStatus,
+        r.hold_reason || '',
         r.scanned_by || 'SYSTEM'
     ];
 }
@@ -1105,6 +1116,7 @@ async function streamAgingRows(queryOptions, isClientConnected, onBatch) {
             'family_text',
             'process_status',
             'pick_status',
+            'hold_reason',
             'pv_status',
             'scanned_at',
             'birth_date',
@@ -1610,9 +1622,22 @@ exports.getSerialAuditDetails = asyncHandler(async (req, res) => {
             };
         }
 
+        const { getHoldSerialMetadataMap } = require('../utils/holdExcelSync');
+        const excelMap = put?.serial_number
+            ? await getHoldSerialMetadataMap([put.serial_number]).catch(() => new Map())
+            : new Map();
+        const snUpper = put?.serial_number ? String(put.serial_number).trim().toUpperCase() : '';
+        const excelMeta = snUpper ? excelMap.get(snUpper) : null;
+        const plainPut = put ? (typeof put.get === 'function' ? put.get({ plain: true }) : put) : null;
+        if (plainPut && excelMeta) {
+            plainPut.hold_excel_status = plainPut.hold_excel_status || excelMeta.hold_status || null;
+            plainPut.hold_excel_reason = excelMeta.hold_reason || null;
+            plainPut.hold_excel_type = plainPut.hold_type || excelMeta.hold_type || null;
+        }
+
         return res.status(200).json({
             serialNumber,
-            put: put || null,
+            put: plainPut || null,
             aging: aging || null,
             logs: logs || []
         });

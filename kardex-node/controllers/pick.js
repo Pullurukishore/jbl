@@ -7,6 +7,7 @@ const { Op } = require('sequelize');
 const { getPVStatusCheck, getWipBySerialNumber, updateBoardHistory } = require('../utils/api-call');
 const moment = require('moment');
 const { safeOrder } = require('../utils/sqlSecurity');
+const { lookupHoldSerial } = require('../utils/holdExcelSync');
 const {
     SELECTION_LOCK_TTL_MS,
     BIN_LOCK_TTL_MS,
@@ -54,6 +55,47 @@ function safeWriteSSE(res, data) {
             if (typeof res.flush === 'function') res.flush();
         } catch (_) { }
     }
+}
+
+/**
+ * Syncs and resolves Hold metadata for Pick workflows without blocking execution.
+ * Hold serials are allowed for Pick while preserving Hold Reason/Source/Type on the record and logs.
+ */
+async function syncAndFormatHoldForPick(putRecord, excelHold, isMesHold) {
+    const isExcelHold = Boolean(excelHold?.isHold);
+    const isDbHold = putRecord?.pick_status === 'HOLD';
+    const isHold = Boolean(isMesHold || isExcelHold || isDbHold);
+    if (!isHold) {
+        return { isHold: false, holdReason: null, holdSource: null, holdType: null };
+    }
+
+    const holdReason = isExcelHold
+        ? (excelHold.holdReason || 'On Hold in Excel')
+        : (putRecord?.hold_reason || (isMesHold ? 'Serial Number is On Hold in MES' : 'On Hold'));
+    const holdSource =
+        isExcelHold && isMesHold
+            ? 'EXCEL+MES'
+            : isExcelHold
+                ? 'EXCEL'
+                : isMesHold
+                    ? 'MES'
+                    : (putRecord?.hold_source || null);
+    const holdType = isExcelHold ? (excelHold.holdType || null) : (putRecord?.hold_type || null);
+
+    if (putRecord && (isMesHold || isExcelHold)) {
+        await putRecord.update({
+            hold_reason: holdReason,
+            hold_source: holdSource,
+            ...(excelHold ? {
+                hold_excel_status: excelHold.holdStatus || 'On Hold',
+                hold_type: holdType,
+                hold_file_name: excelHold.sourceFile || null,
+            } : {}),
+            hold_updated_at: new Date(),
+        });
+    }
+
+    return { isHold: true, holdReason, holdSource, holdType };
 }
 
 
@@ -269,18 +311,24 @@ exports.createPick = asyncHandler(async (req, res) => {
                 return res.end();
             }
         } else {
-            // Mode A: FIFO Auto-Selection (skip bins locked by other operators)
+            // Mode A: FIFO Auto-Selection (AVAILABLE first, then HOLD allowed; skip bins locked by other operators)
             const { otherLockMap } = await getActiveBinLocks(req.user);
+            const isPgPick = db.sequelize.getDialect() === 'postgres';
+            const putStatusCol = isPgPick ? '"put"."pick_status"' : 'put.pick_status';
             const allCandidates = await db.put.findAll({
                 where: {
                     model_number: resolvedModelNumber,
-                    pick_id: null
+                    pick_id: null,
+                    pick_status: { [Op.in]: ['AVAILABLE', 'HOLD'] }
                 },
                 include: [
                     { model: db.handling_unit },
                     { model: db.compartment, required: false }
                 ],
-                order: [['birth_date', 'ASC']]
+                order: [
+                    [db.sequelize.literal(`CASE WHEN ${putStatusCol} = 'HOLD' THEN 1 ELSE 0 END`), 'ASC'],
+                    ['birth_date', 'ASC']
+                ]
             }) || [];
 
             candidates = allCandidates.filter((c) => {
@@ -316,6 +364,7 @@ exports.createPick = asyncHandler(async (req, res) => {
 
         // Loop and validate candidates against MES until target quantity is reached
         let validSerialNumbers = [];
+        const holdMetaByPutId = new Map();
 
         for (let i = 0; i < candidates.length; i++) {
             const putEntry = candidates[i];
@@ -328,10 +377,11 @@ exports.createPick = asyncHandler(async (req, res) => {
                 process_id
             });
 
-            // 1. Concurrent MES PV Status & WIP Hold Checks
-            const [pvStatusResponse, getWipSerialResponse] = await Promise.all([
+            // 1. Concurrent MES PV Status, WIP Hold, & Excel Hold Checks
+            const [pvStatusResponse, getWipSerialResponse, excelHold] = await Promise.all([
                 getPVStatusCheck(putEntry.serial_number, pickProcessStep),
-                getWipBySerialNumber(putEntry.serial_number)
+                getWipBySerialNumber(putEntry.serial_number),
+                lookupHoldSerial(putEntry.serial_number, { refreshIfStale: true }),
             ]);
 
             if (pvStatusResponse?.isError) {
@@ -397,26 +447,10 @@ exports.createPick = asyncHandler(async (req, res) => {
                 continue;
             }
 
-            const isOnHold = getWipSerialResponse.data?.CurrentlyOnHold;
-            if (isOnHold) {
-                await putEntry.update({ pick_status: 'HOLD' });
-                if (hasManualSerials) {
-                    logs.push(await createAndSendLog({
-                        entity_number: putEntry.serial_number,
-                        activity: 'CHECK_STATUS',
-                        status: 'FAILED',
-                        message: `Serial ${putEntry.serial_number} is currently ON HOLD in MES WIP.`,
-                        ...entryBinSlot(putEntry, targetHuId, targetCompartmentNumber),
-                        logged_by: req.user?.id,
-                        log_type: 'PICK_PROCESS',
-                        user_first_name: req.user?.first_name,
-                        user_last_name: req.user?.last_name,
-                        user_id: req.user?.user_id,
-                        process_id
-                    }, res));
-                    return res.end();
-                }
-                continue;
+            const isMesHold = Boolean(getWipSerialResponse.data?.CurrentlyOnHold);
+            const holdMeta = await syncAndFormatHoldForPick(putEntry, excelHold, isMesHold);
+            if (holdMeta.isHold) {
+                holdMetaByPutId.set(putEntry.id, holdMeta);
             }
 
             validSerialNumbers.push(putEntry);
@@ -499,11 +533,22 @@ exports.createPick = asyncHandler(async (req, res) => {
             }
         }
 
+        const pickedHoldEntries = updatedEntries.filter((e) => holdMetaByPutId.has(e.id));
+        const holdSummarySuffix = pickedHoldEntries.length > 0
+            ? ` (HOLD serials allowed: ${pickedHoldEntries.map((e) => `${e.serial_number}${holdMetaByPutId.get(e.id)?.holdReason ? `: ${holdMetaByPutId.get(e.id).holdReason}` : ''}`).join('; ')})`
+            : '';
+
         logs.push(await createAndSendLog({
             entity_number: resolvedModelNumber,
             activity: 'CHECK_STATUS',
             status: 'SUCCESS',
-            message: `MES Kanban board history updated for all ${updatedEntries.length} serial numbers.`,
+            message: `MES Kanban board history updated for all ${updatedEntries.length} serial numbers.${holdSummarySuffix}`,
+            ...(pickedHoldEntries.length > 0 ? {
+                is_hold: true,
+                hold_reason: holdMetaByPutId.get(pickedHoldEntries[0].id)?.holdReason || null,
+                hold_source: holdMetaByPutId.get(pickedHoldEntries[0].id)?.holdSource || null,
+                hold_type: holdMetaByPutId.get(pickedHoldEntries[0].id)?.holdType || null,
+            } : {}),
             logged_by: req.user?.id,
             log_type: 'PICK_PROCESS',
             user_first_name: req.user?.first_name,
@@ -670,9 +715,15 @@ exports.createPick = asyncHandler(async (req, res) => {
             activity: finalActivity,
             status: 'SUCCESS',
             message: skipFile
-                ? `Pick completed for ${updatedEntries.length} unit(s) (${updatedEntries.map(e => e.serial_number).join(', ')}). MES Kanban-Out updated.`
-                : `File ${genFileName} generated successfully with ${updatedEntries.length} line items.`,
+                ? `Pick completed for ${updatedEntries.length} unit(s) (${updatedEntries.map(e => e.serial_number).join(', ')}). MES Kanban-Out updated.${holdSummarySuffix}`
+                : `File ${genFileName} generated successfully with ${updatedEntries.length} line items.${holdSummarySuffix}`,
             success: true,
+            is_hold: pickedHoldEntries.length > 0,
+            ...(pickedHoldEntries.length > 0 ? {
+                hold_reason: holdMetaByPutId.get(pickedHoldEntries[0].id)?.holdReason || null,
+                hold_source: holdMetaByPutId.get(pickedHoldEntries[0].id)?.holdSource || null,
+                hold_type: holdMetaByPutId.get(pickedHoldEntries[0].id)?.holdType || null,
+            } : {}),
             fileName: genFileName,
             file_id: newFile ? newFile.id : null,
             pick_id: savedPickEntry.id,
@@ -777,31 +828,43 @@ exports.getPickPlan = asyncHandler(async (req, res) => {
             seedSerial = cleanInput;
         }
 
-        // 2. Count total available in Kardex for this model
-        const totalAvailable = await db.put.count({
-            where: {
-                model_number: resolvedModelNumber,
-                pick_id: null
-            }
-        });
+        // 2. Count total pickable units (AVAILABLE + HOLD) in Kardex for this model
+        const [totalAvailable, holdCount] = await Promise.all([
+            db.put.count({
+                where: {
+                    model_number: resolvedModelNumber,
+                    pick_id: null,
+                    pick_status: { [Op.in]: ['AVAILABLE', 'HOLD'] }
+                }
+            }),
+            db.put.count({
+                where: {
+                    model_number: resolvedModelNumber,
+                    pick_id: null,
+                    pick_status: 'HOLD'
+                }
+            })
+        ]);
 
         if (totalAvailable === 0) {
             return res.status(200).json({
                 resolvedModelNumber,
                 requestedQuantity: reqQty,
                 totalAvailable: 0,
+                holdCount,
                 allocatedQuantity: 0,
                 bins: [],
                 message: `No available inventory found for model "${resolvedModelNumber}".`
             });
         }
 
-        // 3. Find unlocked candidates according to FIFO (ordered by birth_date ASC)
+        // 3. Find unlocked candidates according to FIFO (scanned seedSerial first, AVAILABLE before HOLD, birth_date ASC)
         const { otherLockMap, lockedHuPkIds } = await getLockedHandlingUnitPksForOtherUsers(req.user);
         const planWhere = lockedHuPkIds.length > 0
             ? {
                 model_number: resolvedModelNumber,
                 pick_id: null,
+                pick_status: { [Op.in]: ['AVAILABLE', 'HOLD'] },
                 [Op.or]: [
                     { handling_unit_id: { [Op.is]: null } },
                     { handling_unit_id: { [Op.notIn]: lockedHuPkIds } }
@@ -809,17 +872,24 @@ exports.getPickPlan = asyncHandler(async (req, res) => {
             }
             : {
                 model_number: resolvedModelNumber,
-                pick_id: null
+                pick_id: null,
+                pick_status: { [Op.in]: ['AVAILABLE', 'HOLD'] }
             };
 
         const isPg = db.sequelize.getDialect() === 'postgres';
         const putSerialCol = isPg ? '"put"."serial_number"' : 'put.serial_number';
+        const putStatusCol = isPg ? '"put"."pick_status"' : 'put.pick_status';
+        const holdLastOrder = [
+            db.sequelize.literal(`CASE WHEN ${putStatusCol} = 'HOLD' THEN 1 ELSE 0 END`),
+            'ASC'
+        ];
         const orderClause = seedSerial
             ? [
                 [db.sequelize.literal(`CASE WHEN ${putSerialCol} = ${db.sequelize.escape(seedSerial)} THEN 0 ELSE 1 END`), 'ASC'],
+                holdLastOrder,
                 ['birth_date', 'ASC']
             ]
-            : [['birth_date', 'ASC']];
+            : [holdLastOrder, ['birth_date', 'ASC']];
 
         const candidates = await db.put.findAll({
             where: planWhere,
@@ -866,7 +936,10 @@ exports.getPickPlan = asyncHandler(async (req, res) => {
                 compartment_id: item.compartment_id,
                 birth_date: item.birth_date,
                 process_status: item.process_status || null,
-                pick_status: item.pick_status || 'AVAILABLE'
+                pick_status: item.pick_status || 'AVAILABLE',
+                hold_reason: item.hold_reason || null,
+                hold_source: item.hold_source || null,
+                hold_type: item.hold_type || null
             });
         }
 
@@ -876,6 +949,7 @@ exports.getPickPlan = asyncHandler(async (req, res) => {
             resolvedModelNumber,
             requestedQuantity: reqQty,
             totalAvailable,
+            holdCount,
             allocatedQuantity: candidates.length,
             bins,
             totalBins: bins.length,
@@ -933,9 +1007,12 @@ exports.createBinPick = asyncHandler(async (req, res) => {
             huRecord = await db.handling_unit.findOne({ where: { hu_id: targetHuId } });
         }
 
+        const isPgBin = db.sequelize.getDialect() === 'postgres';
+        const binStatusCol = isPgBin ? '"put"."pick_status"' : 'put.pick_status';
         const whereCondition = {
             model_number: resolvedModelNumber,
-            pick_id: null
+            pick_id: null,
+            pick_status: { [Op.in]: ['AVAILABLE', 'HOLD'] }
         };
         if (huRecord) {
             whereCondition.handling_unit_id = huRecord.id;
@@ -951,7 +1028,10 @@ exports.createBinPick = asyncHandler(async (req, res) => {
         candidates = await db.put.findAll({
             where: whereCondition,
             include: [{ model: db.compartment, required: false }],
-            order: [['birth_date', 'ASC']],
+            order: [
+                [db.sequelize.literal(`CASE WHEN ${binStatusCol} = 'HOLD' THEN 1 ELSE 0 END`), 'ASC'],
+                ['birth_date', 'ASC']
+            ],
             limit: quantity
         });
 
@@ -973,6 +1053,7 @@ exports.createBinPick = asyncHandler(async (req, res) => {
 
         // 3. MES Validation per serial in this bin
         let validSerialNumbers = [];
+        const binHoldMetaByPutId = new Map();
         for (let i = 0; i < candidates.length; i++) {
             const putEntry = candidates[i];
             safeWriteSSE(res, {
@@ -984,9 +1065,10 @@ exports.createBinPick = asyncHandler(async (req, res) => {
                 process_id
             });
 
-            const [pvStatusResponse, getWipSerialResponse] = await Promise.all([
+            const [pvStatusResponse, getWipSerialResponse, excelHold] = await Promise.all([
                 getPVStatusCheck(putEntry.serial_number, pickProcessStep),
-                getWipBySerialNumber(putEntry.serial_number)
+                getWipBySerialNumber(putEntry.serial_number),
+                lookupHoldSerial(putEntry.serial_number, { refreshIfStale: true }),
             ]);
 
             if (pvStatusResponse?.isError || pvStatusResponse !== 'PASS') {
@@ -1006,23 +1088,10 @@ exports.createBinPick = asyncHandler(async (req, res) => {
                 return res.end();
             }
 
-            const isOnHold = getWipSerialResponse?.data?.CurrentlyOnHold;
-            if (isOnHold) {
-                await putEntry.update({ pick_status: 'HOLD' });
-                logs.push(await createAndSendLog({
-                    entity_number: putEntry.serial_number,
-                    activity: 'CHECK_STATUS',
-                    status: 'FAILED',
-                    message: `[Bin ${targetHuId}] Serial ${putEntry.serial_number} is currently ON HOLD in MES WIP.`,
-                    ...entryBinSlot(putEntry, huRecord?.hu_id || (targetHuId !== 'NO_BIN' ? targetHuId : null)),
-                    logged_by: req.user?.id,
-                    log_type: 'PICK_PROCESS',
-                    user_first_name: req.user?.first_name,
-                    user_last_name: req.user?.last_name,
-                    user_id: req.user?.user_id,
-                    process_id
-                }, res));
-                return res.end();
+            const isMesHold = Boolean(getWipSerialResponse?.data?.CurrentlyOnHold);
+            const holdMeta = await syncAndFormatHoldForPick(putEntry, excelHold, isMesHold);
+            if (holdMeta.isHold) {
+                binHoldMetaByPutId.set(putEntry.id, holdMeta);
             }
 
             validSerialNumbers.push(putEntry);
@@ -1159,13 +1228,24 @@ exports.createBinPick = asyncHandler(async (req, res) => {
             }
         }
 
+        const pickedBinHoldEntries = updatedEntries.filter((e) => binHoldMetaByPutId.has(e.id));
+        const binHoldSuffix = pickedBinHoldEntries.length > 0
+            ? ` (HOLD serials allowed: ${pickedBinHoldEntries.map((e) => `${e.serial_number}${binHoldMetaByPutId.get(e.id)?.holdReason ? `: ${binHoldMetaByPutId.get(e.id).holdReason}` : ''}`).join('; ')})`
+            : '';
+
         // 7. Send final success event
         logs.push(await createAndSendLog({
             entity_number: targetHuId,
             activity: 'FILE_GENERATED',
             status: 'SUCCESS',
-            message: `[Bin ${targetHuId}] File ${genFileName} generated for ${updatedEntries.length} picked items.`,
+            message: `[Bin ${targetHuId}] File ${genFileName} generated for ${updatedEntries.length} picked items.${binHoldSuffix}`,
             success: true,
+            is_hold: pickedBinHoldEntries.length > 0,
+            ...(pickedBinHoldEntries.length > 0 ? {
+                hold_reason: binHoldMetaByPutId.get(pickedBinHoldEntries[0].id)?.holdReason || null,
+                hold_source: binHoldMetaByPutId.get(pickedBinHoldEntries[0].id)?.holdSource || null,
+                hold_type: binHoldMetaByPutId.get(pickedBinHoldEntries[0].id)?.holdType || null,
+            } : {}),
             fileName: genFileName,
             file_id: newFile.id,
             pick_id: savedPickEntry.id,
@@ -1472,24 +1552,24 @@ exports.validateSerialForPick = asyncHandler(async (req, res) => {
         });
     }
 
-    // 4. WIP Hold Check
-    const wipResponse = await getWipBySerialNumber(cleanSerial);
+    // 4. WIP & Excel Hold Check
+    const [wipResponse, excelHold] = await Promise.all([
+        getWipBySerialNumber(cleanSerial),
+        lookupHoldSerial(cleanSerial, { refreshIfStale: true }),
+    ]);
     if (wipResponse?.isError) {
         return res.status(400).json({
             error: `WIP Status check failed: ${wipResponse?.error?.message || 'Unknown MES error'}`
         });
     }
-    const isOnHold = wipResponse?.data?.CurrentlyOnHold;
-    if (isOnHold) {
-        await putRecord.update({ pick_status: 'HOLD' });
-        return res.status(400).json({
-            error: `Serial ${cleanSerial} is currently marked ON HOLD in MES WIP.`
-        });
-    }
+    const isMesHold = Boolean(wipResponse?.data?.CurrentlyOnHold);
+    const holdMeta = await syncAndFormatHoldForPick(putRecord, excelHold, isMesHold);
 
     return res.status(200).json({
         success: true,
-        message: `Serial ${cleanSerial} verified successfully.`,
+        message: holdMeta.isHold
+            ? `Serial ${cleanSerial} is ON HOLD (${holdMeta.holdReason}) — allowed for PICK.`
+            : `Serial ${cleanSerial} verified successfully.`,
         data: {
             id: putRecord.id,
             serial_number: putRecord.serial_number,
@@ -1498,6 +1578,11 @@ exports.validateSerialForPick = asyncHandler(async (req, res) => {
             batch_id: putRecord.batch_id || null,
             family_text: putRecord.family_text || null,
             pv_status: 'PASS',
+            is_hold: holdMeta.isHold,
+            pick_status: putRecord.pick_status || 'AVAILABLE',
+            hold_reason: holdMeta.holdReason,
+            hold_source: holdMeta.holdSource,
+            hold_type: holdMeta.holdType,
             compartment_number: putRecord.compartment?.compartment_number || null,
             handling_unit_id: putRecord.handling_unit_id,
             bin_hu_id: putRecord.handling_unit?.hu_id || null,

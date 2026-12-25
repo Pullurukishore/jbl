@@ -43,6 +43,8 @@ export interface MaterialBinUnit {
   family_text?: string | null;
   compartment_number: number | string;
   pick_status: string;
+  hold_reason?: string | null;
+  hold_source?: string | null;
   pv_status: string;
 }
 
@@ -62,6 +64,8 @@ export interface MaterialSerialItem {
   pv_status: string;
   process_status: string;
   pick_status: string;
+  hold_reason?: string | null;
+  hold_source?: string | null;
   scanned_by: string;
   scanned_at: string;
   birth_date: string | null;

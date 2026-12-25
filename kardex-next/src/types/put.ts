@@ -24,6 +24,14 @@ export interface Put {
   text_file_downloaded: boolean;
   scanned_by: string;
   pick_status: PickStatus;
+  hold_reason?: string | null;
+  hold_source?: string | null;
+  hold_excel_status?: string | null;
+  hold_excel_reason?: string | null;
+  hold_excel_type?: string | null;
+  hold_type?: string | null;
+  hold_file_name?: string | null;
+  hold_updated_at?: string | null;
   scanned_at: string;
   pick_id: number | null;
   text_file_id: number | null;
@@ -67,6 +75,7 @@ export interface PutSearchParams {
   sort?: [string, string];
   startDate?: string;
   endDate?: string;
+  pickStatus?: string;
 }
 
 export interface FindByModelAndQtyParams {

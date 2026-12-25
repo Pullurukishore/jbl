@@ -33,7 +33,7 @@ import { apiPost } from '@/lib/api';
 import { copyToClipboard } from '@/lib/clipboard';
 import { formatIndianDate, formatIndianDateTime } from '@/lib/date';
 import { useAuth } from '@/context/AuthContext';
-import { DashboardCounts, Put, PaginatedResponse } from '@/types';
+import { DashboardCounts, HoldSyncSummary, Put, PaginatedResponse } from '@/types';
 import { PieChart, Pie, Cell, ResponsiveContainer, Tooltip } from 'recharts';
 import {
   Calendar,
@@ -53,6 +53,7 @@ import {
   Eye,
   ExternalLink,
   FileSpreadsheet,
+  AlertTriangle,
 } from 'lucide-react';
 
 function renderProcessStatusBadge(status?: string | null) {
@@ -250,7 +251,7 @@ const DashboardRowsTable = memo(function DashboardRowsTable({
       `}</style>
       <table
         className="table table-hover table-bordered align-middle"
-        style={{ minWidth: '1460px', opacity: tableLoading ? 0.6 : 1, transition: 'opacity 0.15s ease' }}
+        style={{ minWidth: '1660px', opacity: tableLoading ? 0.6 : 1, transition: 'opacity 0.15s ease' }}
       >
       <thead>
         <tr>
@@ -265,12 +266,20 @@ const DashboardRowsTable = memo(function DashboardRowsTable({
           <th className="text-center">IN Date & Time</th>
           <th className="text-center">OUT Date & Time</th>
           <th className="text-center">Pick Status</th>
+          <th>Hold Reason</th>
           <th>Scanned By</th>
         </tr>
       </thead>
       <tbody>
         {puts.map((row) => (
-          <tr key={row.id}>
+          <tr
+            key={row.id}
+            style={
+              row.pick_status === 'HOLD'
+                ? { backgroundColor: '#fff5f5' }
+                : undefined
+            }
+          >
             <td>
               <div className="d-flex align-items-center justify-content-between gap-1">
                 <Link
@@ -457,6 +466,72 @@ const DashboardRowsTable = memo(function DashboardRowsTable({
                 {row.pick_status}
               </span>
             </td>
+            <td style={{ maxWidth: '280px' }}>
+              {row.hold_reason ? (
+                <div className="d-flex flex-column gap-1" title={`${row.hold_source ? `[${row.hold_source}] ` : ''}${row.hold_type ? `${row.hold_type}: ` : ''}${row.hold_reason}`}>
+                  <span
+                    className="badge text-start text-wrap"
+                    style={{
+                      backgroundColor: row.pick_status === 'HOLD' ? '#fee2e2' : '#f8fafc',
+                      color: row.pick_status === 'HOLD' ? '#991b1b' : '#475569',
+                      border: row.pick_status === 'HOLD' ? '1px solid #fca5a5' : '1px solid #cbd5e1',
+                      fontSize: '11.5px',
+                      fontWeight: 600,
+                      lineHeight: 1.35,
+                      padding: '4px 8px',
+                    }}
+                  >
+                    {row.hold_reason}
+                  </span>
+                  {(row.hold_source || row.hold_type) && (
+                    <span className="text-muted" style={{ fontSize: '10.5px', fontWeight: 600 }}>
+                      {[row.hold_source, row.hold_type].filter(Boolean).join(' · ')}
+                    </span>
+                  )}
+                </div>
+              ) : row.pick_status === 'HOLD' ? (
+                <span className="badge bg-danger-subtle text-danger border border-danger-subtle" style={{ fontSize: '11px' }}>
+                  On Hold
+                </span>
+              ) : (row.hold_excel_status || row.hold_excel_reason) ? (
+                <div
+                  className="d-flex flex-column gap-1"
+                  title={`Matched in Hold Excel (${row.hold_excel_status || 'Release'})${row.hold_excel_type ? ` · ${row.hold_excel_type}` : ''}${row.hold_excel_reason ? `: ${row.hold_excel_reason}` : ''}`}
+                >
+                  <div className="d-flex align-items-center gap-1 flex-wrap">
+                    <span
+                      className="badge bg-success-subtle text-success border border-success-subtle"
+                      style={{ fontSize: '10.5px', fontWeight: 700 }}
+                    >
+                      Excel: {row.hold_excel_status || 'Release'}
+                    </span>
+                    {row.hold_excel_type && (
+                      <span className="text-muted" style={{ fontSize: '10.5px', fontWeight: 600 }}>
+                        {row.hold_excel_type}
+                      </span>
+                    )}
+                  </div>
+                  {row.hold_excel_reason && (
+                    <span
+                      className="badge text-start text-wrap"
+                      style={{
+                        backgroundColor: '#f8fafc',
+                        color: '#334155',
+                        border: '1px solid #cbd5e1',
+                        fontSize: '11px',
+                        fontWeight: 600,
+                        lineHeight: 1.35,
+                        padding: '4px 8px',
+                      }}
+                    >
+                      {row.hold_excel_reason}
+                    </span>
+                  )}
+                </div>
+              ) : (
+                <span className="text-muted" style={{ fontSize: '12px' }}>-</span>
+              )}
+            </td>
             <td style={{ whiteSpace: 'nowrap' }}>
               {row.user_first_name
                 ? `${row.user_first_name} ${row.user_last_name || ''}`
@@ -491,6 +566,9 @@ export default function DashboardPage() {
 
   const [startDate, setStartDate] = useState<Date | null>(null);
   const [endDate, setEndDate] = useState<Date | null>(null);
+  const [pickStatusFilter, setPickStatusFilter] = useState<'ALL' | 'AVAILABLE' | 'HOLD' | 'PICKED'>('ALL');
+  const [holdSync, setHoldSync] = useState<HoldSyncSummary | null>(null);
+  const refreshCurrentPutsRef = React.useRef<() => Promise<void>>(async () => {});
 
   // Debounce search input by 300ms to prevent lag and race conditions
   useEffect(() => {
@@ -508,7 +586,7 @@ export default function DashboardPage() {
   const [partLogSerial, setPartLogSerial] = useState<string | undefined>(undefined);
   const [isPartLogModalOpen, setIsPartLogModalOpen] = useState(false);
 
-  // Fetch Counts
+  // Fetch Counts (backend directly checks Excel if stale before computing counts)
   const fetchCounts = useCallback(async () => {
     try {
       setCountsLoading(true);
@@ -517,6 +595,16 @@ export default function DashboardPage() {
         endDate: endDate ? endDate.toISOString() : undefined,
       });
       setCounts(res);
+      if (res?.holdSync) {
+        setHoldSync(res.holdSync);
+        const appliedDbChanges =
+          (res.holdSync.newlyHeldCount || 0) +
+          (res.holdSync.releasedCount || 0) +
+          (res.holdSync.updatedReasonCount || 0);
+        if (!res.holdSync.skippedUnchanged && appliedDbChanges > 0) {
+          void refreshCurrentPutsRef.current();
+        }
+      }
     } catch {
       setCounts(null);
     } finally {
@@ -526,7 +614,7 @@ export default function DashboardPage() {
 
   // Fetch Puts
   const fetchPuts = useCallback(
-    async (pageNum = 1, currentSize = pageSize, query = debouncedSearch) => {
+    async (pageNum = 1, currentSize = pageSize, query = debouncedSearch, status = pickStatusFilter) => {
       const seq = ++reqSeqRef.current;
       try {
         setTableLoading(true);
@@ -538,6 +626,7 @@ export default function DashboardPage() {
           sort: ['id', 'DESC'],
           startDate: startDate ? startDate.toISOString() : undefined,
           endDate: endDate ? endDate.toISOString() : undefined,
+          pickStatus: status !== 'ALL' ? status : undefined,
         });
         if (seq === reqSeqRef.current) {
           setPuts(res.data || []);
@@ -555,8 +644,12 @@ export default function DashboardPage() {
         }
       }
     },
-    [debouncedSearch, startDate, endDate, pageSize]
+    [debouncedSearch, startDate, endDate, pageSize, pickStatusFilter]
   );
+
+  useEffect(() => {
+    refreshCurrentPutsRef.current = () => fetchPuts(page, pageSize, debouncedSearch, pickStatusFilter);
+  }, [fetchPuts, page, pageSize, debouncedSearch, pickStatusFilter]);
 
   useEffect(() => {
     fetchCounts();
@@ -565,6 +658,17 @@ export default function DashboardPage() {
   useEffect(() => {
     fetchPuts(1);
   }, [fetchPuts]);
+
+  // Keep Dashboard automatically updated via direct auto-sync every 60s
+  useEffect(() => {
+    const timer = setInterval(() => {
+      void (async () => {
+        await fetchCounts();
+        await fetchPuts(page, pageSize, debouncedSearch, pickStatusFilter);
+      })();
+    }, 60000);
+    return () => clearInterval(timer);
+  }, [fetchCounts, fetchPuts, page, pageSize, debouncedSearch, pickStatusFilter]);
 
   const handleClearSearch = useCallback(() => {
     setSearch('');
@@ -1246,18 +1350,38 @@ export default function DashboardPage() {
 
             {/* Bottom Stat Row */}
             <div className="row bottom-stat pt-2">
-              <div className="col-6 border-r text-center">
+              <div
+                className="col-6 border-r text-center"
+                role="button"
+                onClick={() => setPickStatusFilter((prev) => (prev === 'HOLD' ? 'ALL' : 'HOLD'))}
+                title="Click to filter Serial Numbers table by HOLD status"
+                style={{
+                  cursor: 'pointer',
+                  borderRadius: '6px',
+                  backgroundColor: pickStatusFilter === 'HOLD' ? 'rgba(239, 68, 68, 0.08)' : 'transparent',
+                }}
+              >
                 <h4 className="text-dark mb-0" style={{ fontSize: '13px', fontWeight: 600 }}>
-                  Hold
+                  Hold {pickStatusFilter === 'HOLD' && <span className="badge bg-danger ms-1" style={{ fontSize: '9px' }}>Filtered</span>}
                 </h4>
-                <h3 className="text-warning fw-bold mb-0">
+                <h3 className="text-danger fw-bold mb-0">
                   {countsLoading ? '...' : counts?.holdPartsCount || 0}
                 </h3>
               </div>
 
-              <div className="col-6 text-center">
+              <div
+                className="col-6 text-center"
+                role="button"
+                onClick={() => setPickStatusFilter((prev) => (prev === 'AVAILABLE' ? 'ALL' : 'AVAILABLE'))}
+                title="Click to filter Serial Numbers table by AVAILABLE status"
+                style={{
+                  cursor: 'pointer',
+                  borderRadius: '6px',
+                  backgroundColor: pickStatusFilter === 'AVAILABLE' ? 'rgba(22, 163, 74, 0.08)' : 'transparent',
+                }}
+              >
                 <h4 className="text-dark mb-0" style={{ fontSize: '13px', fontWeight: 600 }}>
-                  Available
+                  Available {pickStatusFilter === 'AVAILABLE' && <span className="badge bg-success ms-1" style={{ fontSize: '9px' }}>Filtered</span>}
                 </h4>
                 <h3 className="text-success fw-bold mb-0">
                   {countsLoading ? '...' : counts?.availablePartsCount || 0}
@@ -1268,11 +1392,76 @@ export default function DashboardPage() {
         </div>
       </div>
 
+      {/* Hold Excel Compact Auto-Sync Status Strip */}
+      <div
+        className="d-flex align-items-center justify-content-between flex-wrap gap-2 mb-3 px-3 py-2 rounded-3 bg-white"
+        style={{
+          border: holdSync?.error ? '1.5px solid #fecaca' : '1.5px solid #d0d5dd',
+          backgroundColor: holdSync?.error ? '#fff5f5' : '#ffffff',
+          fontSize: '12px',
+        }}
+      >
+        <div className="d-flex align-items-center gap-2 flex-wrap">
+          {holdSync?.error ? (
+            <AlertTriangle size={15} className="text-danger flex-shrink-0" />
+          ) : (
+            <FileSpreadsheet size={15} className="text-success flex-shrink-0" />
+          )}
+          <span className="fw-bold text-dark">Hold Serial Excel Sync:</span>
+          {!holdSync?.error && (
+            <span className="badge bg-success-subtle text-success border border-success-subtle fw-semibold">
+              Auto-Sync Active
+            </span>
+          )}
+          <span className="font-monospace text-muted" style={{ fontSize: '11.5px' }}>
+            {holdSync?.fileName || '\\\\rjnfile01\\NVD_B2B\\Hold Serial No'}
+          </span>
+        </div>
+
+        <div className="d-flex align-items-center gap-2 flex-wrap">
+          {!holdSync?.error && (
+            <span className="badge bg-danger-subtle text-danger border border-danger-subtle">
+              {holdSync?.activeOnHoldInExcel ?? 0} On Hold in Excel · {holdSync?.matchedHoldInDb ?? 0} Held in Kardex
+            </span>
+          )}
+          {!holdSync?.error && (holdSync?.matchedOffHoldInDb ?? 0) > 0 && (
+            <span
+              className="badge bg-success-subtle text-success border border-success-subtle"
+              title="Active serial(s) matched in Excel with Column K Release / Off Hold, so Pick Status stays AVAILABLE"
+            >
+              {holdSync?.matchedOffHoldInDb} Released in Kardex
+            </span>
+          )}
+          {holdSync?.lastSyncAt && (
+            <span className="badge bg-light text-dark border">
+              Synced: {formatIndianDateTime(holdSync.lastSyncAt)}
+            </span>
+          )}
+          {holdSync?.error && (
+            <span className="text-danger fw-semibold">{holdSync.error}</span>
+          )}
+        </div>
+      </div>
+
       {/* Serial Numbers Data Table Card */}
       <div className="card table-card">
         <div className="d-flex justify-content-between align-items-center mb-3 flex-wrap gap-2">
           <div className="d-flex align-items-center gap-2 flex-wrap">
             <h5 className="fw-bold mb-0">Serial Numbers</h5>
+            {pickStatusFilter !== 'ALL' && (
+              <span className="badge bg-danger-subtle text-danger border border-danger-subtle d-inline-flex align-items-center gap-1" style={{ fontSize: '11.5px', fontWeight: 700 }}>
+                <span>Status: {pickStatusFilter}</span>
+                <button
+                  type="button"
+                  onClick={() => setPickStatusFilter('ALL')}
+                  className="btn btn-link p-0 text-danger ms-1"
+                  style={{ lineHeight: 1 }}
+                  title="Clear status filter"
+                >
+                  <X size={12} />
+                </button>
+              </span>
+            )}
             {debouncedSearch && (
               <span className="badge bg-light text-secondary border d-inline-flex align-items-center gap-1.5" style={{ fontSize: '11.5px', fontWeight: 600 }}>
                 <span>Searching: &ldquo;{debouncedSearch}&rdquo;</span>
@@ -1291,6 +1480,18 @@ export default function DashboardPage() {
           </div>
 
           <div className="d-flex align-items-center gap-2 flex-wrap" style={{ width: 'auto' }}>
+            <select
+              className="form-select form-select-sm"
+              value={pickStatusFilter}
+              onChange={(e) => setPickStatusFilter(e.target.value as 'ALL' | 'AVAILABLE' | 'HOLD' | 'PICKED')}
+              style={{ width: '140px', fontSize: '12.5px', fontWeight: 600 }}
+              title="Filter by Pick Status"
+            >
+              <option value="ALL">All Statuses</option>
+              <option value="HOLD">HOLD Only</option>
+              <option value="AVAILABLE">Available Only</option>
+              <option value="PICKED">Picked Only</option>
+            </select>
             <div className="position-relative" style={{ width: '300px', maxWidth: '100%' }}>
               <Search
                 size={14}
@@ -1301,7 +1502,7 @@ export default function DashboardPage() {
                 ref={searchInputRef}
                 type="text"
                 className="form-control form-control-sm"
-                placeholder="Search serial, model, rev, batch, family, bin, PO, user..."
+                placeholder="Search serial, model, reason, rev, batch, bin..."
                 value={search}
                 onChange={(e) => setSearch(e.target.value)}
                 onKeyDown={handleSearchKeyDown}
