@@ -279,7 +279,7 @@ test('applyHoldMapToActivePuts updates matched serials, updates reasons, and saf
 });
 
 test('HOLD_SERIAL_EXCEL_DIR points directly to configured UNC folder in code', () => {
-    assert.equal(HOLD_SERIAL_EXCEL_DIR, '\\\\rjnfile01\\NVD_B2B\\Hold Serial No');
+    assert.equal(HOLD_SERIAL_EXCEL_DIR, '\\\\rjnfile01\\Mellanox\\Hold Serial No');
 });
 
 test('parseHoldXlsxBuffer uses Column K Hold/Release rules over Column I', async () => {

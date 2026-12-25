@@ -8,7 +8,7 @@ const db = require('../models');
 const { Op } = require('sequelize');
 const { setAppSetting, getAppSetting } = require('./appSettings');
 
-const HOLD_SERIAL_EXCEL_DIR = '\\\\rjnfile01\\NVD_B2B\\Hold Serial No';
+const HOLD_SERIAL_EXCEL_DIR = '\\\\rjnfile01\\Mellanox\\Hold Serial No';
 const HOLD_SYNC_SETTING_KEY = 'LAST_HOLD_SERIAL_SYNC';
 const DEFAULT_SYNC_INTERVAL_MS = 60000;
 const STALE_CHECK_THROTTLE_MS = 10000;

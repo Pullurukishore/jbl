@@ -1414,7 +1414,7 @@ export default function DashboardPage() {
             </span>
           )}
           <span className="font-monospace text-muted" style={{ fontSize: '11.5px' }}>
-            {holdSync?.fileName || '\\\\rjnfile01\\NVD_B2B\\Hold Serial No'}
+            {holdSync?.fileName || '\\\\rjnfile01\\Mellanox\\Hold Serial No'}
           </span>
         </div>
 
