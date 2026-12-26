@@ -1,9 +1,27 @@
 const express = require("express");
 const router = express.Router();
-const { createLog, updateLog, deleteLog, getLog, getAll, getLastLogsByType, getLogsByForPart, getByPickId, getByPutId, getChartData, getInvalidScans } = require("../controllers/log");
+const {
+    createLog,
+    updateLog,
+    deleteLog,
+    getLog,
+    getAll,
+    getLastLogsByType,
+    getLogsByForPart,
+    getByPickId,
+    getByPutId,
+    getChartData,
+    getInvalidScans,
+    createInvalidScansExportSession,
+    downloadInvalidScansExportSession,
+    streamInvalidScansExport,
+} = require("../controllers/log");
 const { authorize } = require("../middleware/auth");
 
 router.get('/invalid-scans', getInvalidScans);
+router.post('/invalid-scans/export-session', createInvalidScansExportSession);
+router.get('/invalid-scans/download/:downloadId', downloadInvalidScansExportSession);
+router.post('/invalid-scans/stream', streamInvalidScansExport);
 
 router.post('/create', authorize('ADMIN'), createLog);
 router.put('/update/:id', authorize('ADMIN'), updateLog);

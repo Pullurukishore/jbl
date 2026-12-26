@@ -256,8 +256,9 @@ async function ensurePostgresIndexes() {
 
   let existingIndexes = null;
   let appSettingValType = null;
+  let hasPgTrgm = false;
   try {
-    const [idxRows, appSettingCol] = await Promise.all([
+    const [idxRows, appSettingCol, extRows] = await Promise.all([
       db.sequelize.query(
         "SELECT indexname FROM pg_indexes WHERE schemaname = 'public'",
         { type: db.Sequelize.QueryTypes.SELECT }
@@ -266,11 +267,29 @@ async function ensurePostgresIndexes() {
         "SELECT data_type FROM information_schema.columns WHERE table_schema = 'public' AND table_name = 'app_setting' AND column_name = 'value'",
         { type: db.Sequelize.QueryTypes.SELECT }
       ),
+      db.sequelize.query(
+        "SELECT extname FROM pg_extension WHERE extname = 'pg_trgm'",
+        { type: db.Sequelize.QueryTypes.SELECT }
+      ),
     ]);
     existingIndexes = new Set(idxRows.map((r) => r.indexname));
     appSettingValType = appSettingCol?.[0]?.data_type || null;
+    hasPgTrgm = Array.isArray(extRows) && extRows.length > 0;
   } catch {
     existingIndexes = null;
+  }
+
+  if (!hasPgTrgm) {
+    try {
+      await db.sequelize.query('CREATE EXTENSION IF NOT EXISTS pg_trgm;');
+      const extRows = await db.sequelize.query(
+        "SELECT extname FROM pg_extension WHERE extname = 'pg_trgm'",
+        { type: db.Sequelize.QueryTypes.SELECT }
+      );
+      hasPgTrgm = Array.isArray(extRows) && extRows.length > 0;
+    } catch {
+      hasPgTrgm = false;
+    }
   }
 
   const legacyDrops = [
@@ -288,6 +307,7 @@ async function ensurePostgresIndexes() {
   const indexStatements = [
     ['idx_put_serial_number', 'CREATE INDEX IF NOT EXISTS idx_put_serial_number ON "put" (serial_number);'],
     ['idx_put_serial_upper_trim', 'CREATE INDEX IF NOT EXISTS idx_put_serial_upper_trim ON "put" (UPPER(TRIM(serial_number)));'],
+    ['idx_put_serial_scanned_at', 'CREATE INDEX IF NOT EXISTS idx_put_serial_scanned_at ON "put" (serial_number, scanned_at);'],
     ['idx_put_batch_id_upper_trim', 'CREATE INDEX IF NOT EXISTS idx_put_batch_id_upper_trim ON "put" (UPPER(TRIM(batch_id))) WHERE batch_id IS NOT NULL;'],
     ['idx_put_model_number', 'CREATE INDEX IF NOT EXISTS idx_put_model_number ON "put" (model_number);'],
     ['idx_put_pick_status', 'CREATE INDEX IF NOT EXISTS idx_put_pick_status ON "put" (pick_status);'],
@@ -299,8 +319,12 @@ async function ensurePostgresIndexes() {
     ['idx_put_handling_unit_id', 'CREATE INDEX IF NOT EXISTS idx_put_handling_unit_id ON "put" (handling_unit_id);'],
     ['idx_put_compartment_id', 'CREATE INDEX IF NOT EXISTS idx_put_compartment_id ON "put" (compartment_id);'],
     ['idx_put_pick_id', 'CREATE INDEX IF NOT EXISTS idx_put_pick_id ON "put" (pick_id);'],
+    ['idx_pick_scanned_at', 'CREATE INDEX IF NOT EXISTS idx_pick_scanned_at ON "pick" (scanned_at);'],
+    ['idx_pick_model_number', 'CREATE INDEX IF NOT EXISTS idx_pick_model_number ON "pick" (model_number);'],
+    ['idx_files_name_pattern', 'CREATE INDEX IF NOT EXISTS idx_files_name_pattern ON "files" (name varchar_pattern_ops);'],
     ['idx_comp_hu_id', 'CREATE INDEX IF NOT EXISTS idx_comp_hu_id ON "compartment" (handling_unit_id);'],
     ['idx_comp_serial', 'CREATE INDEX IF NOT EXISTS idx_comp_serial ON "compartment" (serial_number);'],
+    ['idx_comp_serial_upper_trim', 'CREATE INDEX IF NOT EXISTS idx_comp_serial_upper_trim ON "compartment" (UPPER(TRIM(serial_number))) WHERE serial_number IS NOT NULL;'],
     ['idx_hu_huid', 'CREATE INDEX IF NOT EXISTS idx_hu_huid ON "handling_unit" (hu_id);'],
     ['idx_hu_vlm_name', 'CREATE INDEX IF NOT EXISTS idx_hu_vlm_name ON "handling_unit" (vlm_name);'],
     ['idx_hu_storage_status', 'CREATE INDEX IF NOT EXISTS idx_hu_storage_status ON "handling_unit" (storage_status, hu_status);'],
@@ -313,6 +337,8 @@ async function ensurePostgresIndexes() {
     ['idx_log_date_time', 'CREATE INDEX IF NOT EXISTS idx_log_date_time ON "log" (log_date_time);'],
     ['idx_log_type_status_time', 'CREATE INDEX IF NOT EXISTS idx_log_type_status_time ON "log" (log_type, status, log_date_time);'],
     ['idx_log_put_summary', 'CREATE INDEX IF NOT EXISTS idx_log_put_summary ON "log" (status, activity, log_date_time, process_id) WHERE log_type = \'PUT_PROCESS\';'],
+    ['idx_log_failed_time', 'CREATE INDEX IF NOT EXISTS idx_log_failed_time ON "log" (log_date_time DESC, id DESC) WHERE status = \'FAILED\';'],
+    ['idx_log_succ_entity_type_time', 'CREATE INDEX IF NOT EXISTS idx_log_succ_entity_type_time ON "log" (entity_number, log_type, log_date_time) WHERE status = \'SUCCESS\' AND activity IN (\'CHECKING_AVAILABILITY\', \'FILE_GENERATED\');'],
     ['idx_log_process_id', 'CREATE INDEX IF NOT EXISTS idx_log_process_id ON "log" (process_id);'],
     ['idx_log_put_id', 'CREATE INDEX IF NOT EXISTS idx_log_put_id ON "log" (put_id);'],
     ['idx_log_pick_id', 'CREATE INDEX IF NOT EXISTS idx_log_pick_id ON "log" (pick_id);'],
@@ -328,6 +354,17 @@ async function ensurePostgresIndexes() {
     ['idx_kt_hu_id', 'CREATE INDEX IF NOT EXISTS idx_kt_hu_id ON "kanban_transaction" (hu_id);'],
     ['idx_kt_legacy_key', 'CREATE UNIQUE INDEX IF NOT EXISTS idx_kt_legacy_key ON "kanban_transaction" (legacy_key);'],
   ];
+
+  if (hasPgTrgm) {
+    indexStatements.push(
+      ['idx_put_serial_trgm', 'CREATE INDEX IF NOT EXISTS idx_put_serial_trgm ON "put" USING gin (serial_number gin_trgm_ops);'],
+      ['idx_put_model_trgm', 'CREATE INDEX IF NOT EXISTS idx_put_model_trgm ON "put" USING gin (model_number gin_trgm_ops);'],
+      ['idx_put_batch_trgm', 'CREATE INDEX IF NOT EXISTS idx_put_batch_trgm ON "put" USING gin (batch_id gin_trgm_ops);'],
+      ['idx_log_entity_trgm', 'CREATE INDEX IF NOT EXISTS idx_log_entity_trgm ON "log" USING gin (entity_number gin_trgm_ops);'],
+      ['idx_log_hu_trgm', 'CREATE INDEX IF NOT EXISTS idx_log_hu_trgm ON "log" USING gin (hu_id gin_trgm_ops);'],
+      ['idx_hu_huid_trgm', 'CREATE INDEX IF NOT EXISTS idx_hu_huid_trgm ON "handling_unit" USING gin (hu_id gin_trgm_ops);']
+    );
+  }
 
   for (const [idxName, sql] of indexStatements) {
     if (existingIndexes && existingIndexes.has(idxName)) continue;

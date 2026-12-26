@@ -8,40 +8,33 @@ const { Op } = require('sequelize');
  */
 exports.getMaterialStats = asyncHandler(async (req, res) => {
     try {
-        const totalMaterials = await db.put.aggregate('model_number', 'count', {
-            distinct: true
-        });
-
-        const totalAvailable = await db.put.count({
-            where: { pick_status: 'AVAILABLE' }
-        });
-
-        const totalHold = await db.put.count({
-            where: { pick_status: 'HOLD' }
-        });
-
-        const totalPicked = await db.put.count({
-            where: { pick_status: 'PICKED' }
-        });
-
-        const totalUnits = await db.put.count();
-
-        // Calculate active bins holding materials
-        const activeBinsCount = await db.put.aggregate('handling_unit_id', 'count', {
-            distinct: true,
-            where: {
-                handling_unit_id: { [Op.ne]: null },
-                pick_status: { [Op.in]: ['AVAILABLE', 'HOLD'] }
-            }
-        });
+        const [summaryRow, activeBinsCount] = await Promise.all([
+            db.put.findOne({
+                attributes: [
+                    [db.sequelize.fn('COUNT', db.sequelize.fn('DISTINCT', db.sequelize.col('model_number'))), 'totalMaterials'],
+                    [db.sequelize.fn('COUNT', db.sequelize.col('id')), 'totalUnits'],
+                    [db.sequelize.literal("COALESCE(SUM(CASE WHEN pick_status = 'AVAILABLE' THEN 1 ELSE 0 END), 0)"), 'totalAvailable'],
+                    [db.sequelize.literal("COALESCE(SUM(CASE WHEN pick_status = 'HOLD' THEN 1 ELSE 0 END), 0)"), 'totalHold'],
+                    [db.sequelize.literal("COALESCE(SUM(CASE WHEN pick_status = 'PICKED' THEN 1 ELSE 0 END), 0)"), 'totalPicked'],
+                ],
+                raw: true,
+            }),
+            db.put.aggregate('handling_unit_id', 'count', {
+                distinct: true,
+                where: {
+                    handling_unit_id: { [Op.ne]: null },
+                    pick_status: { [Op.in]: ['AVAILABLE', 'HOLD'] }
+                }
+            }),
+        ]);
 
         return res.status(200).json({
-            totalMaterials: totalMaterials || 0,
-            totalAvailable: totalAvailable || 0,
-            totalHold: totalHold || 0,
-            totalPicked: totalPicked || 0,
-            totalUnits: totalUnits || 0,
-            activeBinsCount: activeBinsCount || 0
+            totalMaterials: parseInt(summaryRow?.totalMaterials || 0, 10) || 0,
+            totalAvailable: parseInt(summaryRow?.totalAvailable || 0, 10) || 0,
+            totalHold: parseInt(summaryRow?.totalHold || 0, 10) || 0,
+            totalPicked: parseInt(summaryRow?.totalPicked || 0, 10) || 0,
+            totalUnits: parseInt(summaryRow?.totalUnits || 0, 10) || 0,
+            activeBinsCount: parseInt(activeBinsCount || 0, 10) || 0
         });
     } catch (err) {
         console.error('getMaterialStats error:', err);
@@ -82,92 +75,199 @@ exports.getMaterialSummary = asyncHandler(async (req, res) => {
             ];
         }
 
-        // Aggregate by model_number
-        const rows = await db.put.findAll({
-            attributes: [
-                'model_number',
-                [db.sequelize.fn('COUNT', db.sequelize.col('id')), 'total_count'],
-                [
-                    db.sequelize.literal("COUNT(CASE WHEN pick_status = 'AVAILABLE' THEN 1 ELSE NULL END)"),
-                    'available_count'
-                ],
-                [
-                    db.sequelize.literal("COUNT(CASE WHEN pick_status = 'HOLD' THEN 1 ELSE NULL END)"),
-                    'hold_count'
-                ],
-                [
-                    db.sequelize.literal("COUNT(CASE WHEN pick_status = 'PICKED' THEN 1 ELSE NULL END)"),
-                    'picked_count'
-                ],
-                [db.sequelize.fn('MAX', db.sequelize.col('scanned_at')), 'last_scanned_at'],
-                [db.sequelize.fn('MIN', db.sequelize.col('scanned_at')), 'first_scanned_at']
-            ],
-            where: whereClause,
-            group: ['model_number'],
-            raw: true
-        });
+        const dialect = db.sequelize.getDialect();
+        const safeDir = String(sortDirection || 'ASC').toUpperCase() === 'DESC' ? 'DESC' : 'ASC';
+        let pagedData = [];
+        let totalItems = 0;
 
-        // Map and enrich with calculated status
-        let enriched = rows.map(r => {
-            const available = parseInt(r.available_count || 0, 10);
-            const hold = parseInt(r.hold_count || 0, 10);
-            const picked = parseInt(r.picked_count || 0, 10);
-            const total = parseInt(r.total_count || 0, 10);
-
-            let status = 'IN_STOCK';
-            if (available === 0) {
-                status = 'OUT_OF_STOCK';
-            } else if (available > 0 && available <= 5) {
-                status = 'LOW_STOCK';
-            }
-
-            return {
-                model_number: r.model_number,
-                total_count: total,
-                available_count: available,
-                hold_count: hold,
-                picked_count: picked,
-                last_scanned_at: r.last_scanned_at,
-                first_scanned_at: r.first_scanned_at,
-                status
+        if (dialect === 'postgres') {
+            const opts = {
+                attributes: ['id'],
+                where: whereClause,
             };
-        });
+            const fullSelect = db.sequelize.dialect.queryGenerator
+                .selectQuery('put', opts, db.put)
+                .replace(/;\s*$/, '');
+            const fromWhereMatch = fullSelect.match(/\bFROM\b[\s\S]*$/i);
+            const fromWhereSql = fromWhereMatch ? fromWhereMatch[0] : 'FROM "put"';
 
-        // Filter by stock status if requested
-        if (statusFilter && statusFilter !== 'ALL') {
-            if (statusFilter === 'HOLD') {
-                enriched = enriched.filter(m => m.hold_count > 0);
-            } else {
-                enriched = enriched.filter(m => m.status === statusFilter);
+            let havingSql = '';
+            if (statusFilter && statusFilter !== 'ALL') {
+                if (statusFilter === 'HOLD') {
+                    havingSql = `HAVING COUNT(CASE WHEN pick_status = 'HOLD' THEN 1 ELSE NULL END) > 0`;
+                } else if (statusFilter === 'OUT_OF_STOCK') {
+                    havingSql = `HAVING COUNT(CASE WHEN pick_status = 'AVAILABLE' THEN 1 ELSE NULL END) = 0`;
+                } else if (statusFilter === 'LOW_STOCK') {
+                    havingSql = `HAVING COUNT(CASE WHEN pick_status = 'AVAILABLE' THEN 1 ELSE NULL END) > 0 AND COUNT(CASE WHEN pick_status = 'AVAILABLE' THEN 1 ELSE NULL END) <= 5`;
+                } else if (statusFilter === 'IN_STOCK') {
+                    havingSql = `HAVING COUNT(CASE WHEN pick_status = 'AVAILABLE' THEN 1 ELSE NULL END) > 5`;
+                } else {
+                    havingSql = 'HAVING FALSE';
+                }
             }
+
+            const orderMap = {
+                model_number: `LOWER(g.model_number) ${safeDir}, g.model_number ${safeDir}`,
+                total_count: `g.total_count ${safeDir}, LOWER(g.model_number) ASC`,
+                available_count: `g.available_count ${safeDir}, LOWER(g.model_number) ASC`,
+                hold_count: `g.hold_count ${safeDir}, LOWER(g.model_number) ASC`,
+                picked_count: `g.picked_count ${safeDir}, LOWER(g.model_number) ASC`,
+                last_scanned_at: `g.last_scanned_at ${safeDir} NULLS LAST, LOWER(g.model_number) ASC`,
+                first_scanned_at: `g.first_scanned_at ${safeDir} NULLS LAST, LOWER(g.model_number) ASC`,
+                status: `(CASE WHEN g.available_count = 0 THEN 'OUT_OF_STOCK' WHEN g.available_count <= 5 THEN 'LOW_STOCK' ELSE 'IN_STOCK' END) ${safeDir}, LOWER(g.model_number) ASC`,
+            };
+            const orderBySql = orderMap[sortField] || orderMap.model_number;
+
+            const groupedCteSql = `
+                WITH grouped AS (
+                    SELECT
+                        model_number,
+                        COUNT(id)::int AS total_count,
+                        COUNT(CASE WHEN pick_status = 'AVAILABLE' THEN 1 ELSE NULL END)::int AS available_count,
+                        COUNT(CASE WHEN pick_status = 'HOLD' THEN 1 ELSE NULL END)::int AS hold_count,
+                        COUNT(CASE WHEN pick_status = 'PICKED' THEN 1 ELSE NULL END)::int AS picked_count,
+                        MAX(scanned_at) AS last_scanned_at,
+                        MIN(scanned_at) AS first_scanned_at
+                    ${fromWhereSql}
+                    GROUP BY model_number
+                    ${havingSql}
+                )
+            `;
+
+            const [pgRows] = await db.sequelize.query(
+                `
+                    ${groupedCteSql},
+                    counted AS (
+                        SELECT COUNT(*)::int AS total_items FROM grouped
+                    )
+                    SELECT g.*, c.total_items
+                    FROM grouped g
+                    CROSS JOIN counted c
+                    ORDER BY ${orderBySql}
+                    LIMIT :limit OFFSET :offset
+                `,
+                {
+                    replacements: { limit: pageSize, offset },
+                }
+            );
+
+            if (pgRows && pgRows.length > 0) {
+                totalItems = parseInt(pgRows[0].total_items || 0, 10) || 0;
+                pagedData = pgRows.map((r) => {
+                    const available = parseInt(r.available_count || 0, 10);
+                    const hold = parseInt(r.hold_count || 0, 10);
+                    const picked = parseInt(r.picked_count || 0, 10);
+                    const total = parseInt(r.total_count || 0, 10);
+                    let status = 'IN_STOCK';
+                    if (available === 0) status = 'OUT_OF_STOCK';
+                    else if (available <= 5) status = 'LOW_STOCK';
+
+                    return {
+                        model_number: r.model_number,
+                        total_count: total,
+                        available_count: available,
+                        hold_count: hold,
+                        picked_count: picked,
+                        last_scanned_at: r.last_scanned_at,
+                        first_scanned_at: r.first_scanned_at,
+                        status,
+                    };
+                });
+            } else if (pageNum > 1) {
+                const [countRows] = await db.sequelize.query(
+                    `
+                        ${groupedCteSql}
+                        SELECT COUNT(*)::int AS total_items FROM grouped
+                    `
+                );
+                totalItems = parseInt(countRows?.[0]?.total_items || 0, 10) || 0;
+            }
+        } else {
+            // Portable JS fallback for non-PostgreSQL dialects (SQLite / MySQL)
+            const rows = await db.put.findAll({
+                attributes: [
+                    'model_number',
+                    [db.sequelize.fn('COUNT', db.sequelize.col('id')), 'total_count'],
+                    [
+                        db.sequelize.literal("COUNT(CASE WHEN pick_status = 'AVAILABLE' THEN 1 ELSE NULL END)"),
+                        'available_count'
+                    ],
+                    [
+                        db.sequelize.literal("COUNT(CASE WHEN pick_status = 'HOLD' THEN 1 ELSE NULL END)"),
+                        'hold_count'
+                    ],
+                    [
+                        db.sequelize.literal("COUNT(CASE WHEN pick_status = 'PICKED' THEN 1 ELSE NULL END)"),
+                        'picked_count'
+                    ],
+                    [db.sequelize.fn('MAX', db.sequelize.col('scanned_at')), 'last_scanned_at'],
+                    [db.sequelize.fn('MIN', db.sequelize.col('scanned_at')), 'first_scanned_at']
+                ],
+                where: whereClause,
+                group: ['model_number'],
+                raw: true
+            });
+
+            let enriched = rows.map(r => {
+                const available = parseInt(r.available_count || 0, 10);
+                const hold = parseInt(r.hold_count || 0, 10);
+                const picked = parseInt(r.picked_count || 0, 10);
+                const total = parseInt(r.total_count || 0, 10);
+
+                let status = 'IN_STOCK';
+                if (available === 0) {
+                    status = 'OUT_OF_STOCK';
+                } else if (available > 0 && available <= 5) {
+                    status = 'LOW_STOCK';
+                }
+
+                return {
+                    model_number: r.model_number,
+                    total_count: total,
+                    available_count: available,
+                    hold_count: hold,
+                    picked_count: picked,
+                    last_scanned_at: r.last_scanned_at,
+                    first_scanned_at: r.first_scanned_at,
+                    status
+                };
+            });
+
+            if (statusFilter && statusFilter !== 'ALL') {
+                if (statusFilter === 'HOLD') {
+                    enriched = enriched.filter(m => m.hold_count > 0);
+                } else {
+                    enriched = enriched.filter(m => m.status === statusFilter);
+                }
+            }
+
+            enriched.sort((a, b) => {
+                let valA = a[sortField];
+                let valB = b[sortField];
+
+                if (typeof valA === 'string') {
+                    valA = valA.toLowerCase();
+                    valB = (valB || '').toLowerCase();
+                    return safeDir === 'DESC'
+                        ? valB.localeCompare(valA)
+                        : valA.localeCompare(valB);
+                }
+
+                if (valA instanceof Date || (typeof valA === 'string' && Date.parse(valA))) {
+                    valA = new Date(valA).getTime();
+                    valB = new Date(valB).getTime();
+                }
+
+                valA = valA || 0;
+                valB = valB || 0;
+                return safeDir === 'DESC' ? valB - valA : valA - valB;
+            });
+
+            totalItems = enriched.length;
+            pagedData = enriched.slice(offset, offset + pageSize);
         }
 
-        // Sorting
-        enriched.sort((a, b) => {
-            let valA = a[sortField];
-            let valB = b[sortField];
-
-            if (typeof valA === 'string') {
-                valA = valA.toLowerCase();
-                valB = (valB || '').toLowerCase();
-                return sortDirection.toUpperCase() === 'DESC'
-                    ? valB.localeCompare(valA)
-                    : valA.localeCompare(valB);
-            }
-
-            if (valA instanceof Date || (typeof valA === 'string' && Date.parse(valA))) {
-                valA = new Date(valA).getTime();
-                valB = new Date(valB).getTime();
-            }
-
-            valA = valA || 0;
-            valB = valB || 0;
-            return sortDirection.toUpperCase() === 'DESC' ? valB - valA : valA - valB;
-        });
-
-        const totalItems = enriched.length;
         const totalPages = Math.ceil(totalItems / pageSize) || 1;
-        const pagedData = enriched.slice(offset, offset + pageSize);
 
         // Fetch active Handling Units for these model numbers on this page
         const pagedModelNumbers = pagedData.map(d => d.model_number);
@@ -183,6 +283,7 @@ exports.getMaterialSummary = asyncHandler(async (req, res) => {
                     model: db.handling_unit,
                     attributes: ['id', 'hu_id', 'storage_status']
                 }],
+                group: ['put.model_number', 'handling_unit.id', 'handling_unit.hu_id', 'handling_unit.storage_status'],
                 raw: true,
                 nest: true
             });

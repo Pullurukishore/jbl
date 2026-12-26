@@ -659,15 +659,34 @@ export default function DashboardPage() {
     fetchPuts(1);
   }, [fetchPuts]);
 
-  // Keep Dashboard automatically updated via direct auto-sync every 60s
+  // Keep Dashboard automatically updated via direct auto-sync every 60s when tab is visible
   useEffect(() => {
+    let lastRefreshAt = Date.now();
+    const runRefresh = async () => {
+      lastRefreshAt = Date.now();
+      await fetchCounts();
+      await fetchPuts(page, pageSize, debouncedSearch, pickStatusFilter);
+    };
     const timer = setInterval(() => {
-      void (async () => {
-        await fetchCounts();
-        await fetchPuts(page, pageSize, debouncedSearch, pickStatusFilter);
-      })();
+      if (typeof document !== 'undefined' && document.visibilityState === 'hidden') {
+        return;
+      }
+      void runRefresh();
     }, 60000);
-    return () => clearInterval(timer);
+    const handleVisibilityChange = () => {
+      if (document.visibilityState === 'visible' && Date.now() - lastRefreshAt >= 60000) {
+        void runRefresh();
+      }
+    };
+    if (typeof document !== 'undefined') {
+      document.addEventListener('visibilitychange', handleVisibilityChange);
+    }
+    return () => {
+      clearInterval(timer);
+      if (typeof document !== 'undefined') {
+        document.removeEventListener('visibilitychange', handleVisibilityChange);
+      }
+    };
   }, [fetchCounts, fetchPuts, page, pageSize, debouncedSearch, pickStatusFilter]);
 
   const handleClearSearch = useCallback(() => {

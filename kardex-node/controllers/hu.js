@@ -9,6 +9,7 @@ const { getBoardHistory, getPVStatusCheck, getWipBySerialNumber, updateBoardHist
 const { APP_SETTING_KEYS, DEFAULT_APP_SETTINGS, getAppSetting, setAppSetting } = require('../utils/appSettings');
 const { lookupHoldSerial } = require('../utils/holdExcelSync');
 const { recordKanbanTransaction, recordKanbanTransactionsBulk } = require('../utils/kanbanTransaction');
+const { exactCaseInsensitiveWhere, getMonthlyUploadDir } = require('../utils/sqlSecurity');
 
 const EMPTY_BIN_MATERIAL_SETTING_KEY = APP_SETTING_KEYS.EMPTY_BIN_MATERIAL;
 const DEFAULT_EMPTY_BIN_MATERIAL = DEFAULT_APP_SETTINGS[EMPTY_BIN_MATERIAL_SETTING_KEY];
@@ -869,8 +870,10 @@ exports.scanCompartment = asyncHandler(async (req, res) => {
         // ── 3. Check serial not already in another compartment ────────────
         const existingCompartment = await db.compartment.findOne({
             where: {
-                serial_number: { [Op.iLike]: serialNumber },
-                status: 'OCCUPIED'
+                [Op.and]: [
+                    exactCaseInsensitiveWhere(db.sequelize, 'serial_number', serialNumber),
+                    { status: 'OCCUPIED' },
+                ],
             }
         });
         if (existingCompartment) {
@@ -879,7 +882,7 @@ exports.scanCompartment = asyncHandler(async (req, res) => {
         }
 
         const existingPut = await db.put.findOne({
-            where: { serial_number: { [Op.iLike]: serialNumber } },
+            where: exactCaseInsensitiveWhere(db.sequelize, 'serial_number', serialNumber),
             order: [['id', 'DESC']]
         });
         if (existingPut && existingPut.pick_status === 'AVAILABLE') {
@@ -943,7 +946,12 @@ exports.scanCompartment = asyncHandler(async (req, res) => {
                 // Fallback to local DB if no timestamp found in MES data
                 if (!lastOutTime || !lastOutTime.isValid()) {
                     const lastPickedPut = await db.put.findOne({
-                        where: { serial_number: serialNumber, pick_status: 'PICKED' },
+                        where: {
+                            [Op.and]: [
+                                exactCaseInsensitiveWhere(db.sequelize, 'serial_number', serialNumber),
+                                { pick_status: 'PICKED' },
+                            ],
+                        },
                         order: [['updatedAt', 'DESC']]
                     });
                     if (lastPickedPut && lastPickedPut.updatedAt && moment(lastPickedPut.updatedAt).isValid()) {
@@ -1230,7 +1238,7 @@ exports.sendToKardex = asyncHandler(async (req, res) => {
     const fileName = `PUT_${hu.hu_id}_${nextSeq}_${timestamp}.txt`;
 
     // Save a local copy in uploads first to ensure data persistence
-    const uploadDir = path.join('uploads', 'files', 'put');
+    const uploadDir = getMonthlyUploadDir(path.join('uploads', 'files', 'put'));
     fs.mkdirSync(uploadDir, { recursive: true });
     const uploadFilePath = path.join(uploadDir, fileName);
     fs.writeFileSync(uploadFilePath, fileContent, 'ascii');
@@ -1321,7 +1329,7 @@ exports.generateHUPick = asyncHandler(async (req, res) => {
     const fileName = `HU_PICK_${hu.hu_id}_${timestamp}.txt`;
 
     // Save a local copy in uploads first to ensure data persistence
-    const uploadDir = path.join('uploads', 'files', 'pick');
+    const uploadDir = getMonthlyUploadDir(path.join('uploads', 'files', 'pick'));
     fs.mkdirSync(uploadDir, { recursive: true });
     const uploadFilePath = path.join(uploadDir, fileName);
     fs.writeFileSync(uploadFilePath, fileContent, 'ascii');
@@ -1711,7 +1719,7 @@ exports.pickCompartment = asyncHandler(async (req, res) => {
         fs.mkdirSync(dirPath, { recursive: true });
     }
     const filePath = path.join(dirPath, genFileName);
-    const uploadDir = path.join('uploads', 'files', 'pick');
+    const uploadDir = getMonthlyUploadDir(path.join('uploads', 'files', 'pick'));
     if (!fs.existsSync(uploadDir)) {
         fs.mkdirSync(uploadDir, { recursive: true });
     }
@@ -2123,7 +2131,7 @@ exports.pickScanGet = asyncHandler(async (req, res) => {
         const fileContent = `${pickOrderNumber}|${serial_number}|${modelNumber}|1|${hu.hu_id}|1`;
         fs.writeFileSync(filePath, fileContent, 'ascii');
 
-        const uploadDir = path.join('uploads', 'files', 'pick');
+        const uploadDir = getMonthlyUploadDir(path.join('uploads', 'files', 'pick'));
         fs.mkdirSync(uploadDir, { recursive: true });
         const uploadFilePath = path.join(uploadDir, genFileName);
         if (path.resolve(filePath) !== path.resolve(uploadFilePath)) {
@@ -2293,7 +2301,7 @@ exports.sendPickToKardex = asyncHandler(async (req, res) => {
     const fileName = `KARDEX_PICK_${hu.hu_id}_${timestamp}.txt`;
 
     // Save a local copy in uploads first to ensure data persistence
-    const uploadDir = path.join('uploads', 'files', 'pick');
+    const uploadDir = getMonthlyUploadDir(path.join('uploads', 'files', 'pick'));
     fs.mkdirSync(uploadDir, { recursive: true });
     const uploadFilePath = path.join(uploadDir, fileName);
     fs.writeFileSync(uploadFilePath, fileContent, 'ascii');

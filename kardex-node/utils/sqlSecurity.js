@@ -47,6 +47,53 @@ function safeOrder(sort, allowedColumns = [], defaultCol = 'id', defaultDir = 'D
     return [[col, dir]];
 }
 
+const path = require('path');
+
+/**
+ * Builds a case-insensitive exact-match WHERE clause for `columnName = value`
+ * that uses `UPPER(TRIM(column))` on PostgreSQL so functional B-tree indexes
+ * (such as `idx_put_serial_upper_trim` and `idx_comp_serial_upper_trim`) are hit
+ * instead of `ILIKE` sequential scans.
+ *
+ * @param {object} sequelize - Sequelize instance
+ * @param {string} columnName - Column name (optionally table-qualified)
+ * @param {string} value - Raw lookup value
+ * @returns {object} Sequelize where condition
+ */
+function exactCaseInsensitiveWhere(sequelize, columnName, value) {
+    const clean = String(value ?? '').trim();
+    if (!clean) {
+        return { [columnName]: '' };
+    }
+    const dialect = typeof sequelize?.getDialect === 'function' ? sequelize.getDialect() : 'postgres';
+    if (dialect === 'postgres') {
+        return sequelize.where(
+            sequelize.fn('UPPER', sequelize.fn('TRIM', sequelize.col(columnName))),
+            clean.toUpperCase()
+        );
+    }
+    const { Op } = require('sequelize');
+    const likeOp = Op.iLike || Op.like;
+    return { [columnName]: { [likeOp]: clean } };
+}
+
+/**
+ * Returns a monthly archive folder under `baseDir` (e.g. `uploads/files/pick/2026-12`)
+ * so high-volume Kardex text files do not accumulate millions of entries in a single NTFS directory.
+ *
+ * @param {string} baseDir - Base upload directory
+ * @param {Date} [date=new Date()] - Timestamp used to derive YYYY-MM subfolder
+ * @returns {string} Path including YYYY-MM subfolder
+ */
+function getMonthlyUploadDir(baseDir, date = new Date()) {
+    const dt = date instanceof Date && !Number.isNaN(date.getTime()) ? date : new Date();
+    const yyyy = dt.getFullYear();
+    const mm = String(dt.getMonth() + 1).padStart(2, '0');
+    return path.join(baseDir, `${yyyy}-${mm}`);
+}
+
 module.exports = {
-    safeOrder
+    safeOrder,
+    exactCaseInsensitiveWhere,
+    getMonthlyUploadDir,
 };

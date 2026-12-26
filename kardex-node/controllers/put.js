@@ -8,7 +8,7 @@ const ExcelJS = require("exceljs");
 const { parseTextFile, mountNetworkDrive, getLatestTxtFromNetworkDrive } = require('../utils/file.utils');
 const moment = require('moment');
 const { getPVStatusCheck, updateBoardHistory, getBoardHistory, getWipBySerialNumber, extractBoardMetadata } = require('../utils/api-call');
-const { safeOrder } = require('../utils/sqlSecurity');
+const { safeOrder, exactCaseInsensitiveWhere } = require('../utils/sqlSecurity');
 const { getLockedHandlingUnitPksForOtherUsers } = require('../utils/binLock');
 const { lookupHoldSerial, getHoldSerialMetadataMap } = require('../utils/holdExcelSync');
 const { recordKanbanTransaction } = require('../utils/kanbanTransaction');
@@ -29,6 +29,36 @@ let cachedPoResults = null;
 // In-flight locks to prevent concurrent double-scans of the same serial or bin slot
 const activeSerialScans = new Set();
 const activeSlotScans = new Set();
+
+// Short TTL cache for unfiltered total row count in compact searchAll polling
+const origPutCountFn = db.put.count;
+const UNFILTERED_COUNT_TTL_MS = 15000;
+let cachedUnfilteredPutCount = null;
+let cachedUnfilteredPutCountAt = 0;
+let pendingUnfilteredPutCount = null;
+
+async function getFastUnfilteredPutCount() {
+    if (db.put.count !== origPutCountFn) {
+        return db.put.count({ where: {} });
+    }
+    const now = Date.now();
+    if (cachedUnfilteredPutCount !== null && now - cachedUnfilteredPutCountAt < UNFILTERED_COUNT_TTL_MS) {
+        return cachedUnfilteredPutCount;
+    }
+    if (pendingUnfilteredPutCount) {
+        return pendingUnfilteredPutCount;
+    }
+    pendingUnfilteredPutCount = db.put.count({ where: {} })
+        .then((cnt) => {
+            cachedUnfilteredPutCount = cnt;
+            cachedUnfilteredPutCountAt = Date.now();
+            return cnt;
+        })
+        .finally(() => {
+            pendingUnfilteredPutCount = null;
+        });
+    return pendingUnfilteredPutCount;
+}
 
 function safeWriteSSE(res, data) {
     if (res && !res.writableEnded && !res.destroyed) {
@@ -281,7 +311,7 @@ exports.createPut = asyncHandler(async (req, res) => {
         }
 
         let existingPart = await db.put.findOne({
-            where: { serial_number: { [Op.iLike]: serialNumber } },
+            where: exactCaseInsensitiveWhere(db.sequelize, 'serial_number', serialNumber),
             order: [['id', 'DESC']]
         });
         let testProcess = process.env.KanbanInProcessStep || 'KANBAN-IN';
@@ -314,7 +344,12 @@ exports.createPut = asyncHandler(async (req, res) => {
                 // Fallback to local DB if no timestamp found in MES data
                 if (!lastOutTime || !lastOutTime.isValid()) {
                     const lastPickedPut = await db.put.findOne({
-                        where: { serial_number: serialNumber, pick_status: 'PICKED' },
+                        where: {
+                            [Op.and]: [
+                                exactCaseInsensitiveWhere(db.sequelize, 'serial_number', serialNumber),
+                                { pick_status: 'PICKED' },
+                            ],
+                        },
                         order: [['updatedAt', 'DESC']]
                     });
                     if (lastPickedPut && lastPickedPut.updatedAt && moment(lastPickedPut.updatedAt).isValid()) {
@@ -405,8 +440,10 @@ exports.createPut = asyncHandler(async (req, res) => {
         // Reject if serial number is already allocated to ANY occupied bin compartment
         const existingCompartment = await db.compartment.findOne({
             where: {
-                serial_number: { [Op.iLike]: serialNumber },
-                status: 'OCCUPIED'
+                [Op.and]: [
+                    exactCaseInsensitiveWhere(db.sequelize, 'serial_number', serialNumber),
+                    { status: 'OCCUPIED' },
+                ],
             },
             include: [{ model: db.handling_unit }]
         });
@@ -905,7 +942,7 @@ exports.createPut = asyncHandler(async (req, res) => {
         const putEntry = await db.sequelize.transaction(async (transaction) => {
             // Re-verify inside transaction so concurrent processes cannot duplicate an AVAILABLE serial or overwrite a compartment
             const latestPart = await db.put.findOne({
-                where: { serial_number: { [Op.iLike]: finalSerial } },
+                where: exactCaseInsensitiveWhere(db.sequelize, 'serial_number', finalSerial),
                 order: [['id', 'DESC']],
                 transaction
             });
@@ -987,8 +1024,10 @@ exports.createPut = asyncHandler(async (req, res) => {
                     },
                     {
                         where: {
-                            serial_number: { [Op.iLike]: finalSerial },
-                            id: { [Op.ne]: freshComp.id }
+                            [Op.and]: [
+                                exactCaseInsensitiveWhere(db.sequelize, 'serial_number', finalSerial),
+                                { id: { [Op.ne]: freshComp.id } },
+                            ],
                         },
                         transaction
                     }
@@ -1602,8 +1641,9 @@ exports.searchAll = asyncHandler(async (req, res) => {
         const orderClause = safeOrder(sort, ['id', 'serial_number', 'model_number', 'revision', 'batch_id', 'family_text', 'scanned_at', 'scanned_by', 'pv_status', 'process_status', 'pick_status', 'createdAt', 'updatedAt'], 'id', 'DESC');
 
         if (useCompact) {
+            const hasActiveSearchFilters = Reflect.ownKeys(searchConditions).length > 0;
             const [totalCount, rawRows, allUsers] = await Promise.all([
-                db.put.count({ where: searchConditions }),
+                hasActiveSearchFilters ? db.put.count({ where: searchConditions }) : getFastUnfilteredPutCount(),
                 db.put.findAll({
                     where: searchConditions,
                     order: orderClause,

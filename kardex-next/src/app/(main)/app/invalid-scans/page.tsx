@@ -2,7 +2,8 @@
 
 import React, { useState, useEffect, useCallback, useMemo } from 'react';
 import Link from 'next/link';
-import { apiGet } from '@/lib/api';
+import { apiGet, apiPost, getApiBase } from '@/lib/api';
+import { getToken } from '@/lib/auth';
 import { copyToClipboard } from '@/lib/clipboard';
 import { formatIndianDateTime } from '@/lib/date';
 import { parseFailureMessage, getStepMeta } from '@/lib/failureReason';
@@ -244,6 +245,42 @@ export default function InvalidScansPage() {
       }
 
       setExporting(true);
+
+      // For large datasets (>10,000 failed scans), stream directly from PostgreSQL cursor to disk
+      if (totalItems > 10000) {
+        const startParsed = startDateTime ? new Date(startDateTime) : null;
+        const endParsed = endDateTime ? new Date(endDateTime) : null;
+        const sessionRes = await apiPost<{ downloadId: string; fileName: string }>(
+          '/log/invalid-scans/export-session',
+          {
+            search: search || undefined,
+            activity: activityFilter !== 'ALL' ? activityFilter : undefined,
+            logType: logTypeFilter,
+            resolution: resolutionFilter,
+            startDate: startDateTime
+              ? (startParsed && !isNaN(startParsed.getTime()) ? startParsed.toISOString() : startDateTime)
+              : undefined,
+            endDate: endDateTime
+              ? (endParsed && !isNaN(endParsed.getTime()) ? endParsed.toISOString() : endDateTime)
+              : undefined,
+            format: 'xlsx',
+          }
+        );
+
+        const token = getToken();
+        const baseUrl = `${getApiBase()}/log/invalid-scans/download/${encodeURIComponent(sessionRes.downloadId)}`;
+        const downloadUrl = token ? `${baseUrl}?id_token=${encodeURIComponent(token)}` : baseUrl;
+
+        const anchor = document.createElement('a');
+        anchor.href = downloadUrl;
+        anchor.download = sessionRes.fileName;
+        anchor.style.display = 'none';
+        document.body.appendChild(anchor);
+        anchor.click();
+        document.body.removeChild(anchor);
+        return;
+      }
+
       const params = new URLSearchParams();
       params.append('page', '1');
       params.append('size', 'ALL'); // NO LIMIT: instructs backend to return all matching records!

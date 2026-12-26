@@ -4,6 +4,7 @@ const { once } = require('events');
 const ExcelJS = require('exceljs');
 const db = require('../models');
 const { Op } = require('sequelize');
+const { exactCaseInsensitiveWhere } = require('../utils/sqlSecurity');
 
 /**
  * Helper to calculate age in days and hours
@@ -1567,9 +1568,7 @@ exports.getSerialAuditDetails = asyncHandler(async (req, res) => {
 
         // 1. Find the latest put record for this serial number
         const put = await db.put.findOne({
-            where: {
-                serial_number: { [Op.iLike ? Op.iLike : Op.like]: serialNumber }
-            },
+            where: exactCaseInsensitiveWhere(db.sequelize, 'serial_number', serialNumber),
             order: [['id', 'DESC']],
             include: [
                 {

@@ -6,7 +6,7 @@ const path = require('path');
 const { Op } = require('sequelize');
 const { getPVStatusCheck, getWipBySerialNumber, updateBoardHistory } = require('../utils/api-call');
 const moment = require('moment');
-const { safeOrder } = require('../utils/sqlSecurity');
+const { safeOrder, getMonthlyUploadDir } = require('../utils/sqlSecurity');
 const { lookupHoldSerial } = require('../utils/holdExcelSync');
 const {
     SELECTION_LOCK_TTL_MS,
@@ -593,7 +593,7 @@ exports.createPick = asyncHandler(async (req, res) => {
             }
             const filePath = path.join(dirPath, genFileName);
 
-            const uploadDir = path.join('uploads', 'files', 'pick');
+            const uploadDir = getMonthlyUploadDir(path.join('uploads', 'files', 'pick'));
             if (!fs.existsSync(uploadDir)) {
                 fs.mkdirSync(uploadDir, { recursive: true });
             }
@@ -1170,7 +1170,7 @@ exports.createBinPick = asyncHandler(async (req, res) => {
         }
         const filePath = path.join(dirPath, genFileName);
 
-        const uploadDir = path.join('uploads', 'files', 'pick');
+        const uploadDir = getMonthlyUploadDir(path.join('uploads', 'files', 'pick'));
         if (!fs.existsSync(uploadDir)) {
             fs.mkdirSync(uploadDir, { recursive: true });
         }
