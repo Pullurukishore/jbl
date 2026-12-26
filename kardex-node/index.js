@@ -240,7 +240,12 @@ async function startServerWithDbRetry() {
       connected = true;
       console.log('Database connection and table schema synchronization successful.'.green);
     } catch (dbErr) {
-      console.error(`[DB] Connection attempt ${attempt}/${maxRetries} failed: ${dbErr.message}`.yellow);
+      const errDetail =
+        dbErr?.message ||
+        (Array.isArray(dbErr?.errors) ? dbErr.errors.map((e) => e?.message || String(e)).join('; ') : '') ||
+        dbErr?.code ||
+        String(dbErr);
+      console.error(`[DB] Connection attempt ${attempt}/${maxRetries} failed: ${errDetail}`.yellow);
       if (attempt < maxRetries) {
         console.log('[DB] Retrying connection in 3 seconds...'.gray);
         await new Promise((res) => setTimeout(res, 3000));
@@ -313,9 +318,6 @@ async function startServerWithDbRetry() {
     }
 
     await seedDefaultAppSettings();
-    await ensureKanbanTransactionsBackfilled().catch((bfErr) => {
-      console.warn('Kanban transaction backfill warning:', bfErr.message);
-    });
     startHoldExcelSyncScheduler();
   } catch (e) {
     console.warn('Auto column/index sync warning:', e.message);
@@ -324,6 +326,9 @@ async function startServerWithDbRetry() {
   const PORT = process.env.PORT || 5000;
   const server = app.listen(PORT, () => {
     console.log(`Server running in ${process.env.NODE_ENV} mode on port ${PORT}`.yellow.bold);
+    void ensureKanbanTransactionsBackfilled().catch((bfErr) => {
+      console.warn('Kanban transaction backfill warning:', bfErr.message);
+    });
   });
   // Allow long-running streaming exports (10L+ rows) up to 30 minutes
   server.requestTimeout = 30 * 60 * 1000;

@@ -366,6 +366,34 @@ test('Hold Excel sync scheduler and scan throttle both use 1-minute (60s) interv
     assert.equal(STALE_CHECK_THROTTLE_MS, 60000);
 });
 
+test('syncHoldExcelToDatabase skips UNC SMB share cleanly when IS_OFFLINE=true', async () => {
+    const origOffline = process.env.IS_OFFLINE;
+    const origStat = fs.promises.stat;
+    const origAppSetting = db.app_setting;
+
+    let statCalls = 0;
+    process.env.IS_OFFLINE = 'true';
+    _internals.resetCache();
+    fs.promises.stat = async () => {
+        statCalls += 1;
+        throw new Error('SMB stat must not run in offline mode for UNC share');
+    };
+    db.app_setting = { findOne: async () => null };
+
+    try {
+        const summary = await require('../utils/holdExcelSync').syncHoldExcelToDatabase({ force: true });
+        assert.equal(statCalls, 0);
+        assert.equal(summary.offlineSkipped, true);
+        assert.equal(summary.error, null);
+    } finally {
+        if (origOffline === undefined) delete process.env.IS_OFFLINE;
+        else process.env.IS_OFFLINE = origOffline;
+        fs.promises.stat = origStat;
+        db.app_setting = origAppSetting;
+        _internals.resetCache();
+    }
+});
+
 test('dashboard getAllCounts does not trigger SMB stat checks on reload', async () => {
     const origStat = fs.promises.stat;
     const origPutFindOne = db.put.findOne;

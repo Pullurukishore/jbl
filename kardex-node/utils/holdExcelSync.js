@@ -554,6 +554,9 @@ async function ensureHoldShareConnected(targetDir) {
 }
 
 async function findLatestHoldWorkbook(targetDir = HOLD_SERIAL_EXCEL_DIR) {
+    if (process.env.IS_OFFLINE === 'true' && String(targetDir || '').startsWith('\\\\')) {
+        return { offlineSkipped: true };
+    }
     const accessible = await ensureHoldShareConnected(targetDir);
     if (!accessible) {
         return { error: `Hold Excel path is not accessible: ${targetDir}` };
@@ -886,6 +889,17 @@ async function syncHoldExcelToDatabase({
 
         try {
             const fileInfo = await findLatestHoldWorkbook(dirPath);
+            if (fileInfo?.offlineSkipped) {
+                const prev = await getHoldSyncStatus();
+                return {
+                    ...prev,
+                    excelDir: dirPath,
+                    lastAttemptAt: now.toISOString(),
+                    skippedUnchanged: true,
+                    offlineSkipped: true,
+                    error: null,
+                };
+            }
             if (fileInfo?.error) {
                 const prev = await getHoldSyncStatus();
                 const errSummary = {

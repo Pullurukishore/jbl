@@ -14,7 +14,9 @@ function startHoldExcelSyncScheduler() {
     setTimeout(() => {
         syncHoldExcelToDatabase({ force: false, triggeredBy: 'STARTUP_SYNC' })
             .then((summary) => {
-                if (summary?.error) {
+                if (summary?.offlineSkipped) {
+                    console.log(`[HOLD SYNC] Offline mode enabled; skipped SMB check (${summary.excelDir}).`.gray);
+                } else if (summary?.error) {
                     console.warn(`[HOLD SYNC] Initial sync warning: ${summary.error}`.yellow);
                 } else {
                     console.log(
