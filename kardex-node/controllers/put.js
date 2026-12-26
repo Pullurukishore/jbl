@@ -12,6 +12,7 @@ const { safeOrder } = require('../utils/sqlSecurity');
 const { getLockedHandlingUnitPksForOtherUsers } = require('../utils/binLock');
 const { lookupHoldSerial, getHoldSerialMetadataMap } = require('../utils/holdExcelSync');
 const { recordKanbanTransaction } = require('../utils/kanbanTransaction');
+const { parseDayBoundaryDate } = require('../utils/dateFilter');
 const {
     importSerialMetadataBatch,
     getSerialMetadataImportSummary,
@@ -1491,13 +1492,8 @@ exports.searchAll = asyncHandler(async (req, res) => {
         const pageNumber = parseInt((page - 1), 10);
         const pageSize = parseInt(size, 10);
 
-        const parsedStartDate = startDate
-            ? new Date(new Date(startDate).setHours(0, 0, 0, 0))
-            : null;
-
-        const parsedEndDate = endDate
-            ? new Date(new Date(endDate).setHours(23, 59, 59, 999))
-            : null;
+        const parsedStartDate = parseDayBoundaryDate(startDate, false);
+        const parsedEndDate = parseDayBoundaryDate(endDate, true);
 
 
         // Validate sort input

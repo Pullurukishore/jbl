@@ -409,3 +409,85 @@ test('log mutations require ADMIN and get-undownloaded routes enforce PUT/PICK a
         assert.equal(okPick, null);
     }
 });
+
+test('authenticate and sessionManager never persist Invalid Date even with extreme/invalid JWT_EXPIRE', async () => {
+    const { resolveValidExpiryDate } = require('../utils/sessionManager');
+    const badFallback = resolveValidExpiryDate(new Date('Invalid'), 30);
+    assert.ok(badFallback instanceof Date && !Number.isNaN(badFallback.getTime()));
+    const overflowFallback = resolveValidExpiryDate(1e20, 30);
+    assert.ok(overflowFallback instanceof Date && !Number.isNaN(overflowFallback.getTime()));
+
+    const origFindOne = db.user.findOne;
+    const origSync = db.user_session.sync;
+    const origQuery = db.sequelize.query;
+    const origCreate = db.user_session.create;
+    const origDestroy = db.user_session.destroy;
+    const origJwtExpire = process.env.JWT_EXPIRE;
+    const origCookieExpire = process.env.JWT_COOKIE_EXPIRE;
+
+    let capturedSession = null;
+    const validHash = await bcrypt.hash('Secret123', 4);
+    process.env.JWT_EXPIRE = '999999999d';
+    process.env.JWT_COOKIE_EXPIRE = 'NaN';
+
+    try {
+        db.user.findOne = async () => ({
+            id: 7,
+            user_id: 'op7',
+            first_name: 'Test',
+            last_name: 'User',
+            role: 'USER',
+            access_type: 'BOTH',
+            is_active: true,
+            token_version: 1,
+            password: validHash,
+            get() {
+                return {
+                    id: this.id,
+                    user_id: this.user_id,
+                    first_name: this.first_name,
+                    last_name: this.last_name,
+                    role: this.role,
+                    access_type: this.access_type,
+                    is_active: this.is_active,
+                    token_version: this.token_version,
+                    password: this.password,
+                };
+            },
+        });
+        db.user_session.sync = async () => {};
+        db.sequelize.query = async () => [];
+        db.user_session.destroy = async () => 0;
+        db.user_session.create = async (payload) => {
+            capturedSession = payload;
+            return { id: 1, ...payload };
+        };
+
+        const res = createMockRes();
+        await authController.authenticate({ body: { user_id: 'op7', password: 'Secret123' }, headers: {} }, res, () => {});
+        assert.equal(res.statusCode, 200);
+        assert.equal(res.body.success, true);
+        assert.ok(capturedSession.expires_at instanceof Date);
+        assert.equal(Number.isNaN(capturedSession.expires_at.getTime()), false);
+    } finally {
+        db.user.findOne = origFindOne;
+        db.user_session.sync = origSync;
+        db.sequelize.query = origQuery;
+        db.user_session.create = origCreate;
+        db.user_session.destroy = origDestroy;
+        if (origJwtExpire === undefined) delete process.env.JWT_EXPIRE;
+        else process.env.JWT_EXPIRE = origJwtExpire;
+        if (origCookieExpire === undefined) delete process.env.JWT_COOKIE_EXPIRE;
+        else process.env.JWT_COOKIE_EXPIRE = origCookieExpire;
+    }
+});
+
+test('parseDayBoundaryDate rejects Invalid date strings cleanly without producing Invalid Date', () => {
+    const { parseDayBoundaryDate } = require('../utils/dateFilter');
+    assert.equal(parseDayBoundaryDate('Invalid date', false), null);
+    assert.equal(parseDayBoundaryDate('not-a-date', true), null);
+    assert.equal(parseDayBoundaryDate('', false), null);
+    const valid = parseDayBoundaryDate('2026-12-26T04:00:00.000Z', false);
+    assert.ok(valid instanceof Date && !Number.isNaN(valid.getTime()));
+    assert.equal(valid.getHours(), 0);
+});

@@ -4,7 +4,7 @@ const db = require('../models');
 const { Op } = require('sequelize');
 const bcrypt = require('bcryptjs');
 const jwt = require('jsonwebtoken');
-const { createUserSession, revokeSessionBySid } = require('../utils/sessionManager');
+const { createUserSession, revokeSessionBySid, resolveValidExpiryDate } = require('../utils/sessionManager');
 
 const DUMMY_BCRYPT_HASH = '$2b$10$N9qo8uLOickgx2ZMRZoMyeIjZAgcfl7p92ldGxad68LJZdL17lhWy';
 
@@ -40,16 +40,30 @@ exports.authenticate = asyncHandler(async (req, res) => {
     delete userData.password;
     userData.token_version = user.token_version ?? 1;
 
+    const rawCookieDays = parseInt(process.env.JWT_COOKIE_EXPIRE, 10);
+    const cookieExpireDays = Number.isFinite(rawCookieDays) && rawCookieDays > 0 && rawCookieDays <= 3650
+        ? rawCookieDays
+        : 30;
+    const rawJwtExpire = typeof process.env.JWT_EXPIRE === 'string' ? process.env.JWT_EXPIRE.trim() : '';
+    const jwtExpireOption = rawJwtExpire || '30d';
+
     const sid = crypto.randomUUID();
-    const id_token = jwt.sign({ ...userData, sid }, process.env.JWT_SECRET, {
-        expiresIn: process.env.JWT_EXPIRE || '30d',
-    });
+    let id_token;
+    try {
+        id_token = jwt.sign({ ...userData, sid }, process.env.JWT_SECRET, {
+            expiresIn: jwtExpireOption,
+        });
+    } catch {
+        id_token = jwt.sign({ ...userData, sid }, process.env.JWT_SECRET, {
+            expiresIn: `${cookieExpireDays}d`,
+        });
+    }
 
     const decodedToken = jwt.decode(id_token);
-    const cookieExpireDays = parseInt(process.env.JWT_COOKIE_EXPIRE, 10) || 30;
-    const expiresAt = decodedToken?.exp
-        ? new Date(decodedToken.exp * 1000)
-        : new Date(Date.now() + cookieExpireDays * 24 * 60 * 60 * 1000);
+    const expiresAt = resolveValidExpiryDate(
+        decodedToken?.exp ? Number(decodedToken.exp) * 1000 : null,
+        cookieExpireDays
+    );
 
     await createUserSession({ sid, userId: user.id, expiresAt, req });
 

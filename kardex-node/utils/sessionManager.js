@@ -8,6 +8,36 @@ let lastCleanupAt = 0;
 const CLEANUP_INTERVAL_MS = 15 * 60 * 1000;
 
 /**
+ * Validates/normalizes a session expiry value into a finite Date, falling back
+ * to `fallbackDays` from now so Sequelize never sends `"Invalid date"` to Postgres.
+ */
+function resolveValidExpiryDate(candidate, fallbackDays = 30) {
+    const numDays = Number(fallbackDays);
+    const safeDays = Number.isFinite(numDays) && numDays > 0 && numDays <= 3650 ? numDays : 30;
+    const fallback = new Date(Date.now() + safeDays * 24 * 60 * 60 * 1000);
+
+    if (candidate instanceof Date) {
+        if (Number.isNaN(candidate.getTime())) return fallback;
+        const yr = candidate.getUTCFullYear();
+        return yr >= 1970 && yr <= 2100 ? candidate : fallback;
+    }
+    if (typeof candidate === 'number') {
+        if (!Number.isFinite(candidate) || candidate <= 0) return fallback;
+        const dt = new Date(candidate);
+        if (Number.isNaN(dt.getTime())) return fallback;
+        const yr = dt.getUTCFullYear();
+        return yr >= 1970 && yr <= 2100 ? dt : fallback;
+    }
+    if (typeof candidate === 'string' && candidate.trim()) {
+        const dt = new Date(candidate.trim());
+        if (Number.isNaN(dt.getTime())) return fallback;
+        const yr = dt.getUTCFullYear();
+        return yr >= 1970 && yr <= 2100 ? dt : fallback;
+    }
+    return fallback;
+}
+
+/**
  * Ensures the `user_session` table and indexes exist before querying.
  */
 async function ensureUserSessionSchema() {
@@ -64,10 +94,11 @@ async function createUserSession({ sid, userId, expiresAt, req = null }) {
         ? String(req.headers['user-agent']).slice(0, 255)
         : null;
 
+    const safeExpiresAt = resolveValidExpiryDate(expiresAt);
     return db.user_session.create({
         sid: String(sid),
         user_id: userId,
-        expires_at: expiresAt,
+        expires_at: safeExpiresAt,
         revoked_at: null,
         revoked_reason: null,
         user_agent: userAgent,
@@ -101,8 +132,11 @@ async function isSessionActive(sid) {
         }
         return { valid: false, reason: 'Session Terminated: User logged out' };
     }
-    if (session.expires_at && new Date(session.expires_at).getTime() <= Date.now()) {
-        return { valid: false, reason: 'Session Is Expired' };
+    if (session.expires_at) {
+        const expMs = new Date(session.expires_at).getTime();
+        if (Number.isFinite(expMs) && expMs <= Date.now()) {
+            return { valid: false, reason: 'Session Is Expired' };
+        }
     }
     return { valid: true };
 }
@@ -150,6 +184,7 @@ async function revokeAllUserSessions(userId, reason = 'ADMIN_REVOCATION') {
 }
 
 module.exports = {
+    resolveValidExpiryDate,
     ensureUserSessionSchema,
     createUserSession,
     isSessionActive,

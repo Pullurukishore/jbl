@@ -5,19 +5,15 @@ const {
     syncHoldExcelToDatabase,
     getHoldSyncStatus,
 } = require('../utils/holdExcelSync');
+const { parseDayBoundaryDate } = require('../utils/dateFilter');
 
 exports.getAllCounts = asyncHandler(async (req, res) => {
     try {
         const { startDate, endDate } = req.body || {};
 
-        // If dates are provided, parse them into full day boundary timestamps
-        const parsedStartDate = startDate
-            ? new Date(new Date(startDate).setHours(0, 0, 0, 0))
-            : null;
-
-        const parsedEndDate = endDate
-            ? new Date(new Date(endDate).setHours(23, 59, 59, 999))
-            : null;
+        // If dates are provided, parse them safely into full day boundary timestamps
+        const parsedStartDate = parseDayBoundaryDate(startDate, false);
+        const parsedEndDate = parseDayBoundaryDate(endDate, true);
 
         const dateFilter = {};
         const logDateFilter = {};
