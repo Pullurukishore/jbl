@@ -2,7 +2,6 @@ const asyncHandler = require('express-async-handler');
 const db = require('../models');
 const { Op } = require('sequelize');
 const {
-    maybeSyncHoldExcelIfStale,
     syncHoldExcelToDatabase,
     getHoldSyncStatus,
 } = require('../utils/holdExcelSync');
@@ -34,14 +33,8 @@ exports.getAllCounts = asyncHandler(async (req, res) => {
             logDateFilter.log_date_time = { [Op.lte]: parsedEndDate };
         }
 
-        // Check Excel directly on Dashboard load/refresh (throttled & time-bounded) before querying totals
-        const syncedHoldStatus = await maybeSyncHoldExcelIfStale({
-            maxAgeMs: 5000,
-            smbTimeoutMs: 2500,
-            triggeredBy: 'DASHBOARD_REFRESH',
-        }).catch(() => null);
-
-        const [putRow, logRow, huRow, verticalHUs, fallbackHoldSync] = await Promise.all([
+        // Read Hold Excel sync status directly (synced every 1 min by backend scheduler or Manual Sync)
+        const [putRow, logRow, huRow, verticalHUs, holdSync] = await Promise.all([
             db.put.findOne({
                 attributes: [
                     [db.sequelize.fn('COUNT', db.sequelize.col('id')), 'putValidScans'],
@@ -91,8 +84,6 @@ exports.getAllCounts = asyncHandler(async (req, res) => {
             }).catch(() => 0),
             getHoldSyncStatus().catch(() => null)
         ]);
-
-        const holdSync = syncedHoldStatus || fallbackHoldSync;
 
         const putValidScans = parseInt(putRow?.putValidScans || 0, 10) || 0;
         const availablePartsCount = parseInt(putRow?.availablePartsCount || 0, 10) || 0;

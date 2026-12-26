@@ -11,7 +11,7 @@ const { setAppSetting, getAppSetting } = require('./appSettings');
 const HOLD_SERIAL_EXCEL_DIR = '\\\\rjnfile01\\Mellanox\\Hold Serial No';
 const HOLD_SYNC_SETTING_KEY = 'LAST_HOLD_SERIAL_SYNC';
 const DEFAULT_SYNC_INTERVAL_MS = 60000;
-const STALE_CHECK_THROTTLE_MS = 10000;
+const STALE_CHECK_THROTTLE_MS = 60000;
 const LIVE_SMB_TIMEOUT_MS = 2500;
 const NET_USE_RETRY_COOLDOWN_MS = 300000;
 
@@ -1097,6 +1097,7 @@ module.exports = {
     HOLD_SERIAL_EXCEL_DIR,
     HOLD_SYNC_SETTING_KEY,
     DEFAULT_SYNC_INTERVAL_MS,
+    STALE_CHECK_THROTTLE_MS,
     LIVE_SMB_TIMEOUT_MS,
     syncHoldExcelToDatabase,
     maybeSyncHoldExcelIfStale,

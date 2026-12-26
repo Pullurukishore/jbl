@@ -1,8 +1,15 @@
+const fs = require('node:fs');
 const test = require('node:test');
 const assert = require('node:assert/strict');
 const ExcelJS = require('exceljs');
 const db = require('../models');
-const { HOLD_SERIAL_EXCEL_DIR, _internals } = require('../utils/holdExcelSync');
+const {
+    HOLD_SERIAL_EXCEL_DIR,
+    DEFAULT_SYNC_INTERVAL_MS,
+    STALE_CHECK_THROTTLE_MS,
+    _internals,
+} = require('../utils/holdExcelSync');
+const dashboardController = require('../controllers/dashboard');
 
 const {
     classifyHoldStatus,
@@ -352,4 +359,63 @@ test('parseHoldXlsxBuffer and parseHoldCsvText reject workbooks missing Hold hea
         () => parseHoldCsvText('ColA,ColB\n1,2\n', 'broken.csv'),
         /Valid Hold header columns/
     );
+});
+
+test('Hold Excel sync scheduler and scan throttle both use 1-minute (60s) intervals', () => {
+    assert.equal(DEFAULT_SYNC_INTERVAL_MS, 60000);
+    assert.equal(STALE_CHECK_THROTTLE_MS, 60000);
+});
+
+test('dashboard getAllCounts does not trigger SMB stat checks on reload', async () => {
+    const origStat = fs.promises.stat;
+    const origPutFindOne = db.put.findOne;
+    const origLogFindOne = db.log.findOne;
+    const origHuFindOne = db.handling_unit.findOne;
+    const origHuCount = db.handling_unit.count;
+    const origAppSetting = db.app_setting;
+
+    let smbStatCalls = 0;
+    _internals.resetCache();
+    fs.promises.stat = async () => {
+        smbStatCalls += 1;
+        throw new Error('SMB should not be called on dashboard reload');
+    };
+    db.put.findOne = async () => ({ putValidScans: 5, availablePartsCount: 3, pickedPartsCount: 1, holdPartsCount: 1 });
+    db.log.findOne = async () => ({ logValidScans: 5, invalidScanCount: 0 });
+    db.handling_unit.findOne = async () => ({ totalHUs: 2, inKardexHUs: 1, emptyHUs: 0, partialHUs: 1, fullHUs: 0, draftHUs: 1 });
+    db.handling_unit.count = async () => 0;
+    db.app_setting = {
+        findOne: async () => ({
+            value: JSON.stringify({
+                excelDir: HOLD_SERIAL_EXCEL_DIR,
+                fileName: 'BoardHoldDetail.xlsx',
+                lastSyncAt: '2026-12-26T03:00:00.000Z',
+                activeOnHoldInExcel: 2,
+                error: null,
+            }),
+        }),
+    };
+
+    try {
+        let jsonBody = null;
+        const req = { body: {} };
+        const res = {
+            status() { return this; },
+            json(payload) { jsonBody = payload; return this; },
+        };
+        await dashboardController.getAllCounts(req, res, () => {});
+
+        assert.equal(smbStatCalls, 0);
+        assert.equal(jsonBody.validScanCount, 5);
+        assert.equal(jsonBody.holdPartsCount, 1);
+        assert.equal(jsonBody.holdSync.fileName, 'BoardHoldDetail.xlsx');
+    } finally {
+        fs.promises.stat = origStat;
+        db.put.findOne = origPutFindOne;
+        db.log.findOne = origLogFindOne;
+        db.handling_unit.findOne = origHuFindOne;
+        db.handling_unit.count = origHuCount;
+        db.app_setting = origAppSetting;
+        _internals.resetCache();
+    }
 });

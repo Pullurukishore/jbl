@@ -586,7 +586,7 @@ export default function DashboardPage() {
   const [partLogSerial, setPartLogSerial] = useState<string | undefined>(undefined);
   const [isPartLogModalOpen, setIsPartLogModalOpen] = useState(false);
 
-  // Fetch Counts (backend directly checks Excel if stale before computing counts)
+  // Fetch Counts (Hold sync status comes from the 1-min background scheduler or Manual Sync)
   const fetchCounts = useCallback(async () => {
     try {
       setCountsLoading(true);
