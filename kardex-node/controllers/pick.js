@@ -18,6 +18,7 @@ const {
     releaseBinLocks,
 } = require('../utils/binLock');
 const { APP_SETTING_KEYS, DEFAULT_APP_SETTINGS, getAppSetting, setAppSetting } = require('../utils/appSettings');
+const { recordKanbanTransactionsBulk } = require('../utils/kanbanTransaction');
 
 const HARD_MAX_PICK_QUANTITY = 10000;
 const MAX_PICK_SETTING_KEY = APP_SETTING_KEYS.MAX_PICK_QUANTITY;
@@ -661,6 +662,25 @@ exports.createPick = asyncHandler(async (req, res) => {
             return createdPick;
         });
 
+        const pickOperatorId = req.user?.user_id || (req.user?.id ? String(req.user.id) : 'SYSTEM');
+        await recordKanbanTransactionsBulk(
+            updatedEntries.map((pt) => ({
+                event_type: pickProcessStep,
+                event_at: savedPickEntry.scanned_at || new Date(),
+                serial_number: pt.serial_number,
+                model_number: pt.model_number || resolvedModelNumber,
+                revision: pt.revision || null,
+                batch_id: pt.batch_id || null,
+                family_text: pt.family_text || null,
+                hu_id: pt.handling_unit?.hu_id || targetHuId || null,
+                compartment_number: pt.compartment?.compartment_number ?? null,
+                operator_id: pickOperatorId,
+                put_id: pt.id,
+                pick_id: savedPickEntry.id,
+                source_flow: 'PICK_CREATE',
+            }))
+        );
+
         let latestHuStatus = null;
 
         // Clear Handling Unit compartments for picked items
@@ -1195,6 +1215,25 @@ exports.createBinPick = asyncHandler(async (req, res) => {
                 pick_id: savedPickEntry.id
             },
             { where: { id: entryIds } }
+        );
+
+        const binPickOperatorId = req.user?.user_id || (req.user?.id ? String(req.user.id) : 'SYSTEM');
+        await recordKanbanTransactionsBulk(
+            updatedEntries.map((pt) => ({
+                event_type: pickProcessStep,
+                event_at: savedPickEntry.scanned_at || new Date(),
+                serial_number: pt.serial_number,
+                model_number: pt.model_number || resolvedModelNumber,
+                revision: pt.revision || null,
+                batch_id: pt.batch_id || null,
+                family_text: pt.family_text || null,
+                hu_id: targetHuId && targetHuId !== 'NO_BIN' ? targetHuId : null,
+                compartment_number: pt.compartment?.compartment_number ?? null,
+                operator_id: binPickOperatorId,
+                put_id: pt.id,
+                pick_id: savedPickEntry.id,
+                source_flow: 'PICK_BIN',
+            }))
         );
 
         if (huRecord) {

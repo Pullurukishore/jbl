@@ -12,6 +12,13 @@ const {
     streamAgingExport,
     getSerialAuditDetails
 } = require('../controllers/report');
+const {
+    getHourlyKanbanSummary,
+    getHourlyKanbanDrilldown,
+    createHourlyExportSession,
+    downloadHourlyExportSession,
+    streamHourlyExport
+} = require('../controllers/hourlyReport');
 
 // Aging Dashboard Metrics & Bucket Statistics
 router.get('/aging/stats', getAgingStats);
@@ -36,5 +43,12 @@ router.get('/aging/download/:downloadId', downloadAgingExportSession);
 
 // Single Serial Number Complete Audit & Aging Details
 router.get('/serial-audit/:serialNumber', getSerialAuditDetails);
+
+// Hourly Kanban IN / OUT / RTN Analytics, Drilldown & Scalable Streams
+router.post('/hourly/summary', getHourlyKanbanSummary);
+router.post('/hourly/drilldown', getHourlyKanbanDrilldown);
+router.post('/hourly/stream', streamHourlyExport);
+router.post('/hourly/export-session', createHourlyExportSession);
+router.get('/hourly/download/:downloadId', downloadHourlyExportSession);
 
 module.exports = router;

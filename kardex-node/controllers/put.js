@@ -11,6 +11,7 @@ const { getPVStatusCheck, updateBoardHistory, getBoardHistory, getWipBySerialNum
 const { safeOrder } = require('../utils/sqlSecurity');
 const { getLockedHandlingUnitPksForOtherUsers } = require('../utils/binLock');
 const { lookupHoldSerial, getHoldSerialMetadataMap } = require('../utils/holdExcelSync');
+const { recordKanbanTransaction } = require('../utils/kanbanTransaction');
 const {
     importSerialMetadataBatch,
     getSerialMetadataImportSummary,
@@ -1018,6 +1019,21 @@ exports.createPut = asyncHandler(async (req, res) => {
             return entry;
         });
 
+        await recordKanbanTransaction({
+            event_type: testProcess,
+            event_at: putEntry.scanned_at || new Date(),
+            serial_number: finalSerial,
+            model_number: finalModel,
+            revision: boardMeta.revision,
+            batch_id: boardMeta.batch_id,
+            family_text: boardMeta.family_text,
+            hu_id: targetHU?.hu_id || null,
+            compartment_number: targetComp?.compartment_number ?? null,
+            operator_id: finalUserId,
+            put_id: putEntry.id,
+            source_flow: 'PUT_SCAN',
+        });
+
         const successMessage = isOnHold
             ? (isBinScan
                 ? `HOLD Serial ${finalSerial} allowed and allocated to Bin ${req.query.hu_id} (${holdReason}).`
@@ -1177,32 +1193,128 @@ exports.findByModelAndQty = asyncHandler(async (req, res) => {
             quantity = 0,
             compact = false,
             includeMeta = false,
+            searchMode = 'model_or_serial',
         } = req.body;
 
         const useCompact = compact === true || compact === 'true';
         const reqQty = Number(quantity) || 0;
         const includeMetadata =
             includeMeta === true || includeMeta === 'true' || reqQty === 0;
+        const isSerialOrBatchOnly = searchMode === 'serial_or_batch';
         const cleanInput = String(partNumber || '').trim();
+        const isPg = db.sequelize.getDialect() === 'postgres';
         let resolvedModelNumber = cleanInput;
         let isFromSerial = false;
+        let isFromBatch = false;
         let seedSerial = null;
+        let seedSerialStatus = null;
+        let resolvedBatchId = null;
+        let lookupWhere = null;
+        let customNotFoundMessage = null;
 
         if (cleanInput) {
-            // Check if input is a serial number (raw attribute lookup avoids ORM hydration)
+            const cleanUpper = cleanInput.toUpperCase();
+            // Check if input is a serial number (raw attribute lookup; prioritizes active AVAILABLE/HOLD over PICKED)
             const serialCheck = await db.put.findOne({
-                attributes: ['model_number'],
-                where: { serial_number: cleanInput },
+                attributes: ['serial_number', 'model_number', 'pick_status'],
+                where: isPg
+                    ? db.sequelize.where(
+                        db.sequelize.fn('UPPER', db.sequelize.fn('TRIM', db.sequelize.col('serial_number'))),
+                        cleanUpper
+                    )
+                    : { serial_number: { [Op.iLike]: cleanInput } },
+                order: [
+                    [
+                        db.sequelize.literal(
+                            `CASE WHEN pick_id IS NULL AND pick_status IN ('AVAILABLE', 'HOLD') THEN 0 ELSE 1 END`
+                        ),
+                        'ASC',
+                    ],
+                    ['id', 'DESC'],
+                ],
                 raw: true
             });
             if (serialCheck && serialCheck.model_number) {
                 resolvedModelNumber = serialCheck.model_number;
                 isFromSerial = true;
-                seedSerial = cleanInput;
+                seedSerial = serialCheck.serial_number || cleanInput;
+                seedSerialStatus = serialCheck.pick_status || null;
+                if (isSerialOrBatchOnly) {
+                    lookupWhere = {
+                        serial_number: seedSerial,
+                        pick_id: null,
+                        pick_status: { [Op.in]: ['AVAILABLE', 'HOLD'] },
+                    };
+                    if (seedSerialStatus === 'PICKED') {
+                        customNotFoundMessage = `Serial ${seedSerial} (Model: ${resolvedModelNumber}) is already PICKED.`;
+                    }
+                }
+            } else if (isSerialOrBatchOnly) {
+                const isPlaceholder = /^(N\/?A|NONE|NULL|-+)$/i.test(cleanInput);
+                const batchCheck = !isPlaceholder
+                    ? await db.put.findOne({
+                        attributes: ['batch_id', 'model_number', 'pick_status'],
+                        where: isPg
+                            ? db.sequelize.where(
+                                db.sequelize.fn('UPPER', db.sequelize.fn('TRIM', db.sequelize.col('batch_id'))),
+                                cleanUpper
+                            )
+                            : { batch_id: { [Op.iLike]: cleanInput } },
+                        order: [
+                            [
+                                db.sequelize.literal(
+                                    `CASE WHEN pick_id IS NULL AND pick_status IN ('AVAILABLE', 'HOLD') THEN 0 ELSE 1 END`
+                                ),
+                                'ASC',
+                            ],
+                            ['id', 'DESC'],
+                        ],
+                        raw: true,
+                    })
+                    : null;
+
+                if (batchCheck && batchCheck.batch_id) {
+                    isFromBatch = true;
+                    resolvedBatchId = batchCheck.batch_id;
+                    resolvedModelNumber = batchCheck.model_number || cleanInput;
+                    lookupWhere = {
+                        ...(isPg
+                            ? {
+                                [Op.and]: [
+                                    db.sequelize.where(
+                                        db.sequelize.fn('UPPER', db.sequelize.fn('TRIM', db.sequelize.col('batch_id'))),
+                                        cleanUpper
+                                    ),
+                                ],
+                            }
+                            : { batch_id: resolvedBatchId }),
+                        pick_id: null,
+                        pick_status: { [Op.in]: ['AVAILABLE', 'HOLD'] },
+                    };
+                    customNotFoundMessage = `No available units left in Batch ID "${resolvedBatchId}".`;
+                } else {
+                    lookupWhere = { id: -1 };
+                    customNotFoundMessage = `No available inventory found for Serial Number or Batch ID "${cleanInput}". (Use Auto Pick tab for picking by Model Number.)`;
+                }
+            } else {
+                // Mode 1 default: support case-insensitive model input while keeping exact DB casing for idx_put_model_number
+                const modelCheck = await db.put.findOne({
+                    attributes: ['model_number'],
+                    where: isPg
+                        ? db.sequelize.where(
+                            db.sequelize.fn('UPPER', db.sequelize.fn('TRIM', db.sequelize.col('model_number'))),
+                            cleanUpper
+                        )
+                        : { model_number: { [Op.iLike]: cleanInput } },
+                    raw: true,
+                });
+                if (modelCheck && modelCheck.model_number) {
+                    resolvedModelNumber = modelCheck.model_number;
+                }
             }
         }
 
-        const where = {
+        const where = lookupWhere || {
             model_number: resolvedModelNumber,
             pick_id: null,
             pick_status: { [Op.in]: ['AVAILABLE', 'HOLD'] }
@@ -1229,7 +1341,6 @@ exports.findByModelAndQty = asyncHandler(async (req, res) => {
         const offset = (Number(page) - 1) * limit;
 
         // Fetch paginated rows (scanned seedSerial first, then AVAILABLE FIFO, then HOLD FIFO)
-        const isPg = db.sequelize.getDialect() === 'postgres';
         const putSerialCol = isPg ? '"put"."serial_number"' : 'put.serial_number';
         const putStatusCol = isPg ? '"put"."pick_status"' : 'put.pick_status';
         const holdLastOrder = [
@@ -1331,7 +1442,7 @@ exports.findByModelAndQty = asyncHandler(async (req, res) => {
 
         let message = null;
         if (totalStockCount === 0) {
-            message = `No available inventory found for model "${resolvedModelNumber}".`;
+            message = customNotFoundMessage || `No available inventory found for model "${resolvedModelNumber}".`;
         } else if (reqQty > 0 && effectiveUnlockedCount === 0 && skippedLockedUnits > 0) {
             message = `All ${totalStockCount} unit(s) for model "${resolvedModelNumber}" are currently locked by other operators.`;
         } else if (reqQty > 0 && skippedLockedUnits > 0 && totalCount < reqQty) {
@@ -1343,7 +1454,10 @@ exports.findByModelAndQty = asyncHandler(async (req, res) => {
         res.status(200).json({
             resolvedModelNumber,
             isFromSerial,
+            isFromBatch,
+            resolvedBatchId,
             seedSerial,
+            seedSerialStatus,
             message,
             data: enrichedRows,
             lockedData,

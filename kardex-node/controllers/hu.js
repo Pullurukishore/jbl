@@ -8,6 +8,7 @@ const moment = require('moment');
 const { getBoardHistory, getPVStatusCheck, getWipBySerialNumber, updateBoardHistory, extractBoardMetadata } = require('../utils/api-call');
 const { APP_SETTING_KEYS, DEFAULT_APP_SETTINGS, getAppSetting, setAppSetting } = require('../utils/appSettings');
 const { lookupHoldSerial } = require('../utils/holdExcelSync');
+const { recordKanbanTransaction, recordKanbanTransactionsBulk } = require('../utils/kanbanTransaction');
 
 const EMPTY_BIN_MATERIAL_SETTING_KEY = APP_SETTING_KEYS.EMPTY_BIN_MATERIAL;
 const DEFAULT_EMPTY_BIN_MATERIAL = DEFAULT_APP_SETTINGS[EMPTY_BIN_MATERIAL_SETTING_KEY];
@@ -1137,6 +1138,21 @@ exports.scanCompartment = asyncHandler(async (req, res) => {
 
         const newHuStatus = await recalcHUStatus(hu.id);
 
+        await recordKanbanTransaction({
+            event_type: testProcess,
+            event_at: putRecord?.scanned_at || new Date(),
+            serial_number: serialNumber,
+            model_number: modelNumber,
+            revision: putRecord?.revision || boardMeta.revision || null,
+            batch_id: putRecord?.batch_id || boardMeta.batch_id || null,
+            family_text: putRecord?.family_text || boardMeta.family_text || null,
+            hu_id: hu.hu_id,
+            compartment_number: compartment.compartment_number,
+            operator_id: req.user?.user_id || (req.user?.id ? String(req.user.id) : 'SYSTEM'),
+            put_id: putRecord?.id || null,
+            source_flow: 'HU_SCAN',
+        });
+
         const updatedCompartment = await db.compartment.findByPk(compartment.id);
 
         // ── 8. COMPLETE ───────────────────────────────────────────────────
@@ -1739,6 +1755,22 @@ exports.pickCompartment = asyncHandler(async (req, res) => {
         { where: { compartment_id: compartment.id } }
     );
 
+    await recordKanbanTransaction({
+        event_type: pickProcessStep,
+        event_at: savedPickEntry.scanned_at || new Date(),
+        serial_number: serialNumber,
+        model_number: modelNumber,
+        revision: putRecord?.revision || null,
+        batch_id: putRecord?.batch_id || null,
+        family_text: putRecord?.family_text || null,
+        hu_id: hu.hu_id,
+        compartment_number: compartment.compartment_number,
+        operator_id: req.user?.user_id || (req.user?.id ? String(req.user.id) : 'SYSTEM'),
+        put_id: putRecord?.id || null,
+        pick_id: savedPickEntry.id,
+        source_flow: 'HU_COMPT_PICK',
+    });
+
     await compartment.update({
         status: 'EMPTY',
         serial_number: null,
@@ -1839,6 +1871,28 @@ exports.pickAllCompartments = asyncHandler(async (req, res) => {
     await db.put.update(
         { pick_status: 'PICKED', process_status: pickProcessStep, compartment_id: null },
         { where: { compartment_id: { [Op.in]: compIds } } }
+    );
+
+    const pickAllTimestamp = new Date();
+    const pickAllOperatorId = req.user?.user_id || (req.user?.id ? String(req.user.id) : 'SYSTEM');
+    await recordKanbanTransactionsBulk(
+        eligibleCompartments.map((comp) => {
+            const putRec = putByCompId.get(comp.id);
+            return {
+                event_type: pickProcessStep,
+                event_at: pickAllTimestamp,
+                serial_number: comp.serial_number || putRec?.serial_number,
+                model_number: putRec?.model_number || comp.material_name || 'N/A',
+                revision: putRec?.revision || null,
+                batch_id: putRec?.batch_id || null,
+                family_text: putRec?.family_text || null,
+                hu_id: hu.hu_id,
+                compartment_number: comp.compartment_number,
+                operator_id: pickAllOperatorId,
+                put_id: putRec?.id || null,
+                source_flow: 'HU_PICK_ALL',
+            };
+        })
     );
 
     // Empty all compartments
@@ -2094,6 +2148,21 @@ exports.pickScanGet = asyncHandler(async (req, res) => {
 
         const compNumber = compartment.compartment_number;
 
+        await recordKanbanTransaction({
+            event_type: pickProcessStep,
+            event_at: new Date(),
+            serial_number,
+            model_number: modelNumber,
+            revision: compPutRecord?.revision || null,
+            batch_id: compPutRecord?.batch_id || null,
+            family_text: compPutRecord?.family_text || null,
+            hu_id: hu.hu_id,
+            compartment_number: compNumber,
+            operator_id: req.user?.user_id || (req.user?.id ? String(req.user.id) : 'SYSTEM'),
+            put_id: compPutRecord?.id || null,
+            source_flow: 'HU_PICK_SCAN',
+        });
+
         // Preserve serial_number and material_name so the UI and Kardex pick order show the PICKED parts
         await compartment.update({
             status: 'EMPTY',
@@ -2104,6 +2173,21 @@ exports.pickScanGet = asyncHandler(async (req, res) => {
         });
 
         const newHuStatus = await recalcHUStatus(hu.id);
+
+        await recordKanbanTransaction({
+            event_type: testProcess,
+            event_at: putRecord?.scanned_at || new Date(),
+            serial_number: serialNumber,
+            model_number: modelNumber,
+            revision: putRecord?.revision || boardMeta.revision || null,
+            batch_id: putRecord?.batch_id || boardMeta.batch_id || null,
+            family_text: putRecord?.family_text || boardMeta.family_text || null,
+            hu_id: hu.hu_id,
+            compartment_number: compartment.compartment_number,
+            operator_id: req.user?.user_id || (req.user?.id ? String(req.user.id) : 'SYSTEM'),
+            put_id: putRecord?.id || null,
+            source_flow: 'HU_SCAN',
+        });
         const remainingOccupied = await db.compartment.count({
             where: { handling_unit_id: hu.id, status: 'OCCUPIED' }
         });

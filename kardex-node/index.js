@@ -169,6 +169,7 @@ app.use(errorHandler);
 const db = require('./models');
 const { seedDefaultAppSettings } = require('./utils/appSettings');
 const { startHoldExcelSyncScheduler } = require('./scheduler/hold_excel_sync');
+const { ensureKanbanTransactionsBackfilled } = require('./utils/kanbanTransaction');
 
 /**
  * Adds newly introduced columns to existing PostgreSQL tables before
@@ -211,6 +212,13 @@ async function ensurePostgresColumns() {
     'ALTER TABLE IF EXISTS "bin_lock" ADD COLUMN IF NOT EXISTS "locked_by_name" VARCHAR(255);',
     'ALTER TABLE IF EXISTS "bin_lock" ADD COLUMN IF NOT EXISTS "model_number" VARCHAR(255);',
     'ALTER TABLE IF EXISTS "bin_lock" ADD COLUMN IF NOT EXISTS "lock_mode" VARCHAR(255) NOT NULL DEFAULT \'layout\';',
+    'ALTER TABLE IF EXISTS "kanban_transaction" ADD COLUMN IF NOT EXISTS "revision" VARCHAR(255);',
+    'ALTER TABLE IF EXISTS "kanban_transaction" ADD COLUMN IF NOT EXISTS "batch_id" VARCHAR(255);',
+    'ALTER TABLE IF EXISTS "kanban_transaction" ADD COLUMN IF NOT EXISTS "family_text" VARCHAR(255);',
+    'ALTER TABLE IF EXISTS "kanban_transaction" ADD COLUMN IF NOT EXISTS "hu_id" VARCHAR(255);',
+    'ALTER TABLE IF EXISTS "kanban_transaction" ADD COLUMN IF NOT EXISTS "compartment_number" INTEGER;',
+    'ALTER TABLE IF EXISTS "kanban_transaction" ADD COLUMN IF NOT EXISTS "source_flow" VARCHAR(50);',
+    'ALTER TABLE IF EXISTS "kanban_transaction" ADD COLUMN IF NOT EXISTS "legacy_key" VARCHAR(120);',
   ];
 
   for (const sql of statements) {
@@ -258,6 +266,7 @@ async function startServerWithDbRetry() {
       // Put table indexes matching models/put.js
       await db.sequelize.query('CREATE INDEX IF NOT EXISTS idx_put_serial_number ON "put" (serial_number);').catch(() => { });
       await db.sequelize.query('CREATE INDEX IF NOT EXISTS idx_put_serial_upper_trim ON "put" (UPPER(TRIM(serial_number)));').catch(() => { });
+      await db.sequelize.query('CREATE INDEX IF NOT EXISTS idx_put_batch_id_upper_trim ON "put" (UPPER(TRIM(batch_id))) WHERE batch_id IS NOT NULL;').catch(() => { });
       await db.sequelize.query('CREATE INDEX IF NOT EXISTS idx_put_model_number ON "put" (model_number);').catch(() => { });
       await db.sequelize.query('CREATE INDEX IF NOT EXISTS idx_put_pick_status ON "put" (pick_status);').catch(() => { });
       await db.sequelize.query('CREATE INDEX IF NOT EXISTS idx_put_scanned_at ON "put" (scanned_at);').catch(() => { });
@@ -293,9 +302,20 @@ async function startServerWithDbRetry() {
       await db.sequelize.query('CREATE INDEX IF NOT EXISTS idx_log_hu_id ON "log" (hu_id);').catch(() => { });
       await db.sequelize.query('CREATE INDEX IF NOT EXISTS idx_hold_serial_sn ON "hold_serial" (serial_number);').catch(() => { });
       await db.sequelize.query('CREATE INDEX IF NOT EXISTS idx_hold_serial_is_hold ON "hold_serial" (is_hold);').catch(() => { });
+      await db.sequelize.query('CREATE INDEX IF NOT EXISTS idx_kt_event_at ON "kanban_transaction" (event_at);').catch(() => { });
+      await db.sequelize.query('CREATE INDEX IF NOT EXISTS idx_kt_event_type_at ON "kanban_transaction" (event_type, event_at);').catch(() => { });
+      await db.sequelize.query('CREATE INDEX IF NOT EXISTS idx_kt_model_event_at ON "kanban_transaction" (model_number, event_at);').catch(() => { });
+      await db.sequelize.query('CREATE INDEX IF NOT EXISTS idx_kt_serial_number ON "kanban_transaction" (serial_number);').catch(() => { });
+      await db.sequelize.query('CREATE INDEX IF NOT EXISTS idx_kt_put_id ON "kanban_transaction" (put_id);').catch(() => { });
+      await db.sequelize.query('CREATE INDEX IF NOT EXISTS idx_kt_pick_id ON "kanban_transaction" (pick_id);').catch(() => { });
+      await db.sequelize.query('CREATE INDEX IF NOT EXISTS idx_kt_hu_id ON "kanban_transaction" (hu_id);').catch(() => { });
+      await db.sequelize.query('CREATE UNIQUE INDEX IF NOT EXISTS idx_kt_legacy_key ON "kanban_transaction" (legacy_key);').catch(() => { });
     }
 
     await seedDefaultAppSettings();
+    await ensureKanbanTransactionsBackfilled().catch((bfErr) => {
+      console.warn('Kanban transaction backfill warning:', bfErr.message);
+    });
     startHoldExcelSyncScheduler();
   } catch (e) {
     console.warn('Auto column/index sync warning:', e.message);

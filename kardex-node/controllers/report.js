@@ -288,7 +288,7 @@ function buildAgingQueryOptions(body = {}, { forceKanban = false } = {}) {
         }
     }
 
-    // 6. Search filter (serial, model, revision, batch, or family)
+    // 6. Search filter (serial, model, revision, batch, family, or hold reason)
     if (search && String(search).trim() !== '') {
         const trimmed = String(search).trim();
         whereClause[Op.or] = [
@@ -296,7 +296,8 @@ function buildAgingQueryOptions(body = {}, { forceKanban = false } = {}) {
             { model_number: { [likeOp]: `%${trimmed}%` } },
             { revision: { [likeOp]: `%${trimmed}%` } },
             { batch_id: { [likeOp]: `%${trimmed}%` } },
-            { family_text: { [likeOp]: `%${trimmed}%` } }
+            { family_text: { [likeOp]: `%${trimmed}%` } },
+            { hold_reason: { [likeOp]: `%${trimmed}%` } }
         ];
     }
 
@@ -441,7 +442,7 @@ function buildAgingQueryOptions(body = {}, { forceKanban = false } = {}) {
     }
 
     // 10. Sorting mapping
-    const allowedSort = ['scanned_at', 'pick_scanned_at', 'birth_date', 'serial_number', 'model_number', 'revision', 'batch_id', 'family_text', 'pick_status', 'scanned_by'];
+    const allowedSort = ['scanned_at', 'pick_scanned_at', 'birth_date', 'serial_number', 'model_number', 'revision', 'batch_id', 'family_text', 'pick_status', 'hold_reason', 'scanned_by'];
     const safeSortField = allowedSort.includes(sortField) ? sortField : 'scanned_at';
     const safeSortDir = sortDirection?.toUpperCase() === 'DESC' ? 'DESC' : 'ASC';
     const isPostgres = dialect === 'postgres';
@@ -450,7 +451,7 @@ function buildAgingQueryOptions(body = {}, { forceKanban = false } = {}) {
         orderClause = isPostgres
             ? [[db.pick, 'scanned_at', `${safeSortDir} NULLS LAST`]]
             : [[db.pick, 'scanned_at', safeSortDir]];
-    } else if (safeSortField === 'birth_date') {
+    } else if (safeSortField === 'birth_date' || safeSortField === 'hold_reason') {
         orderClause = isPostgres
             ? [[safeSortField, `${safeSortDir} NULLS LAST`]]
             : [[safeSortField, safeSortDir]];
@@ -637,6 +638,38 @@ async function findPaginatedPuts(baseQueryOptions, pageNum, pageSize) {
     };
 }
 
+async function loadHoldMetaMapForRows(rows) {
+    if (!Array.isArray(rows) || rows.length === 0) return new Map();
+    const { getHoldSerialMetadataMap } = require('../utils/holdExcelSync');
+    return getHoldSerialMetadataMap(rows.map((r) => r.serial_number)).catch(() => new Map());
+}
+
+function resolveHoldMetaFields(row, excelMetaMap) {
+    const snUpper = row?.serial_number ? String(row.serial_number).trim().toUpperCase() : '';
+    const excelMeta = snUpper && excelMetaMap ? excelMetaMap.get(snUpper) : null;
+    const directReason = row?.hold_reason && String(row.hold_reason).trim() !== '' ? String(row.hold_reason).trim() : null;
+    const excelReason = excelMeta?.hold_reason && String(excelMeta.hold_reason).trim() !== '' ? String(excelMeta.hold_reason).trim() : null;
+    return {
+        hold_reason: directReason || (row?.pick_status === 'HOLD' ? excelReason : null) || null,
+        hold_source: row?.hold_source || null,
+        hold_type: row?.hold_type || null,
+        hold_excel_status: row?.hold_excel_status || excelMeta?.hold_status || null,
+        hold_excel_reason: excelReason,
+        hold_excel_type: row?.hold_type || excelMeta?.hold_type || null
+    };
+}
+
+function formatHoldReasonExport(row, excelMetaMap) {
+    const holdFields = resolveHoldMetaFields(row, excelMetaMap);
+    if (holdFields.hold_reason && holdFields.hold_reason !== 'N/A') {
+        return holdFields.hold_reason;
+    }
+    if (holdFields.hold_excel_reason && holdFields.hold_excel_reason !== 'N/A') {
+        return `${holdFields.hold_excel_reason} (Excel: ${holdFields.hold_excel_status || 'Release'})`;
+    }
+    return 'N/A';
+}
+
 /**
  * POST /api/report/aging/serial
  * Paginated report for Unified Serial Number & Kanban In Aging
@@ -690,6 +723,8 @@ exports.getSerialAgingList = asyncHandler(async (req, res) => {
             pageSize
         );
 
+        const excelMetaMap = await loadHoldMetaMapForRows(rows);
+
         // Enrich items with both Serial Aging and Kanban Aging calculations
         const items = rows.map(r => {
             const inDate = r.scanned_at || r.createdAt;
@@ -706,6 +741,7 @@ exports.getSerialAgingList = asyncHandler(async (req, res) => {
                 r.process_status?.toUpperCase()?.includes(k)
             );
             const kanbanSla = isKanban ? getKanbanSlaStatus(inOutAge.totalHours) : null;
+            const holdFields = resolveHoldMetaFields(r, excelMetaMap);
 
             return {
                 id: r.id,
@@ -716,9 +752,7 @@ exports.getSerialAgingList = asyncHandler(async (req, res) => {
                 family_text: r.family_text || null,
                 process_status: r.process_status,
                 pick_status: r.pick_status,
-                hold_reason: r.hold_reason || null,
-                hold_source: r.hold_source || null,
-                hold_type: r.hold_type || null,
+                ...holdFields,
                 pv_status: r.pv_status,
                 scanned_at: r.scanned_at,
                 birth_date: r.birth_date,
@@ -910,6 +944,8 @@ exports.getAgingExportData = asyncHandler(async (req, res) => {
             limit: 15000
         });
 
+        const excelMetaMap = await loadHoldMetaMapForRows(rows);
+
         const items = rows.map(r => {
             const inDate = r.scanned_at || r.createdAt;
             const isPicked = r.pick_status === 'PICKED' || Boolean(r.pick_id);
@@ -923,6 +959,7 @@ exports.getAgingExportData = asyncHandler(async (req, res) => {
                 r.process_status?.toUpperCase()?.includes(k)
             );
             const sla = isKanban ? getKanbanSlaStatus(inOutAge.totalHours) : null;
+            const holdFields = resolveHoldMetaFields(r, excelMetaMap);
 
             return {
                 id: r.id,
@@ -938,9 +975,12 @@ exports.getAgingExportData = asyncHandler(async (req, res) => {
                 storage_status: r.handling_unit?.storage_status || 'N/A',
                 process_status: r.process_status || 'N/A',
                 pick_status: r.pick_status,
-                hold_reason: r.hold_reason || 'N/A',
-                hold_source: r.hold_source || 'N/A',
-                hold_type: r.hold_type || 'N/A',
+                hold_reason: holdFields.hold_reason || 'N/A',
+                hold_source: holdFields.hold_source || 'N/A',
+                hold_type: holdFields.hold_type || 'N/A',
+                hold_excel_status: holdFields.hold_excel_status,
+                hold_excel_reason: holdFields.hold_excel_reason,
+                hold_excel_type: holdFields.hold_excel_type,
                 pv_status: r.pv_status || 'PASS',
                 scanned_at: r.scanned_at,
                 birth_date: r.birth_date || 'N/A',
@@ -1045,7 +1085,7 @@ function buildExportFilename(format, now = new Date()) {
         : `Kardex_Full_Inventory_Report_${stamp}.csv`;
 }
 
-function formatExportRowValues(r, rowIndex, now) {
+function formatExportRowValues(r, rowIndex, now, excelMetaMap = null) {
     const scannedAt = r.scanned_at || null;
     const birthDate = r.birth_date || null;
     const pickStatus = r.pick_status || 'AVAILABLE';
@@ -1085,7 +1125,7 @@ function formatExportRowValues(r, rowIndex, now) {
         formatExportDateTime(scannedAt),
         outboundPick,
         pickStatus,
-        r.hold_reason || '',
+        formatHoldReasonExport(r, excelMetaMap),
         r.scanned_by || 'SYSTEM'
     ];
 }
@@ -1117,6 +1157,9 @@ async function streamAgingRows(queryOptions, isClientConnected, onBatch) {
             'process_status',
             'pick_status',
             'hold_reason',
+            'hold_source',
+            'hold_type',
+            'hold_excel_status',
             'pv_status',
             'scanned_at',
             'birth_date',
@@ -1241,6 +1284,7 @@ async function executeAgingStreamResponse(req, res, filters = {}, format = 'csv'
         let activeSheet = createSheet(sheetIndex);
 
         await streamAgingRows(queryOptions, () => isClientConnected, async (rows) => {
+            const excelMetaMap = await loadHoldMetaMapForRows(rows);
             for (const r of rows) {
                 if (!isClientConnected) return;
                 if (sheetRowCount >= XLSX_MAX_ROWS_PER_SHEET) {
@@ -1249,7 +1293,7 @@ async function executeAgingStreamResponse(req, res, filters = {}, format = 'csv'
                     sheetRowCount = 0;
                     activeSheet = createSheet(sheetIndex);
                 }
-                activeSheet.addRow(formatExportRowValues(r, rowIndex++, now)).commit();
+                activeSheet.addRow(formatExportRowValues(r, rowIndex++, now, excelMetaMap)).commit();
                 sheetRowCount += 1;
             }
             if (isClientConnected && res.writableNeedDrain) {
@@ -1288,10 +1332,11 @@ async function executeAgingStreamResponse(req, res, filters = {}, format = 'csv'
 
     let rowIndex = 1;
     await streamAgingRows(queryOptions, () => isClientConnected, async (rows) => {
+        const excelMetaMap = await loadHoldMetaMapForRows(rows);
         let buffer = '';
         for (const r of rows) {
             if (!isClientConnected) return;
-            const vals = formatExportRowValues(r, rowIndex++, now);
+            const vals = formatExportRowValues(r, rowIndex++, now, excelMetaMap);
             buffer += vals.map(csvEscape).join(',') + '\r\n';
         }
         if (buffer && isClientConnected) {
@@ -1653,5 +1698,8 @@ exports._internals = {
     sanitizeTimeZone,
     buildShiftCondition,
     parseFilterDate,
-    buildAgingQueryOptions
+    buildAgingQueryOptions,
+    resolveHoldMetaFields,
+    formatHoldReasonExport,
+    formatExportRowValues
 };

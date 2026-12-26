@@ -4,6 +4,7 @@ import React, { useState, useEffect, useRef } from 'react';
 import { useRouter } from 'next/navigation';
 import { Modal } from '@/components/shared/Modal';
 import { apiGet } from '@/lib/api';
+import { clampBinIdInput, getAutoLookupDecision, MAX_BIN_ID_LENGTH } from '@/lib/huPutScan.mjs';
 import { HandlingUnit } from '@/types/hu';
 import { RegisterBinModal } from '@/components/bins/RegisterBinModal';
 import { HUStatusBadge } from '@/components/bins/HUStatusBadge';
@@ -43,22 +44,56 @@ export const HUPutModal: React.FC<HUPutModalProps> = ({
   const [warning, setWarning] = useState('');
   const [validatedHu, setValidatedHu] = useState<HandlingUnit | null>(null);
   const inputRef = useRef<HTMLInputElement>(null);
+  const autoLookupTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+  const lastKeyTimeRef = useRef<number>(0);
+  const rapidBurstCountRef = useRef<number>(0);
+  const pastedScanRef = useRef<boolean>(false);
+  const lookupInFlightRef = useRef<boolean>(false);
+  const isMountedRef = useRef<boolean>(true);
 
   // Sub-modals
   const [isRegisterOpen, setIsRegisterOpen] = useState(false);
 
+  const clearAutoLookupTimer = () => {
+    if (autoLookupTimerRef.current) {
+      clearTimeout(autoLookupTimerRef.current);
+      autoLookupTimerRef.current = null;
+    }
+  };
+
   useEffect(() => {
+    isMountedRef.current = true;
+    return () => {
+      isMountedRef.current = false;
+      clearAutoLookupTimer();
+    };
+  }, []);
+
+  useEffect(() => {
+    clearAutoLookupTimer();
     if (isOpen) {
       setBinInput('');
       setError('');
       setWarning('');
       setValidatedHu(null);
       setLoading(false);
+      lookupInFlightRef.current = false;
+      rapidBurstCountRef.current = 0;
+      pastedScanRef.current = false;
       setTimeout(() => inputRef.current?.focus(), 150);
     }
   }, [isOpen]);
 
+  useEffect(() => {
+    if (isRegisterOpen) {
+      clearAutoLookupTimer();
+    }
+  }, [isRegisterOpen]);
+
   const handleLookup = async (idToSearch?: string) => {
+    clearAutoLookupTimer();
+    if (lookupInFlightRef.current) return;
+
     const rawId = (idToSearch !== undefined ? idToSearch : binInput).trim();
     if (!rawId) {
       setError('Please scan or enter a Bin ID (e.g. H1, H2, B01).');
@@ -68,35 +103,91 @@ export const HUPutModal: React.FC<HUPutModalProps> = ({
     }
 
     try {
+      lookupInFlightRef.current = true;
       setLoading(true);
       setError('');
       setWarning('');
-      const data = await apiGet<HandlingUnit>(`/hu/${encodeURIComponent(rawId)}/layout`);
+
+      let data: HandlingUnit | null = null;
+      try {
+        data = await apiGet<HandlingUnit>(`/hu/${encodeURIComponent(rawId)}/layout`);
+      } catch (primaryErr: unknown) {
+        const primaryMsg = String((primaryErr as { message?: string })?.message || '');
+        const upperId = rawId.toUpperCase();
+        if (
+          upperId !== rawId &&
+          (primaryMsg.toLowerCase().includes('not found') || primaryMsg.includes('404'))
+        ) {
+          data = await apiGet<HandlingUnit>(`/hu/${encodeURIComponent(upperId)}/layout`);
+        } else {
+          throw primaryErr;
+        }
+      }
 
       if (!data) {
         throw new Error('Handling unit not found.');
       }
 
+      router.push(`/app/bins/${encodeURIComponent(data.hu_id)}`);
       onClose();
-      router.push(`/app/bins/${data.hu_id}`);
-    } catch (err: any) {
+    } catch (err: unknown) {
+      if (!isMountedRef.current) return;
       setValidatedHu(null);
-      const msg = err.message || '';
+      const msg = (err as { message?: string })?.message || '';
       if (msg.toLowerCase().includes('not found') || msg.includes('404')) {
         setError(`Bin "${rawId}" was not found in the system. Check the label or register it below.`);
       } else {
         setError(msg || `Failed to check bin "${rawId}". Please try again.`);
       }
+      setTimeout(() => inputRef.current?.focus(), 40);
     } finally {
-      setLoading(false);
+      lookupInFlightRef.current = false;
+      if (isMountedRef.current) {
+        setLoading(false);
+      }
+    }
+  };
+
+  const handleBinInputChange = (nextVal: string) => {
+    const now = Date.now();
+    if (nextVal.length <= 1 || now - lastKeyTimeRef.current > 120) {
+      rapidBurstCountRef.current = 0;
+    } else if (now - lastKeyTimeRef.current <= 60) {
+      rapidBurstCountRef.current += 1;
+    }
+    lastKeyTimeRef.current = now;
+    const isPasted = pastedScanRef.current;
+    pastedScanRef.current = false;
+
+    const cleanNext = clampBinIdInput(nextVal);
+    setBinInput(cleanNext);
+    if (error) setError('');
+    if (warning) setWarning('');
+
+    clearAutoLookupTimer();
+    if (loading || lookupInFlightRef.current) return;
+
+    const decision = getAutoLookupDecision(cleanNext, {
+      isPasted,
+      rapidBurstCount: rapidBurstCountRef.current,
+    });
+    if (decision.shouldTrigger) {
+      autoLookupTimerRef.current = setTimeout(() => {
+        handleLookup(cleanNext);
+      }, decision.delayMs);
     }
   };
 
   const handleKeyDown = (e: React.KeyboardEvent<HTMLInputElement>) => {
-    if (e.key === 'Enter') {
+    if (e.key === 'Enter' || (e.key === 'Tab' && binInput.trim())) {
       e.preventDefault();
       handleLookup();
     }
+  };
+
+  const handleFormSubmit = (e: React.FormEvent) => {
+    e.preventDefault();
+    handleLookup();
   };
 
   const occupiedCount = (validatedHu?.compartments || []).filter(
@@ -142,7 +233,7 @@ export const HUPutModal: React.FC<HUPutModalProps> = ({
         }
         maxWidth="580px"
       >
-        <div className="hu-put-modal-content">
+        <form className="hu-put-modal-content" onSubmit={handleFormSubmit}>
           <style jsx>{`
             .hu-put-modal-content {
               display: flex;
@@ -557,12 +648,12 @@ export const HUPutModal: React.FC<HUPutModalProps> = ({
                   ref={inputRef}
                   type="text"
                   className="scan-input-field"
-                  placeholder="Scan barcode or type Bin ID (e.g. H1, H2)..."
+                  placeholder="Scan barcode or type Bin ID (e.g. BIN-00001)..."
+                  maxLength={MAX_BIN_ID_LENGTH}
                   value={binInput}
-                  onChange={(e) => {
-                    setBinInput(e.target.value);
-                    if (error) setError('');
-                    if (warning) setWarning('');
+                  onChange={(e) => handleBinInputChange(e.target.value)}
+                  onPaste={() => {
+                    pastedScanRef.current = true;
                   }}
                   onKeyDown={handleKeyDown}
                   autoComplete="off"
@@ -573,6 +664,8 @@ export const HUPutModal: React.FC<HUPutModalProps> = ({
                     type="button"
                     className="clear-input-btn"
                     onClick={() => {
+                      clearAutoLookupTimer();
+                      rapidBurstCountRef.current = 0;
                       setBinInput('');
                       setValidatedHu(null);
                       setError('');
@@ -664,9 +757,8 @@ export const HUPutModal: React.FC<HUPutModalProps> = ({
 
             <div className="d-flex align-items-center gap-2">
               <button
-                type="button"
+                type="submit"
                 className="btn-open-bin-primary"
-                onClick={() => handleLookup()}
                 disabled={loading || !binInput.trim()}
                 title="Open bin layout to scan and fill adapters"
               >
@@ -685,7 +777,7 @@ export const HUPutModal: React.FC<HUPutModalProps> = ({
               </button>
             </div>
           </div>
-        </div>
+        </form>
       </Modal>
 
       {/* Register New Bin Submodal with initial ID passed */}

@@ -10,7 +10,9 @@ const {
     sanitizeTimeZone,
     buildShiftCondition,
     parseFilterDate,
-    buildAgingQueryOptions
+    buildAgingQueryOptions,
+    formatHoldReasonExport,
+    formatExportRowValues
 } = _internals;
 
 function generateSelectSql(body, { forceKanban = false } = {}) {
@@ -242,4 +244,67 @@ test('findAndCountAll includes LEFT OUTER JOIN pick for both COUNT and SELECT wh
     } finally {
         db.sequelize.query = originalQuery;
     }
+});
+
+test('buildAgingQueryOptions supports searching and sorting by hold_reason', () => {
+    const sql = generateSelectSql({
+        search: 'Board exceeded',
+        sortField: 'hold_reason',
+        sortDirection: 'ASC'
+    });
+    assert.match(sql, /"put"\."hold_reason" ILIKE '%Board exceeded%'/);
+    assert.match(sql, /ORDER BY "put"\."hold_reason" ASC NULLS LAST/);
+});
+
+test('formatExportRowValues places resolved Hold Reason between Status and Scanned By', () => {
+    const now = new Date('2026-12-25T12:00:00Z');
+    const excelMetaMap = new Map([
+        ['SN-HOLD-EXCEL', { hold_reason: 'Synced HOLD reason', hold_status: 'Hold' }],
+        ['SN-RELEASED', { hold_reason: 'Previously held for test', hold_status: 'Release' }]
+    ]);
+
+    const directRow = formatExportRowValues(
+        {
+            serial_number: 'SN-DIRECT',
+            model_number: 'MOD-1',
+            pick_status: 'HOLD',
+            hold_reason: 'Loop limit exceeded',
+            scanned_by: 'OP1'
+        },
+        1,
+        now,
+        excelMetaMap
+    );
+    assert.equal(directRow[18], 'HOLD');
+    assert.equal(directRow[19], 'Loop limit exceeded');
+    assert.equal(directRow[20], 'OP1');
+
+    const activeExcelFallback = formatExportRowValues(
+        {
+            serial_number: 'SN-HOLD-EXCEL',
+            model_number: 'MOD-1',
+            pick_status: 'HOLD',
+            hold_reason: null,
+            scanned_by: 'OP2'
+        },
+        2,
+        now,
+        excelMetaMap
+    );
+    assert.equal(activeExcelFallback[19], 'Synced HOLD reason');
+
+    assert.equal(
+        formatHoldReasonExport(
+            { serial_number: 'SN-RELEASED', pick_status: 'AVAILABLE', hold_reason: null },
+            excelMetaMap
+        ),
+        'Previously held for test (Excel: Release)'
+    );
+    assert.equal(
+        formatHoldReasonExport(
+            { serial_number: 'SN-CLEAN', pick_status: 'AVAILABLE', hold_reason: null },
+            excelMetaMap
+        ),
+        'N/A'
+    );
 });

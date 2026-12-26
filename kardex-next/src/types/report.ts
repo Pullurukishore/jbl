@@ -65,6 +65,9 @@ export interface SerialAgingItem {
   hold_reason?: string | null;
   hold_source?: string | null;
   hold_type?: string | null;
+  hold_excel_status?: string | null;
+  hold_excel_reason?: string | null;
+  hold_excel_type?: string | null;
   pv_status: string;
   scanned_at: string;
   birth_date: string | null;
@@ -107,6 +110,9 @@ export interface KanbanAgingItem {
   hold_reason?: string | null;
   hold_source?: string | null;
   hold_type?: string | null;
+  hold_excel_status?: string | null;
+  hold_excel_reason?: string | null;
+  hold_excel_type?: string | null;
   pv_status: string;
   scanned_at: string;
   birth_date: string | null;
@@ -178,4 +184,161 @@ export interface ExportRecord {
   age_bucket: string;
   sla_status: string;
   scanned_by: string;
+}
+
+export type HourlyMode = 'clock' | 'shift';
+export type HourlyGroupMode = 'timeline' | 'timeofday';
+export type HourlyProcessType = 'ALL' | 'KANBAN-IN' | 'KANBAN-OUT' | 'KANBAN-RTN';
+export type KanbanEventType = 'KANBAN-IN' | 'KANBAN-OUT' | 'KANBAN-RTN';
+
+export interface HourlyMaterialRow {
+  bucketKey: string;
+  bucketDate: string | null;
+  bucketHour: number;
+  bucketMinute: number;
+  slotLabel: string;
+  shiftLabel: string;
+  modelNumber: string;
+  familyText: string | null;
+  revision: string | null;
+  inCount: number;
+  outCount: number;
+  rtnCount: number;
+  totalCount: number;
+  netFlow: number;
+  binCount: number;
+  operatorCount: number;
+}
+
+export interface HourlyBucketRow {
+  bucketKey: string;
+  bucketDate: string | null;
+  bucketHour: number;
+  bucketMinute: number;
+  slotLabel: string;
+  shiftLabel: string;
+  inCount: number;
+  outCount: number;
+  rtnCount: number;
+  totalCount: number;
+  netFlow: number;
+  activeMaterialsCount: number;
+  isLiveHour?: boolean;
+  isFutureHour?: boolean;
+  slotDurationSeconds?: number;
+  elapsedDurationSeconds?: number;
+  avgTimeInSec?: number | null;
+  avgTimeOutSec?: number | null;
+  avgTimeRtnSec?: number | null;
+  avgTimeOverallSec?: number | null;
+  materials: HourlyMaterialRow[];
+}
+
+export interface HourlyMaterialHourCell {
+  inCount: number;
+  outCount: number;
+  rtnCount: number;
+  totalCount: number;
+  netFlow: number;
+}
+
+export interface HourlyMaterialTotalRow {
+  modelNumber: string;
+  familyText: string | null;
+  revision: string | null;
+  inCount: number;
+  outCount: number;
+  rtnCount: number;
+  totalCount: number;
+  netFlow: number;
+  activeHoursCount: number;
+  sharePct?: number;
+  avgTimeInSec?: number | null;
+  avgTimeOutSec?: number | null;
+  avgTimeRtnSec?: number | null;
+  avgTimeOverallSec?: number | null;
+  byHour: Record<string, HourlyMaterialHourCell>;
+}
+
+export interface HourlyPeakStat {
+  bucketKey: string;
+  slotLabel: string;
+  count: number;
+}
+
+export interface HourlyKanbanKpis {
+  totalIn: number;
+  totalOut: number;
+  totalRtn: number;
+  grandTotal: number;
+  netFlow: number;
+  inPct?: number;
+  outPct?: number;
+  rtnPct?: number;
+  activeMaterials: number;
+  activeHours: number;
+  activeHoursIn?: number;
+  activeHoursOut?: number;
+  activeHoursRtn?: number;
+  evaluatedHours?: number;
+  totalSlotSeconds?: number;
+  totalHourSlots: number;
+  avgTimeInSec?: number | null;
+  avgTimeOutSec?: number | null;
+  avgTimeRtnSec?: number | null;
+  avgTimeOverallSec?: number | null;
+  ratePerHourIn?: number;
+  ratePerHourOut?: number;
+  ratePerHourRtn?: number;
+  ratePerHourOverall?: number;
+  peakHourOverall: HourlyPeakStat | null;
+  peakHourIn: HourlyPeakStat | null;
+  peakHourOut: HourlyPeakStat | null;
+  peakHourRtn: HourlyPeakStat | null;
+  topMaterial: {
+    modelNumber: string;
+    totalCount: number;
+    inCount: number;
+    outCount: number;
+    rtnCount: number;
+    sharePct?: number;
+  } | null;
+}
+
+export interface HourlyKanbanSummaryResponse {
+  kpis: HourlyKanbanKpis;
+  hourlyTotals: HourlyBucketRow[];
+  materialTotals: HourlyMaterialTotalRow[];
+  flatRows: HourlyMaterialRow[];
+  meta: {
+    hourMode: HourlyMode;
+    groupMode: HourlyGroupMode;
+    timeZone: string;
+    shift: string;
+  };
+}
+
+export interface HourlyTransactionItem {
+  id: number;
+  event_type: KanbanEventType;
+  event_at: string;
+  serial_number: string;
+  model_number: string;
+  revision: string | null;
+  batch_id: string | null;
+  family_text: string | null;
+  hu_id: string | null;
+  compartment_number: number | null;
+  operator_id: string;
+  put_id: number | null;
+  pick_id: number | null;
+  source_flow: string | null;
+}
+
+export interface HourlyDrilldownResponse {
+  data: HourlyTransactionItem[];
+  totalItems: number;
+  totalPages: number;
+  page: number;
+  size: number;
 }

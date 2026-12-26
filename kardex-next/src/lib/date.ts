@@ -77,3 +77,9 @@ export function formatIndianDateShortMonth(date: string | number | Date | null |
   const year = d.getFullYear();
   return `${day}-${month}-${year}`;
 }
+
+/**
+ * Formats a cycle / completion duration in seconds into a concise, readable string.
+ * Examples: 18.4 -> "18.4s", 95 -> "1m 35s", 3600 -> "1h 00m", null -> "—"
+ */
+export { formatCycleDuration } from './cycleDuration.mjs';

@@ -97,6 +97,12 @@ db.put.belongsTo(db.compartment, { foreignKey: 'compartment_id' });
 db.handling_unit.hasMany(db.put, { foreignKey: 'handling_unit_id' });
 db.put.belongsTo(db.handling_unit, { foreignKey: 'handling_unit_id' });
 
+db.kanban_transaction.belongsTo(db.put, { foreignKey: 'put_id' });
+db.put.hasMany(db.kanban_transaction, { foreignKey: 'put_id' });
+
+db.kanban_transaction.belongsTo(db.pick, { foreignKey: 'pick_id' });
+db.pick.hasMany(db.kanban_transaction, { foreignKey: 'pick_id' });
+
 //users
 //db.master_customer_group.belongsTo(db.config_matrix);
 //db.master_customers.belongsTo(db.config_matrix);

@@ -30,6 +30,7 @@ import {
   AgingBinsResponse,
 } from '@/types/report';
 import { BinFilterCombobox, BinMatchMode } from '@/components/reports/BinFilterCombobox';
+import { ReportsTabBar } from '@/components/reports/ReportsTabBar';
 import { Pagination } from '@/components/shared/Pagination';
 import { Loader } from '@/components/shared/Loader';
 import { EmptyState } from '@/components/shared/EmptyState';
@@ -775,7 +776,8 @@ export default function ReportsPage() {
           }, key.length);
           // Tight, elegant fit (+2 padding) with sensible minimums
           const minW = key === '#' ? 5 : (key === 'COMPT' || key === 'PV' ? 6 : 8);
-          return { wch: Math.min(Math.max(maxValLen + 2, minW), 32) };
+          const maxW = key === 'HOLD REASON' ? 40 : 32;
+          return { wch: Math.min(Math.max(maxValLen + 2, minW), maxW) };
         });
       };
 
@@ -818,6 +820,18 @@ export default function ReportsPage() {
           }
         }
 
+        const directHoldReason =
+          r.hold_reason && r.hold_reason !== 'N/A' ? String(r.hold_reason).trim() : '';
+        const excelHoldReason =
+          r.hold_excel_reason && r.hold_excel_reason !== 'N/A'
+            ? String(r.hold_excel_reason).trim()
+            : '';
+        const holdReasonDisplay =
+          directHoldReason ||
+          (excelHoldReason
+            ? `${excelHoldReason} (Excel: ${r.hold_excel_status || 'Release'})`
+            : 'N/A');
+
         return {
           '#': index + 1,
           'SERIAL NUMBER': r.serial_number || 'N/A',
@@ -838,6 +852,7 @@ export default function ReportsPage() {
           'INBOUND TIME': scannedDate ? formatIndianDateTime(scannedDate) : 'N/A',
           'OUTBOUND PICK': outboundPickDisplay,
           'STATUS': r.pick_status || 'AVAILABLE',
+          'HOLD REASON': holdReasonDisplay,
           'SCANNED BY': r.scanned_by || 'SYSTEM',
         };
       });
@@ -949,6 +964,18 @@ export default function ReportsPage() {
                 bgColor = 'F1F5F9'; // Soft Slate
                 fontColor = '475569';
                 isBold = true;
+              }
+            } else if (colName === 'HOLD REASON') {
+              if (cellValue !== 'N/A' && cellValue !== '') {
+                const rowStatus = String(tableRows[rowIndex]?.['STATUS'] ?? '');
+                if (rowStatus === 'HOLD') {
+                  bgColor = 'FEF3C7'; // Soft Amber matching Hold Status
+                  fontColor = '92400E';
+                  isBold = true;
+                } else {
+                  bgColor = 'F8FAFC';
+                  fontColor = '475569';
+                }
               }
             } else if (colName === 'DWELL STATUS') {
               if (cellValue === 'IN KARDEX') {
@@ -2054,7 +2081,7 @@ export default function ReportsPage() {
           border-spacing: 0;
           font-size: 13px;
           text-align: left;
-          min-width: 1680px;
+          min-width: 1840px;
         }
 
         .aging-table thead tr {
@@ -2425,6 +2452,9 @@ export default function ReportsPage() {
         }
       `}</style>
 
+      {/* Top Reports Navigation Tabs */}
+      <ReportsTabBar activeTab="aging" />
+
       {/* Top Header */}
       <div className="page-header">
         <div className="header-title-box">
@@ -2665,7 +2695,7 @@ export default function ReportsPage() {
             <input
               type="text"
               className="search-input"
-              placeholder="Search serial, model, rev, batch, family..."
+              placeholder="Search serial, model, rev, batch, family, hold reason..."
               value={searchQuery}
               onChange={(e) => setSearchQuery(e.target.value)}
             />
@@ -3253,6 +3283,21 @@ export default function ReportsPage() {
                   <th
                     className="sortable-th"
                     onClick={() => {
+                      if (sortField === 'hold_reason') {
+                        setSortDirection(sortDirection === 'ASC' ? 'DESC' : 'ASC');
+                      } else {
+                        setSortField('hold_reason');
+                        setSortDirection('ASC');
+                      }
+                      setPage(1);
+                    }}
+                    title="Hold reason from Hold Excel sync or operator entry"
+                  >
+                    Hold Reason {sortField === 'hold_reason' && (sortDirection === 'ASC' ? '↑' : '↓')}
+                  </th>
+                  <th
+                    className="sortable-th"
+                    onClick={() => {
                       if (sortField === 'scanned_by') {
                         setSortDirection(sortDirection === 'ASC' ? 'DESC' : 'ASC');
                       } else {
@@ -3644,6 +3689,83 @@ export default function ReportsPage() {
                           />
                           {row.pick_status}
                         </span>
+                      </td>
+
+                      {/* Hold Reason */}
+                      <td style={{ minWidth: '160px', maxWidth: '240px' }}>
+                        {row.hold_reason ? (
+                          <div
+                            className="d-flex flex-column gap-1"
+                            title={`${row.hold_source ? `[${row.hold_source}] ` : ''}${row.hold_type ? `${row.hold_type}: ` : ''}${row.hold_reason}`}
+                          >
+                            <span
+                              style={{
+                                display: 'inline-block',
+                                backgroundColor: row.pick_status === 'HOLD' ? '#fffbeb' : '#f8fafc',
+                                color: row.pick_status === 'HOLD' ? '#92400e' : '#475569',
+                                border: row.pick_status === 'HOLD' ? '1px solid #fde68a' : '1px solid #cbd5e1',
+                                borderRadius: '4px',
+                                fontSize: '11.5px',
+                                fontWeight: 600,
+                                lineHeight: 1.35,
+                                padding: '3px 7px',
+                                whiteSpace: 'normal',
+                                wordBreak: 'break-word',
+                              }}
+                            >
+                              {row.hold_reason}
+                            </span>
+                            {(row.hold_source || row.hold_type) && (
+                              <span className="text-muted" style={{ fontSize: '10.5px', fontWeight: 600 }}>
+                                {[row.hold_source, row.hold_type].filter(Boolean).join(' · ')}
+                              </span>
+                            )}
+                          </div>
+                        ) : row.pick_status === 'HOLD' ? (
+                          <span className="badge badge-hold">On Hold</span>
+                        ) : (row.hold_excel_status || row.hold_excel_reason) ? (
+                          <div
+                            className="d-flex flex-column gap-1"
+                            title={`Matched in Hold Excel (${row.hold_excel_status || 'Release'})${row.hold_excel_type ? ` · ${row.hold_excel_type}` : ''}${row.hold_excel_reason ? `: ${row.hold_excel_reason}` : ''}`}
+                          >
+                            <span
+                              style={{
+                                display: 'inline-block',
+                                backgroundColor: '#ecfdf5',
+                                color: '#047857',
+                                border: '1px solid #a7f3d0',
+                                borderRadius: '4px',
+                                fontSize: '10.5px',
+                                fontWeight: 700,
+                                padding: '1px 6px',
+                                width: 'fit-content',
+                              }}
+                            >
+                              Excel: {row.hold_excel_status || 'Release'}
+                            </span>
+                            {row.hold_excel_reason && (
+                              <span
+                                style={{
+                                  display: 'inline-block',
+                                  backgroundColor: '#f8fafc',
+                                  color: '#475569',
+                                  border: '1px solid #cbd5e1',
+                                  borderRadius: '4px',
+                                  fontSize: '11px',
+                                  fontWeight: 600,
+                                  lineHeight: 1.3,
+                                  padding: '3px 6px',
+                                  whiteSpace: 'normal',
+                                  wordBreak: 'break-word',
+                                }}
+                              >
+                                {row.hold_excel_reason}
+                              </span>
+                            )}
+                          </div>
+                        ) : (
+                          <span className="no-birth-chip">-</span>
+                        )}
                       </td>
 
                       {/* Scanned By Operator */}

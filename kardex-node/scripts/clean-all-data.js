@@ -141,6 +141,7 @@ async function cleanDatabase() {
 
         if (dialect === 'postgres') {
             const tablesToTruncate = [
+                '"kanban_transaction"',
                 '"log"',
                 '"put"',
                 '"pick"',
@@ -157,7 +158,7 @@ async function cleanDatabase() {
             console.log(`  Truncated all tables with CASCADE.`);
         } else if (dialect === 'mysql') {
             await db.sequelize.query('SET FOREIGN_KEY_CHECKS = 0;');
-            const tables = ['log', 'put', 'pick', 'files', 'compartment', 'handling_unit', 'bin_type'];
+            const tables = ['kanban_transaction', 'log', 'put', 'pick', 'files', 'compartment', 'handling_unit', 'bin_type'];
             if (includeUsers) tables.push('user');
             for (const tbl of tables) {
                 await db.sequelize.query(`TRUNCATE TABLE \`${tbl}\`;`);
@@ -166,6 +167,7 @@ async function cleanDatabase() {
             console.log(`  Truncated all tables.`);
         } else {
             // Generic Sequelize deletion
+            await db.kanban_transaction.destroy({ where: {}, truncate: true, cascade: true });
             await db.log.destroy({ where: {}, truncate: true, cascade: true });
             await db.put.destroy({ where: {}, truncate: true, cascade: true });
             await db.pick.destroy({ where: {}, truncate: true, cascade: true });
@@ -209,10 +211,11 @@ async function cleanDatabase() {
 
         if (dialect === 'postgres') {
             try {
-                await db.sequelize.query('TRUNCATE TABLE "log", "put", "pick", "files" RESTART IDENTITY CASCADE;');
-                console.log('  Cleared logs, puts, picks, files and restarted ID sequences.');
+                await db.sequelize.query('TRUNCATE TABLE "kanban_transaction", "log", "put", "pick", "files" RESTART IDENTITY CASCADE;');
+                console.log('  Cleared kanban_transactions, logs, puts, picks, files and restarted ID sequences.');
             } catch (err) {
                 console.warn('  TRUNCATE failed, falling back to delete:', err.message);
+                stats.kanbanTransactions = await db.kanban_transaction.destroy({ where: {} });
                 stats.logs = await db.log.destroy({ where: {} });
                 stats.puts = await db.put.destroy({ where: {} });
                 stats.picks = await db.pick.destroy({ where: {} });
@@ -220,6 +223,10 @@ async function cleanDatabase() {
                 console.log('  Cleared logs, puts, picks, and file records.');
             }
         } else {
+            // 0. Delete kanban transactions
+            stats.kanbanTransactions = await db.kanban_transaction.destroy({ where: {} });
+            console.log(`  Cleared ${stats.kanbanTransactions} kanban transaction events.`);
+
             // 1. Delete logs
             stats.logs = await db.log.destroy({ where: {} });
             console.log(`  Cleared ${stats.logs} activity/transaction logs.`);
