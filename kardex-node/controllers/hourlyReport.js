@@ -6,7 +6,10 @@ const { once } = require('events');
 const ExcelJS = require('exceljs');
 const { Op } = require('sequelize');
 const db = require('../models');
-const { ensureKanbanTransactionsBackfilled, normalizeKanbanEventType } = require('../utils/kanbanTransaction');
+const {
+    awaitKanbanBackfillWithinBudget,
+    normalizeKanbanEventType,
+} = require('../utils/kanbanTransaction');
 const {
     SHIFT_WINDOWS,
     normalizeShift,
@@ -1126,11 +1129,14 @@ function buildBucketKeyCondition(bucketKey, { timeZone = 'Asia/Kolkata', hourMod
  */
 exports.getHourlyKanbanSummary = asyncHandler(async (req, res) => {
     try {
-        await ensureKanbanTransactionsBackfilled().catch(() => { });
+        const backfillState = await awaitKanbanBackfillWithinBudget(2500).catch(() => ({ inProgress: false }));
 
         const context = buildHourlyWhereOptions(req.body || {});
         const groupedRows = await fetchGroupedHourlyRows(context);
         const payload = assembleHourlyReportPayload(groupedRows, context);
+        if (backfillState?.inProgress) {
+            payload.meta.backfillInProgress = true;
+        }
 
         return res.status(200).json(payload);
     } catch (err) {
@@ -1145,7 +1151,7 @@ exports.getHourlyKanbanSummary = asyncHandler(async (req, res) => {
  */
 exports.getHourlyKanbanDrilldown = asyncHandler(async (req, res) => {
     try {
-        await ensureKanbanTransactionsBackfilled().catch(() => { });
+        await awaitKanbanBackfillWithinBudget(2500).catch(() => { });
 
         const body = req.body || {};
         const {
@@ -1328,7 +1334,7 @@ async function streamHourlyTransactionRows(context, isClientConnected, onBatch) 
 }
 
 async function executeHourlyTxStream(req, res, body = {}, format = 'csv') {
-    await ensureKanbanTransactionsBackfilled().catch(() => { });
+    await awaitKanbanBackfillWithinBudget(2500).catch(() => { });
     const context = buildHourlyWhereOptions(body);
     context.bucketKey = body?.bucketKey || null;
     if (body?.exactModel && String(body.exactModel).trim()) {

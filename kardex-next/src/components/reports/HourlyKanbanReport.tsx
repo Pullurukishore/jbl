@@ -236,6 +236,7 @@ export const HourlyKanbanReport: React.FC = () => {
   const [error, setError] = useState<string | null>(null);
   const [lastRefreshed, setLastRefreshed] = useState('');
   const reqSeqRef = useRef(0);
+  const summaryAbortRef = useRef<AbortController | null>(null);
 
   // Drilldown modal
   const [drilldownOpen, setDrilldownOpen] = useState(false);
@@ -356,22 +357,45 @@ export const HourlyKanbanReport: React.FC = () => {
   ]);
 
   const fetchSummary = useCallback(async () => {
-    if (!activeFiltersPayload || hasInvalidDateInput) return;
+    if (!activeFiltersPayload) return;
+    if (hasInvalidDateInput) {
+      setLoading(false);
+      return;
+    }
+
+    summaryAbortRef.current?.abort();
+    const controller = new AbortController();
+    summaryAbortRef.current = controller;
     const seq = ++reqSeqRef.current;
+    let timedOut = false;
+    const timeoutId = setTimeout(() => {
+      timedOut = true;
+      controller.abort();
+    }, 45000);
 
     try {
       setLoading(true);
       setError(null);
-      const res = await apiPost<HourlyKanbanSummaryResponse>('/report/hourly/summary', activeFiltersPayload);
+      const res = await apiPost<HourlyKanbanSummaryResponse>('/report/hourly/summary', activeFiltersPayload, {
+        signal: controller.signal,
+      });
       if (seq !== reqSeqRef.current) return;
       setReport(res);
       const now = new Date();
       setLastRefreshed(now.toLocaleTimeString([], { hour: '2-digit', minute: '2-digit', second: '2-digit' }));
     } catch (err) {
+      if (controller.signal.aborted && !timedOut) return;
       if (seq !== reqSeqRef.current) return;
-      setError(err instanceof Error ? err.message : 'Unable to load hourly report.');
+      setError(
+        timedOut
+          ? 'Hourly report request timed out. Please retry.'
+          : err instanceof Error
+            ? err.message
+            : 'Unable to load hourly report.'
+      );
       setReport(null);
     } finally {
+      clearTimeout(timeoutId);
       if (seq === reqSeqRef.current) {
         setLoading(false);
       }
@@ -381,6 +405,12 @@ export const HourlyKanbanReport: React.FC = () => {
   useEffect(() => {
     fetchSummary();
   }, [fetchSummary]);
+
+  useEffect(() => {
+    return () => {
+      summaryAbortRef.current?.abort();
+    };
+  }, []);
 
   // Auto-refresh interval when enabled
   useEffect(() => {
@@ -1391,6 +1421,31 @@ export const HourlyKanbanReport: React.FC = () => {
           </div>
         </div>
       </div>
+
+      {report?.meta?.backfillInProgress && (
+        <div
+          style={{
+            marginBottom: '0.85rem',
+            padding: '0.6rem 0.9rem',
+            borderRadius: '10px',
+            background: '#eff6ff',
+            border: '1px solid #bfdbfe',
+            color: '#1e40af',
+            fontSize: '0.8rem',
+            fontWeight: 600,
+            display: 'flex',
+            alignItems: 'center',
+            justifyContent: 'space-between',
+            gap: '10px',
+            flexWrap: 'wrap',
+          }}
+        >
+          <span>Historical Kanban backfill is finishing in the background — click Refresh in a moment if older records are still syncing.</span>
+          <button type="button" className="btn-action" onClick={fetchSummary} style={{ height: 28, fontSize: '0.75rem' }}>
+            <RefreshCw size={12} /> Refresh Now
+          </button>
+        </div>
+      )}
 
       {/* Full-Width Clean Hourly Kanban Trend Chart (All Hours 00:00-01:00 .. 23:00-00:00) */}
       {loading && !report ? (

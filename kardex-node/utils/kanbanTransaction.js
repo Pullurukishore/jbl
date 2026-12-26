@@ -99,75 +99,99 @@ async function recordKanbanTransactionsBulk(payloads, { transaction = undefined,
 }
 
 /**
- * Idempotently backfill historical KANBAN-IN, KANBAN-RTN, and KANBAN-OUT events
- * from existing put, pick, files, and log tables using unique legacy_key protection.
+ * Fast single-pass PostgreSQL SQL for backfilling historical KANBAN-IN / KANBAN-RTN events.
+ * Uses window functions (`LAG`) and pre-filtered `"log"` CTEs so PostgreSQL executes hash/sort passes
+ * instead of per-row correlated OR subqueries across `"put"` and `"log"`.
  */
-async function backfillKanbanTransactions() {
-    if (!db.kanban_transaction || !db.put) {
-        return { insertedInbound: 0, insertedOutbound: 0 };
-    }
-
-    const dialect = db.sequelize.getDialect();
-
-    if (dialect === 'postgres') {
-        const inboundSql = `
-            INSERT INTO "kanban_transaction" (
-                "event_type", "event_at", "serial_number", "model_number",
-                "revision", "batch_id", "family_text", "hu_id", "compartment_number",
-                "operator_id", "put_id", "pick_id", "source_flow", "legacy_key"
-            )
+function buildPostgresInboundBackfillSql() {
+    return `
+        WITH put_serial_prev AS (
             SELECT
-                CASE
-                    WHEN UPPER(REPLACE(COALESCE(p.process_status::text, ''), '_', '-')) = 'KANBAN-RTN' THEN 'KANBAN-RTN'
-                    WHEN UPPER(REPLACE(COALESCE(p.process_status::text, ''), '_', '-')) = 'KANBAN-IN' THEN 'KANBAN-IN'
-                    WHEN EXISTS (
-                        SELECT 1 FROM "put" prev
-                        WHERE UPPER(TRIM(prev.serial_number)) = UPPER(TRIM(p.serial_number))
-                          AND prev.id < p.id
-                    ) THEN 'KANBAN-RTN'
-                    WHEN EXISTS (
-                        SELECT 1 FROM "log" l
-                        WHERE (l.put_id = p.id OR l.entity_number = p.serial_number)
-                          AND l.log_type = 'PUT_PROCESS'
-                          AND l.message ILIKE '%KANBAN-RTN%'
-                    ) THEN 'KANBAN-RTN'
-                    ELSE 'KANBAN-IN'
-                END AS event_type,
-                COALESCE(p.scanned_at, NOW()) AS event_at,
-                p.serial_number,
-                COALESCE(NULLIF(TRIM(p.model_number), ''), 'N/A') AS model_number,
-                p.revision,
-                p.batch_id,
-                p.family_text,
-                hu.hu_id,
-                comp.compartment_number,
-                COALESCE(NULLIF(TRIM(p.scanned_by), ''), 'SYSTEM') AS operator_id,
-                p.id AS put_id,
-                NULL::integer AS pick_id,
-                'BACKFILL_IN' AS source_flow,
-                'PUT:' || p.id || ':IN' AS legacy_key
-            FROM "put" p
-            LEFT JOIN "handling_unit" hu ON hu.id = p.handling_unit_id
-            LEFT JOIN "compartment" comp ON comp.id = p.compartment_id
-            WHERE p.scanned_at IS NOT NULL
-              AND (
-                p.process_status IS NULL
-                OR UPPER(REPLACE(COALESCE(p.process_status::text, ''), '_', '-')) IN ('KANBAN-IN', 'KANBAN-RTN', 'KANBAN-OUT')
-              )
-            ON CONFLICT ("legacy_key") DO NOTHING;
-        `;
+                id,
+                LAG(id) OVER (
+                    PARTITION BY UPPER(TRIM(serial_number))
+                    ORDER BY id ASC
+                ) AS prev_put_id
+            FROM "put"
+        ),
+        rtn_log_hits AS (
+            SELECT put_id, entity_number
+            FROM "log"
+            WHERE log_type = 'PUT_PROCESS'
+              AND message ILIKE '%KANBAN-RTN%'
+        ),
+        rtn_log_put_ids AS (
+            SELECT DISTINCT put_id
+            FROM rtn_log_hits
+            WHERE put_id IS NOT NULL
+        ),
+        rtn_log_entities AS (
+            SELECT DISTINCT entity_number
+            FROM rtn_log_hits
+            WHERE entity_number IS NOT NULL
+        )
+        INSERT INTO "kanban_transaction" (
+            "event_type", "event_at", "serial_number", "model_number",
+            "revision", "batch_id", "family_text", "hu_id", "compartment_number",
+            "operator_id", "put_id", "pick_id", "source_flow", "legacy_key"
+        )
+        SELECT
+            CASE
+                WHEN UPPER(REPLACE(COALESCE(p.process_status::text, ''), '_', '-')) = 'KANBAN-RTN' THEN 'KANBAN-RTN'
+                WHEN UPPER(REPLACE(COALESCE(p.process_status::text, ''), '_', '-')) = 'KANBAN-IN' THEN 'KANBAN-IN'
+                WHEN p.serial_number IS NOT NULL AND psp.prev_put_id IS NOT NULL THEN 'KANBAN-RTN'
+                WHEN rlp.put_id IS NOT NULL OR rle.entity_number IS NOT NULL THEN 'KANBAN-RTN'
+                ELSE 'KANBAN-IN'
+            END AS event_type,
+            COALESCE(p.scanned_at, NOW()) AS event_at,
+            p.serial_number,
+            COALESCE(NULLIF(TRIM(p.model_number), ''), 'N/A') AS model_number,
+            p.revision,
+            p.batch_id,
+            p.family_text,
+            hu.hu_id,
+            comp.compartment_number,
+            COALESCE(NULLIF(TRIM(p.scanned_by), ''), 'SYSTEM') AS operator_id,
+            p.id AS put_id,
+            NULL::integer AS pick_id,
+            'BACKFILL_IN' AS source_flow,
+            'PUT:' || p.id || ':IN' AS legacy_key
+        FROM "put" p
+        LEFT JOIN put_serial_prev psp ON psp.id = p.id
+        LEFT JOIN rtn_log_put_ids rlp ON rlp.put_id = p.id
+        LEFT JOIN rtn_log_entities rle ON rle.entity_number = p.serial_number
+        LEFT JOIN "handling_unit" hu ON hu.id = p.handling_unit_id
+        LEFT JOIN "compartment" comp ON comp.id = p.compartment_id
+        WHERE p.scanned_at IS NOT NULL
+          AND (
+            p.process_status IS NULL
+            OR UPPER(REPLACE(COALESCE(p.process_status::text, ''), '_', '-')) IN ('KANBAN-IN', 'KANBAN-RTN', 'KANBAN-OUT')
+          )
+          AND NOT EXISTS (
+            SELECT 1 FROM "kanban_transaction" kt
+            WHERE kt.legacy_key = 'PUT:' || p.id || ':IN'
+          )
+        ON CONFLICT ("legacy_key") DO NOTHING;
+    `;
+}
 
-        const outboundSql = `
-            INSERT INTO "kanban_transaction" (
-                "event_type", "event_at", "serial_number", "model_number",
-                "revision", "batch_id", "family_text", "hu_id", "compartment_number",
-                "operator_id", "put_id", "pick_id", "source_flow", "legacy_key"
-            )
-            SELECT
-                'KANBAN-OUT' AS event_type,
-                COALESCE(
-                    pk.scanned_at,
-                    f.created_date_time,
+/**
+ * Fast PostgreSQL SQL for backfilling historical KANBAN-OUT events.
+ * Uses short-circuit `CASE` and split indexed `"user"` joins to avoid OR-join scans.
+ */
+function buildPostgresOutboundBackfillSql() {
+    return `
+        INSERT INTO "kanban_transaction" (
+            "event_type", "event_at", "serial_number", "model_number",
+            "revision", "batch_id", "family_text", "hu_id", "compartment_number",
+            "operator_id", "put_id", "pick_id", "source_flow", "legacy_key"
+        )
+        SELECT
+            'KANBAN-OUT' AS event_type,
+            CASE
+                WHEN pk.scanned_at IS NOT NULL THEN pk.scanned_at
+                WHEN f.created_date_time IS NOT NULL THEN f.created_date_time
+                ELSE COALESCE(
                     (
                         SELECT l.log_date_time
                         FROM "log" l
@@ -180,29 +204,53 @@ async function backfillKanbanTransactions() {
                     ),
                     p.scanned_at,
                     NOW()
-                ) AS event_at,
-                p.serial_number,
-                COALESCE(NULLIF(TRIM(p.model_number), ''), 'N/A') AS model_number,
-                p.revision,
-                p.batch_id,
-                p.family_text,
-                hu.hu_id,
-                NULL::integer AS compartment_number,
-                COALESCE(u.user_id, NULLIF(TRIM(pk.entered_by), ''), NULLIF(TRIM(p.scanned_by), ''), 'SYSTEM') AS operator_id,
-                p.id AS put_id,
-                pk.id AS pick_id,
-                'BACKFILL_OUT' AS source_flow,
-                'PUT:' || p.id || ':OUT' AS legacy_key
-            FROM "put" p
-            LEFT JOIN "pick" pk ON pk.id = p.pick_id
-            LEFT JOIN "user" u ON u.id::text = pk.entered_by OR u.user_id = pk.entered_by
-            LEFT JOIN "files" f ON f.id = p.text_file_id
-            LEFT JOIN "handling_unit" hu ON hu.id = p.handling_unit_id
-            WHERE p.pick_status = 'PICKED'
-               OR p.pick_id IS NOT NULL
-               OR UPPER(REPLACE(COALESCE(p.process_status::text, ''), '_', '-')) = 'KANBAN-OUT'
-            ON CONFLICT ("legacy_key") DO NOTHING;
-        `;
+                )
+            END AS event_at,
+            p.serial_number,
+            COALESCE(NULLIF(TRIM(p.model_number), ''), 'N/A') AS model_number,
+            p.revision,
+            p.batch_id,
+            p.family_text,
+            hu.hu_id,
+            NULL::integer AS compartment_number,
+            COALESCE(u_uid.user_id, u_pk.user_id, NULLIF(TRIM(pk.entered_by), ''), NULLIF(TRIM(p.scanned_by), ''), 'SYSTEM') AS operator_id,
+            p.id AS put_id,
+            pk.id AS pick_id,
+            'BACKFILL_OUT' AS source_flow,
+            'PUT:' || p.id || ':OUT' AS legacy_key
+        FROM "put" p
+        LEFT JOIN "pick" pk ON pk.id = p.pick_id
+        LEFT JOIN "user" u_uid ON u_uid.user_id = pk.entered_by
+        LEFT JOIN "user" u_pk ON u_uid.id IS NULL AND pk.entered_by ~ '^[0-9]{1,9}$' AND u_pk.id = pk.entered_by::integer
+        LEFT JOIN "files" f ON f.id = p.text_file_id
+        LEFT JOIN "handling_unit" hu ON hu.id = p.handling_unit_id
+        WHERE (
+              p.pick_status = 'PICKED'
+           OR p.pick_id IS NOT NULL
+           OR UPPER(REPLACE(COALESCE(p.process_status::text, ''), '_', '-')) = 'KANBAN-OUT'
+        )
+          AND NOT EXISTS (
+            SELECT 1 FROM "kanban_transaction" kt
+            WHERE kt.legacy_key = 'PUT:' || p.id || ':OUT'
+          )
+        ON CONFLICT ("legacy_key") DO NOTHING;
+    `;
+}
+
+/**
+ * Idempotently backfill historical KANBAN-IN, KANBAN-RTN, and KANBAN-OUT events
+ * from existing put, pick, files, and log tables using unique legacy_key protection.
+ */
+async function backfillKanbanTransactions() {
+    if (!db.kanban_transaction || !db.put) {
+        return { insertedInbound: 0, insertedOutbound: 0 };
+    }
+
+    const dialect = db.sequelize.getDialect();
+
+    if (dialect === 'postgres') {
+        const inboundSql = buildPostgresInboundBackfillSql();
+        const outboundSql = buildPostgresOutboundBackfillSql();
 
         const [, inboundMeta] = await db.sequelize.query(inboundSql);
         const [, outboundMeta] = await db.sequelize.query(outboundSql);
@@ -294,8 +342,9 @@ async function backfillKanbanTransactions() {
  * Ensures backfill runs once when migrating or if kanban_transaction is empty while put has data.
  */
 async function ensureKanbanTransactionsBackfilled({ force = false } = {}) {
-    if (backfillVerifiedThisProcess && !force) return null;
     if (backfillInFlight) return backfillInFlight;
+    if (backfillVerifiedThisProcess && !force) return null;
+    if (force) backfillVerifiedThisProcess = false;
 
     backfillInFlight = (async () => {
         try {
@@ -343,6 +392,45 @@ async function ensureKanbanTransactionsBackfilled({ force = false } = {}) {
     return backfillInFlight;
 }
 
+/**
+ * Bounded wait for historical backfill so Hourly Report endpoints return fast
+ * even if a massive first-time backfill is still executing in the background.
+ */
+async function awaitKanbanBackfillWithinBudget(maxWaitMs = 2500, { force = false } = {}) {
+    if (!backfillInFlight && backfillVerifiedThisProcess && !force) {
+        return { completed: true, inProgress: false, timedOut: false };
+    }
+
+    const backfillPromise = ensureKanbanTransactionsBackfilled({ force });
+    if (!maxWaitMs || maxWaitMs <= 0) {
+        const result = await backfillPromise;
+        return { completed: true, inProgress: false, timedOut: false, result };
+    }
+
+    let timer = null;
+    let settled = false;
+    const tracked = Promise.resolve(backfillPromise)
+        .then((result) => {
+            settled = true;
+            return { completed: true, inProgress: false, timedOut: false, result };
+        })
+        .catch(() => {
+            settled = true;
+            return { completed: false, inProgress: false, timedOut: false, result: null };
+        });
+
+    try {
+        const timeoutPromise = new Promise((resolve) => {
+            timer = setTimeout(() => {
+                resolve({ completed: false, inProgress: !settled, timedOut: !settled, result: null });
+            }, maxWaitMs);
+        });
+        return await Promise.race([tracked, timeoutPromise]);
+    } finally {
+        if (timer) clearTimeout(timer);
+    }
+}
+
 module.exports = {
     VALID_EVENT_TYPES,
     BACKFILL_SETTING_KEY,
@@ -352,4 +440,9 @@ module.exports = {
     recordKanbanTransactionsBulk,
     backfillKanbanTransactions,
     ensureKanbanTransactionsBackfilled,
+    awaitKanbanBackfillWithinBudget,
+    _internals: {
+        buildPostgresInboundBackfillSql,
+        buildPostgresOutboundBackfillSql,
+    },
 };

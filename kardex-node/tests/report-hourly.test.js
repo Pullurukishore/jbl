@@ -1,7 +1,12 @@
 const test = require('node:test');
 const assert = require('node:assert/strict');
 const db = require('../models');
-const { normalizeKanbanEventType, buildTransactionRow } = require('../utils/kanbanTransaction');
+const {
+    normalizeKanbanEventType,
+    buildTransactionRow,
+    awaitKanbanBackfillWithinBudget,
+    _internals: kanbanTxInternals,
+} = require('../utils/kanbanTransaction');
 const hourlyController = require('../controllers/hourlyReport');
 const reportRouter = require('../routes/report');
 
@@ -483,4 +488,100 @@ test('hourly export session validates user ownership and returns 404 for unknown
         missRes
     );
     assert.equal(missCode, 404);
+});
+
+test('Postgres backfill SQL avoids correlated OR log scans and unsafe integer casts', () => {
+    const inboundSql = kanbanTxInternals.buildPostgresInboundBackfillSql();
+    assert.match(inboundSql, /WITH\s+put_serial_prev\s+AS/i);
+    assert.match(inboundSql, /LAG\(id\)\s+OVER\s*\(\s*PARTITION BY UPPER\(TRIM\(serial_number\)\)/i);
+    assert.match(inboundSql, /rtn_log_put_ids\s+AS/i);
+    assert.match(inboundSql, /rtn_log_entities\s+AS/i);
+    assert.doesNotMatch(inboundSql, /WHERE\s*\(\s*l\.put_id\s*=\s*p\.id\s+OR\s+l\.entity_number\s*=\s*p\.serial_number/i);
+    assert.match(inboundSql, /kt\.legacy_key\s*=\s*'PUT:'\s*\|\|\s*p\.id\s*\|\|\s*':IN'/i);
+
+    const outboundSql = kanbanTxInternals.buildPostgresOutboundBackfillSql();
+    assert.match(outboundSql, /u_uid\.user_id\s*=\s*pk\.entered_by/i);
+    assert.match(outboundSql, /pk\.entered_by\s*~\s*'\^\[0-9\]\{1,9\}\$'/i);
+    assert.doesNotMatch(outboundSql, /u\.id::text\s*=\s*pk\.entered_by\s+OR/i);
+    assert.match(outboundSql, /CASE\s+WHEN\s+pk\.scanned_at\s+IS\s+NOT\s+NULL/i);
+    assert.match(outboundSql, /kt\.legacy_key\s*=\s*'PUT:'\s*\|\|\s*p\.id\s*\|\|\s*':OUT'/i);
+});
+
+test('awaitKanbanBackfillWithinBudget returns promptly instead of hanging HTTP endpoints when backfill stalls', async () => {
+    const origCount = db.kanban_transaction.count;
+    const origPutCount = db.put.count;
+    const origAppSetting = db.app_setting;
+    const origQuery = db.sequelize.query;
+
+    let releaseCount = null;
+    db.kanban_transaction.count = () => new Promise((resolve) => { releaseCount = resolve; });
+    db.put.count = async () => 0;
+    db.app_setting = null;
+    db.sequelize.query = async () => [[], { rowCount: 0 }];
+
+    try {
+        const start = Date.now();
+        const state = await awaitKanbanBackfillWithinBudget(40, { force: true });
+        const elapsedMs = Date.now() - start;
+
+        assert.equal(state.timedOut, true);
+        assert.equal(state.inProgress, true);
+        assert.equal(state.completed, false);
+        assert.ok(elapsedMs < 1000, `Expected bounded return within budget, got ${elapsedMs}ms`);
+    } finally {
+        if (typeof releaseCount === 'function') releaseCount(0);
+        // Wait briefly for tracked backfill promise to clear backfillInFlight
+        await new Promise((r) => setTimeout(r, 30));
+        db.kanban_transaction.count = origCount;
+        db.put.count = origPutCount;
+        db.app_setting = origAppSetting;
+        db.sequelize.query = origQuery;
+    }
+});
+
+test('getHourlyKanbanSummary sets meta.backfillInProgress=true and returns 200 if backfill exceeds wait budget', async () => {
+    const origCount = db.kanban_transaction.count;
+    const origPutCount = db.put.count;
+    const origAppSetting = db.app_setting;
+    const origQuery = db.sequelize.query;
+
+    let releaseCount = null;
+    db.kanban_transaction.count = () => new Promise((resolve) => { releaseCount = resolve; });
+    db.put.count = async () => 0;
+    db.app_setting = null;
+    db.sequelize.query = async () => [[], { rowCount: 0 }];
+
+    // Force an in-flight backfill before calling getHourlyKanbanSummary
+    await awaitKanbanBackfillWithinBudget(10, { force: true });
+
+    let statusCode = 200;
+    let payload = null;
+    const req = {
+        body: {
+            startDate: '2026-12-25T00:00:00.000Z',
+            endDate: '2026-12-25T23:59:59.999Z',
+            timeZone: 'Asia/Kolkata',
+            hourMode: 'clock',
+            groupMode: 'timeline',
+        },
+    };
+    const res = {
+        status(c) { statusCode = c; return this; },
+        json(p) { payload = p; return this; },
+    };
+
+    try {
+        // Reuses single in-flight backfill and returns within budget (or wait deadline)
+        await hourlyController.getHourlyKanbanSummary(req, res);
+        assert.equal(statusCode, 200);
+        assert.equal(payload?.meta?.backfillInProgress, true);
+        assert.ok(Array.isArray(payload?.hourlyTotals));
+    } finally {
+        if (typeof releaseCount === 'function') releaseCount(0);
+        await awaitKanbanBackfillWithinBudget(1000, { force: false }).catch(() => { });
+        db.kanban_transaction.count = origCount;
+        db.put.count = origPutCount;
+        db.app_setting = origAppSetting;
+        db.sequelize.query = origQuery;
+    }
 });

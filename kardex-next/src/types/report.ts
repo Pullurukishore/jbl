@@ -315,6 +315,7 @@ export interface HourlyKanbanSummaryResponse {
     groupMode: HourlyGroupMode;
     timeZone: string;
     shift: string;
+    backfillInProgress?: boolean;
   };
 }
 
