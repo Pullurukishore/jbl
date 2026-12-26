@@ -441,7 +441,7 @@ exports.createPut = asyncHandler(async (req, res) => {
         const existingCompartment = await db.compartment.findOne({
             where: {
                 [Op.and]: [
-                    exactCaseInsensitiveWhere(db.sequelize, 'serial_number', serialNumber),
+                    exactCaseInsensitiveWhere(db.sequelize, 'compartment.serial_number', serialNumber),
                     { status: 'OCCUPIED' },
                 ],
             },

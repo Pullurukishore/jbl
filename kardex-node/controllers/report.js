@@ -1568,7 +1568,7 @@ exports.getSerialAuditDetails = asyncHandler(async (req, res) => {
 
         // 1. Find the latest put record for this serial number
         const put = await db.put.findOne({
-            where: exactCaseInsensitiveWhere(db.sequelize, 'serial_number', serialNumber),
+            where: exactCaseInsensitiveWhere(db.sequelize, 'put.serial_number', serialNumber),
             order: [['id', 'DESC']],
             include: [
                 {

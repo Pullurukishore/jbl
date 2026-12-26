@@ -331,7 +331,7 @@ test('getSerialAuditDetails uses index-backed UPPER(TRIM(serial_number)) lookup'
             { attributes: ['id'], where: capturedWhere },
             db.put
         );
-        assert.match(sql, /UPPER\(TRIM\("serial_number"\)\)\s*=\s*'SN-AUDIT-1'/);
+        assert.match(sql, /UPPER\(TRIM\("put"\."serial_number"\)\)\s*=\s*'SN-AUDIT-1'/);
     } finally {
         db.put.findOne = origFindOne;
         db.log.findAll = origLogFindAll;
