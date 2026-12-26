@@ -10,6 +10,8 @@ export interface BinType {
   compartment_count: number;
   bin_name: string;
   description: string | null;
+  max_bin_count?: number | null;
+  registered_count?: number;
 }
 
 export interface Compartment {

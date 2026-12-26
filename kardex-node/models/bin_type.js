@@ -17,6 +17,11 @@ module.exports = (sequelize, DataTypes) => {
         description: {
             type: DataTypes.STRING,
             allowNull: true
+        },
+        max_bin_count: {
+            type: DataTypes.INTEGER,
+            allowNull: true,
+            defaultValue: null
         }
     }, {
         engine: 'InnoDB',

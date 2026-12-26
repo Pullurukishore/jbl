@@ -1,8 +1,14 @@
 'use client';
 
-import React, { useState, useEffect, useRef } from 'react';
+import React, { useState, useEffect, useRef, useMemo } from 'react';
 import { Modal } from '@/components/shared/Modal';
-import { apiPost } from '@/lib/api';
+import { apiPost, apiGet } from '@/lib/api';
+import { BinType } from '@/types/hu';
+import {
+  getSelectableBinTypes,
+  isBinTypeLimitReached,
+  formatBinTypeLimitError,
+} from '@/lib/binTypes';
 import {
   PackagePlus,
   Loader2,
@@ -29,10 +35,27 @@ export const RegisterBinModal: React.FC<RegisterBinModalProps> = ({
   initialHuId,
 }) => {
   const [huId, setHuId] = useState('BIN-');
-  const [selectedBinType, setSelectedBinType] = useState<'CON_BINC' | 'CON_BIND'>('CON_BINC');
+  const [selectedBinType, setSelectedBinType] = useState<string>('CON_BINC');
+  const [binTypes, setBinTypes] = useState<BinType[]>([]);
   const [submitting, setSubmitting] = useState(false);
   const [error, setError] = useState('');
   const inputRef = useRef<HTMLInputElement>(null);
+
+  useEffect(() => {
+    if (isOpen) {
+      let cancelled = false;
+      apiGet<BinType[]>('/hu/bin-types')
+        .then((data) => {
+          if (!cancelled) {
+            setBinTypes(data || []);
+          }
+        })
+        .catch(() => {});
+      return () => {
+        cancelled = true;
+      };
+    }
+  }, [isOpen]);
 
   useEffect(() => {
     if (!isOpen) {
@@ -46,6 +69,7 @@ export const RegisterBinModal: React.FC<RegisterBinModalProps> = ({
         : 'BIN-';
       setHuId(init);
       setSelectedBinType('CON_BINC');
+      setError('');
       setTimeout(() => {
         if (inputRef.current) {
           inputRef.current.focus();
@@ -55,6 +79,15 @@ export const RegisterBinModal: React.FC<RegisterBinModalProps> = ({
       }, 150);
     }
   }, [isOpen, initialHuId]);
+
+  const selectableBinTypes = useMemo(() => getSelectableBinTypes(binTypes), [binTypes]);
+
+  const activeBinTypeMeta = useMemo(
+    () => selectableBinTypes.find((bt) => bt.bin_name === selectedBinType) || null,
+    [selectableBinTypes, selectedBinType]
+  );
+
+  const selectedLimitReached = isBinTypeLimitReached(activeBinTypeMeta);
 
   const cleanId = huId.trim().toUpperCase();
   const isPrefixValid = cleanId.startsWith('BIN-');
@@ -79,6 +112,10 @@ export const RegisterBinModal: React.FC<RegisterBinModalProps> = ({
       inputRef.current?.focus();
       return;
     }
+    if (selectedLimitReached && activeBinTypeMeta) {
+      setError(formatBinTypeLimitError(activeBinTypeMeta));
+      return;
+    }
 
     try {
       setSubmitting(true);
@@ -86,11 +123,12 @@ export const RegisterBinModal: React.FC<RegisterBinModalProps> = ({
       await apiPost('/hu/register', {
         hu_id: cleanId,
         bin_name: selectedBinType,
+        ...(activeBinTypeMeta?.id ? { bin_type_id: activeBinTypeMeta.id } : {}),
       });
       onSuccess();
       onClose();
-    } catch (err: any) {
-      setError(err.message || 'Failed to register bin');
+    } catch (err: unknown) {
+      setError(err instanceof Error ? err.message : 'Failed to register bin');
     } finally {
       setSubmitting(false);
     }
@@ -143,7 +181,7 @@ export const RegisterBinModal: React.FC<RegisterBinModalProps> = ({
             type="submit"
             form="register-bin-form"
             className="btn-submit-register"
-            disabled={submitting || !isBinValid}
+            disabled={submitting || !isBinValid || selectedLimitReached}
           >
             {submitting ? (
               <>
@@ -273,6 +311,33 @@ export const RegisterBinModal: React.FC<RegisterBinModalProps> = ({
           .selectable-spec-card.disabled {
             opacity: 0.6;
             cursor: not-allowed;
+          }
+
+          .selectable-spec-card.limit-reached {
+            border-color: #fecaca;
+            background: #fffafa;
+          }
+
+          .selectable-spec-card.selected.limit-reached {
+            border-color: #dc2626;
+            background: #fef2f2;
+            box-shadow: 0 0 0 2px rgba(220, 38, 38, 0.14);
+          }
+
+          .limit-pill {
+            font-size: 10.5px;
+            font-weight: 700;
+            padding: 1px 6px;
+            border-radius: 5px;
+            border: 1px solid #bfdbfe;
+            background: #eff6ff;
+            color: #1d4ed8;
+          }
+
+          .limit-pill.reached {
+            border-color: #fecaca;
+            background: #fef2f2;
+            color: #dc2626;
           }
 
           .spec-icon-box {
@@ -487,90 +552,92 @@ export const RegisterBinModal: React.FC<RegisterBinModalProps> = ({
               </label>
 
               <div className="spec-options-grid">
-                {/* Option 1: CON_BINC (Regular Horizontal 30 Slots) */}
-                <div
-                  className={`selectable-spec-card ${selectedBinType === 'CON_BINC' ? 'selected' : ''} ${submitting ? 'disabled' : ''}`}
-                  onClick={() => !submitting && setSelectedBinType('CON_BINC')}
-                  role="button"
-                  tabIndex={0}
-                  onKeyDown={(e) => {
-                    if (e.key === ' ' || e.key === 'Enter') {
-                      e.preventDefault();
-                      setSelectedBinType('CON_BINC');
-                    }
-                  }}
-                >
-                  <div className="d-flex align-items-center gap-3">
-                    <div className="spec-icon-box">
-                      <Layers size={18} />
-                    </div>
-                    <div>
-                      <div className="spec-title">
-                        <span>Type-C (30 Compartments)</span>
-                        <span className="badge bg-secondary-subtle text-secondary-emphasis" style={{ fontSize: '10px' }}>Regular Bin</span>
-                      </div>
-                      <div className="spec-sub-meta">
-                        <span>Horizontal 2×15 (1–15 & 16–30)</span>
-                        <span>•</span>
-                        <span className="badge bg-white text-dark border font-monospace" style={{ fontSize: '10.5px' }}>
-                          PPS: CON_BINC
-                        </span>
-                      </div>
-                    </div>
-                  </div>
+                {selectableBinTypes.map((bt) => {
+                  const used = bt.registered_count ?? 0;
+                  const hasLimit = bt.max_bin_count !== null && bt.max_bin_count !== undefined;
+                  const isLimitReached = hasLimit && used >= (bt.max_bin_count as number);
+                  const isVertical = bt.bin_name === 'CON_BIND';
+                  const isRegular = bt.bin_name === 'CON_BINC';
+                  const subLayoutLabel = isRegular
+                    ? 'Horizontal 2×15 (1–15 & 16–30)'
+                    : isVertical
+                    ? 'Vertical 2×15 (1–15 Up & 16–30 Up)'
+                    : `${bt.compartment_count} Compartments${bt.description ? ` • ${bt.description}` : ''}`;
 
-                  {selectedBinType === 'CON_BINC' ? (
-                    <div className="spec-active-badge">
-                      <Check size={12} strokeWidth={3} />
-                      <span>Regular</span>
-                    </div>
-                  ) : (
-                    <div className="spec-inactive-radio" />
-                  )}
-                </div>
-
-                {/* Option 2: CON_BIND (Side Bin Vertical 30 Slots) */}
-                <div
-                  className={`selectable-spec-card ${selectedBinType === 'CON_BIND' ? 'selected' : ''} ${submitting ? 'disabled' : ''}`}
-                  onClick={() => !submitting && setSelectedBinType('CON_BIND')}
-                  role="button"
-                  tabIndex={0}
-                  onKeyDown={(e) => {
-                    if (e.key === ' ' || e.key === 'Enter') {
-                      e.preventDefault();
-                      setSelectedBinType('CON_BIND');
-                    }
-                  }}
-                >
-                  <div className="d-flex align-items-center gap-3">
-                    <div className="spec-icon-box">
-                      <Columns size={18} />
-                    </div>
-                    <div>
-                      <div className="spec-title">
-                        <span>Type-D (30 Compartments)</span>
-                        <span className="badge bg-primary-subtle text-primary-emphasis" style={{ fontSize: '10px' }}>Side Bin Vertical</span>
+                  return (
+                    <div
+                      key={bt.bin_name}
+                      className={`selectable-spec-card ${selectedBinType === bt.bin_name ? 'selected' : ''} ${isLimitReached ? 'limit-reached' : ''} ${submitting ? 'disabled' : ''}`}
+                      onClick={() => {
+                        if (!submitting) {
+                          setSelectedBinType(bt.bin_name);
+                          setError('');
+                        }
+                      }}
+                      role="button"
+                      tabIndex={0}
+                      onKeyDown={(e) => {
+                        if (e.key === ' ' || e.key === 'Enter') {
+                          e.preventDefault();
+                          if (!submitting) {
+                            setSelectedBinType(bt.bin_name);
+                            setError('');
+                          }
+                        }
+                      }}
+                    >
+                      <div className="d-flex align-items-center gap-3">
+                        <div className="spec-icon-box">
+                          {isVertical ? <Columns size={18} /> : <Layers size={18} />}
+                        </div>
+                        <div>
+                          <div className="spec-title">
+                            <span>{bt.name}</span>
+                            {isRegular && (
+                              <span className="badge bg-secondary-subtle text-secondary-emphasis" style={{ fontSize: '10px' }}>Regular Bin</span>
+                            )}
+                            {isVertical && (
+                              <span className="badge bg-primary-subtle text-primary-emphasis" style={{ fontSize: '10px' }}>Side Bin Vertical</span>
+                            )}
+                            {hasLimit && (
+                              <span className={`limit-pill ${isLimitReached ? 'reached' : ''}`}>
+                                {isLimitReached
+                                  ? `Limit Reached (${used}/${bt.max_bin_count})`
+                                  : `${used} / ${bt.max_bin_count} Bins`}
+                              </span>
+                            )}
+                          </div>
+                          <div className="spec-sub-meta">
+                            <span>{subLayoutLabel}</span>
+                            <span>•</span>
+                            <span className="badge bg-white text-dark border font-monospace" style={{ fontSize: '10.5px' }}>
+                              PPS: {bt.bin_name}
+                            </span>
+                          </div>
+                        </div>
                       </div>
-                      <div className="spec-sub-meta">
-                        <span>Vertical 2×15 (1–15 Up & 16–30 Up)</span>
-                        <span>•</span>
-                        <span className="badge bg-white text-dark border font-monospace" style={{ fontSize: '10.5px' }}>
-                          PPS: CON_BIND
-                        </span>
-                      </div>
-                    </div>
-                  </div>
 
-                  {selectedBinType === 'CON_BIND' ? (
-                    <div className="spec-active-badge">
-                      <Check size={12} strokeWidth={3} />
-                      <span>Vertical</span>
+                      {selectedBinType === bt.bin_name ? (
+                        <div className="spec-active-badge">
+                          <Check size={12} strokeWidth={3} />
+                          <span>{isVertical ? 'Vertical' : isRegular ? 'Regular' : 'Selected'}</span>
+                        </div>
+                      ) : (
+                        <div className="spec-inactive-radio" />
+                      )}
                     </div>
-                  ) : (
-                    <div className="spec-inactive-radio" />
-                  )}
-                </div>
+                  );
+                })}
               </div>
+
+              {selectedLimitReached && activeBinTypeMeta && (
+                <div className="error-box mt-2">
+                  <AlertCircle size={16} className="flex-shrink-0" />
+                  <span>
+                    Bin type creation limit reached for <strong>{activeBinTypeMeta.name}</strong> ({activeBinTypeMeta.registered_count ?? 0}/{activeBinTypeMeta.max_bin_count} bins registered). Select another bin type or ask Admin to increase the limit.
+                  </span>
+                </div>
+              )}
             </div>
 
             {/* Quick Status Info */}

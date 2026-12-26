@@ -6,6 +6,7 @@ const { requireAccess, requireAnyAccess, authorize } = require("../middleware/au
 // Bin Types
 router.get('/bin-types', ctrl.getBinTypes);
 router.post('/bin-types', authorize('ADMIN'), ctrl.createBinType);
+router.put('/bin-types/:id/limit', authorize('ADMIN'), ctrl.updateBinTypeLimit);
 router.put('/bin-types/:id', authorize('ADMIN'), ctrl.updateBinType);
 router.delete('/bin-types/:id', authorize('ADMIN'), ctrl.deleteBinType);
 

@@ -1,9 +1,14 @@
 'use client';
 
-import React, { useState, useEffect } from 'react';
+import React, { useState, useEffect, useMemo } from 'react';
 import { Modal } from '@/components/shared/Modal';
 import { apiPut, apiGet } from '@/lib/api';
 import { HandlingUnit, BinType } from '@/types/hu';
+import {
+  getSelectableBinTypes,
+  isBinTypeLimitReached,
+  formatBinTypeLimitError,
+} from '@/lib/binTypes';
 import {
   Layers,
   Columns,
@@ -36,16 +41,23 @@ export const EditBinSpecificationModal: React.FC<EditBinSpecificationModalProps>
   const [submitting, setSubmitting] = useState(false);
   const [error, setError] = useState('');
 
-  // Fetch available bin types if not provided
+  // Always fetch latest bin types with registered_count & max_bin_count when opening
   useEffect(() => {
     if (isOpen) {
-      if (!propBinTypes || propBinTypes.length === 0) {
-        apiGet<BinType[]>('/hu/bin-types')
-          .then((data) => setBinTypes(data || []))
-          .catch(() => {});
-      } else {
-        setBinTypes(propBinTypes);
+      let cancelled = false;
+      if (propBinTypes && propBinTypes.length > 0) {
+        Promise.resolve().then(() => {
+          if (!cancelled) setBinTypes(propBinTypes);
+        });
       }
+      apiGet<BinType[]>('/hu/bin-types')
+        .then((data) => {
+          if (!cancelled && data) setBinTypes(data);
+        })
+        .catch(() => {});
+      return () => {
+        cancelled = true;
+      };
     }
   }, [isOpen, propBinTypes]);
 
@@ -59,6 +71,17 @@ export const EditBinSpecificationModal: React.FC<EditBinSpecificationModalProps>
       setSubmitting(false);
     }
   }, [isOpen, hu]);
+
+  const selectableBinTypes = useMemo(() => getSelectableBinTypes(binTypes), [binTypes]);
+
+  const currentHuBinName = hu ? (hu.bin_type?.bin_name || (hu.bin_type_id === 4 ? 'CON_BIND' : 'CON_BINC')) : '';
+  const selectedTypeObj = selectableBinTypes.find((bt) => bt.bin_name === selectedBinName) || null;
+  const isSwitchingToFullTarget = Boolean(
+    hu &&
+      selectedTypeObj &&
+      selectedBinName !== currentHuBinName &&
+      isBinTypeLimitReached(selectedTypeObj)
+  );
 
   if (!hu) return null;
 
@@ -87,6 +110,11 @@ export const EditBinSpecificationModal: React.FC<EditBinSpecificationModalProps>
       return;
     }
 
+    if (isSwitchingToFullTarget && selectedTypeObj) {
+      setError(formatBinTypeLimitError(selectedTypeObj));
+      return;
+    }
+
     try {
       setSubmitting(true);
       setError('');
@@ -101,8 +129,8 @@ export const EditBinSpecificationModal: React.FC<EditBinSpecificationModalProps>
 
       onSuccess();
       onClose();
-    } catch (err: any) {
-      setError(err?.message || 'Failed to update bin specification.');
+    } catch (err: unknown) {
+      setError(err instanceof Error ? err.message : 'Failed to update bin specification.');
     } finally {
       setSubmitting(false);
     }
@@ -157,7 +185,7 @@ export const EditBinSpecificationModal: React.FC<EditBinSpecificationModalProps>
             type="submit"
             form="edit-bin-spec-form"
             className="btn-submit-save"
-            disabled={submitting || !selectedBinName || !isBinNameValid}
+            disabled={submitting || !selectedBinName || !isBinNameValid || isSwitchingToFullTarget}
           >
             {submitting ? (
               <>
@@ -496,92 +524,112 @@ export const EditBinSpecificationModal: React.FC<EditBinSpecificationModalProps>
               <span className="field-label-desc font-monospace">Select Profile</span>
             </label>
 
-            {/* Selectable Cards (Strictly Type-C and Type-D matching Register Bin Modal) */}
             <div className="spec-options-grid">
-              {/* Option 1: CON_BINC (Regular Horizontal 30 Slots) */}
-              <div
-                className={`selectable-spec-card ${selectedBinName === 'CON_BINC' ? 'selected' : ''} ${submitting ? 'disabled' : ''}`}
-                onClick={() => !submitting && setSelectedBinName('CON_BINC')}
-                role="button"
-                tabIndex={0}
-                onKeyDown={(e) => {
-                  if (e.key === ' ' || e.key === 'Enter') {
-                    e.preventDefault();
-                    setSelectedBinName('CON_BINC');
-                  }
-                }}
-              >
-                <div className="d-flex align-items-center gap-3">
-                  <div className="spec-icon-box">
-                    <Layers size={18} />
-                  </div>
-                  <div>
-                    <div className="spec-title">
-                      <span>Type-C (30 Compartments)</span>
-                      <span className="badge bg-secondary-subtle text-secondary-emphasis" style={{ fontSize: '10px' }}>Regular Bin</span>
-                    </div>
-                    <div className="spec-sub-meta">
-                      <span>Horizontal 2×15 (1–15 & 16–30)</span>
-                      <span>•</span>
-                      <span className="badge bg-white text-dark border font-monospace" style={{ fontSize: '10.5px' }}>
-                        PPS: CON_BINC
-                      </span>
-                    </div>
-                  </div>
-                </div>
+              {selectableBinTypes.map((bt) => {
+                const used = bt.registered_count ?? 0;
+                const hasLimit = bt.max_bin_count !== null && bt.max_bin_count !== undefined;
+                const isSameType = bt.bin_name === currentHuBinName;
+                const isFullForSwitch = hasLimit && !isSameType && used >= (bt.max_bin_count as number);
+                const isVertical = bt.bin_name === 'CON_BIND';
+                const isRegular = bt.bin_name === 'CON_BINC';
+                const subLayoutLabel = isRegular
+                  ? 'Horizontal 2×15 (1–15 & 16–30)'
+                  : isVertical
+                  ? 'Vertical 2×15 (1–15 Up & 16–30 Up)'
+                  : `${bt.compartment_count} Compartments${bt.description ? ` • ${bt.description}` : ''}`;
 
-                {selectedBinName === 'CON_BINC' ? (
-                  <div className="spec-active-badge">
-                    <Check size={12} strokeWidth={3} />
-                    <span>Regular</span>
-                  </div>
-                ) : (
-                  <div className="spec-inactive-radio" />
-                )}
-              </div>
-
-              {/* Option 2: CON_BIND (Side Bin Vertical 30 Slots) */}
-              <div
-                className={`selectable-spec-card ${selectedBinName === 'CON_BIND' ? 'selected' : ''} ${submitting ? 'disabled' : ''}`}
-                onClick={() => !submitting && setSelectedBinName('CON_BIND')}
-                role="button"
-                tabIndex={0}
-                onKeyDown={(e) => {
-                  if (e.key === ' ' || e.key === 'Enter') {
-                    e.preventDefault();
-                    setSelectedBinName('CON_BIND');
-                  }
-                }}
-              >
-                <div className="d-flex align-items-center gap-3">
-                  <div className="spec-icon-box">
-                    <Columns size={18} />
-                  </div>
-                  <div>
-                    <div className="spec-title">
-                      <span>Type-D (30 Compartments)</span>
-                      <span className="badge bg-primary-subtle text-primary-emphasis" style={{ fontSize: '10px' }}>Side Bin Vertical</span>
+                return (
+                  <div
+                    key={bt.bin_name}
+                    className={`selectable-spec-card ${selectedBinName === bt.bin_name ? 'selected' : ''} ${submitting ? 'disabled' : ''}`}
+                    style={
+                      isFullForSwitch
+                        ? {
+                            borderColor: selectedBinName === bt.bin_name ? '#dc2626' : '#fecaca',
+                            background: selectedBinName === bt.bin_name ? '#fef2f2' : '#fffafa',
+                          }
+                        : undefined
+                    }
+                    onClick={() => {
+                      if (!submitting) {
+                        setSelectedBinName(bt.bin_name);
+                        setError('');
+                      }
+                    }}
+                    role="button"
+                    tabIndex={0}
+                    onKeyDown={(e) => {
+                      if (e.key === ' ' || e.key === 'Enter') {
+                        e.preventDefault();
+                        if (!submitting) {
+                          setSelectedBinName(bt.bin_name);
+                          setError('');
+                        }
+                      }
+                    }}
+                  >
+                    <div className="d-flex align-items-center gap-3">
+                      <div className="spec-icon-box">
+                        {isVertical ? <Columns size={18} /> : <Layers size={18} />}
+                      </div>
+                      <div>
+                        <div className="spec-title">
+                          <span>{bt.name}</span>
+                          {isRegular && (
+                            <span className="badge bg-secondary-subtle text-secondary-emphasis" style={{ fontSize: '10px' }}>Regular Bin</span>
+                          )}
+                          {isVertical && (
+                            <span className="badge bg-primary-subtle text-primary-emphasis" style={{ fontSize: '10px' }}>Side Bin Vertical</span>
+                          )}
+                          {hasLimit && (
+                            <span
+                              style={{
+                                fontSize: '10.5px',
+                                fontWeight: 700,
+                                padding: '1px 6px',
+                                borderRadius: '5px',
+                                border: `1px solid ${isFullForSwitch ? '#fecaca' : '#bfdbfe'}`,
+                                background: isFullForSwitch ? '#fef2f2' : '#eff6ff',
+                                color: isFullForSwitch ? '#dc2626' : '#1d4ed8',
+                              }}
+                            >
+                              {isFullForSwitch
+                                ? `Limit Reached (${used}/${bt.max_bin_count})`
+                                : `${used} / ${bt.max_bin_count} Bins`}
+                            </span>
+                          )}
+                        </div>
+                        <div className="spec-sub-meta">
+                          <span>{subLayoutLabel}</span>
+                          <span>•</span>
+                          <span className="badge bg-white text-dark border font-monospace" style={{ fontSize: '10.5px' }}>
+                            PPS: {bt.bin_name}
+                          </span>
+                        </div>
+                      </div>
                     </div>
-                    <div className="spec-sub-meta">
-                      <span>Vertical 2×15 (1–15 Up & 16–30 Up)</span>
-                      <span>•</span>
-                      <span className="badge bg-white text-dark border font-monospace" style={{ fontSize: '10.5px' }}>
-                        PPS: CON_BIND
-                      </span>
-                    </div>
-                  </div>
-                </div>
 
-                {selectedBinName === 'CON_BIND' ? (
-                  <div className="spec-active-badge">
-                    <Check size={12} strokeWidth={3} />
-                    <span>Vertical</span>
+                    {selectedBinName === bt.bin_name ? (
+                      <div className="spec-active-badge">
+                        <Check size={12} strokeWidth={3} />
+                        <span>{isVertical ? 'Vertical' : isRegular ? 'Regular' : 'Selected'}</span>
+                      </div>
+                    ) : (
+                      <div className="spec-inactive-radio" />
+                    )}
                   </div>
-                ) : (
-                  <div className="spec-inactive-radio" />
-                )}
-              </div>
+                );
+              })}
             </div>
+
+            {isSwitchingToFullTarget && selectedTypeObj && (
+              <div className="error-box mt-2">
+                <AlertCircle size={16} className="flex-shrink-0" />
+                <span>
+                  Bin type creation limit reached for <strong>{selectedTypeObj.name}</strong> ({selectedTypeObj.registered_count ?? 0}/{selectedTypeObj.max_bin_count} bins registered).
+                </span>
+              </div>
+            )}
           </div>
         </form>
 

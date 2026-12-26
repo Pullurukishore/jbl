@@ -1082,7 +1082,11 @@ export default function BinsMasterPage() {
           <div className="specs-chips-grid">
             {binTypes
               .filter((type) => type.bin_name === 'CON_BINC' || type.bin_name === 'CON_BIND')
-              .map((type) => (
+              .map((type) => {
+                const usedCount = type.registered_count ?? 0;
+                const hasLimit = type.max_bin_count !== null && type.max_bin_count !== undefined;
+                const limitReached = hasLimit && usedCount >= (type.max_bin_count as number);
+                return (
               <div key={type.id} className="spec-chip-card">
                 <div className="spec-chip-main">
                   <div className="spec-chip-title-row">
@@ -1091,6 +1095,21 @@ export default function BinsMasterPage() {
                   </div>
                   <div className="spec-chip-meta">
                     <span className="spec-slots-badge">{type.compartment_count} Slots</span>
+                    <span
+                      style={{
+                        fontSize: '11px',
+                        fontWeight: 700,
+                        padding: '1px 7px',
+                        borderRadius: '5px',
+                        background: limitReached ? '#fef2f2' : hasLimit ? '#eff6ff' : '#f8fafc',
+                        border: `1px solid ${limitReached ? '#fecaca' : hasLimit ? '#bfdbfe' : '#e2e8f0'}`,
+                        color: limitReached ? '#dc2626' : hasLimit ? '#1d4ed8' : '#475569',
+                      }}
+                    >
+                      {hasLimit
+                        ? `${usedCount} / ${type.max_bin_count} Bins${limitReached ? ' (Limit Reached)' : ''}`
+                        : `${usedCount} Bins • Unlimited`}
+                    </span>
                     {type.description && (
                       <span className="spec-desc-text" title={type.description}>
                         {type.description}
@@ -1099,7 +1118,8 @@ export default function BinsMasterPage() {
                   </div>
                 </div>
               </div>
-            ))}
+                );
+              })}
           </div>
         )}
       </div>

@@ -51,12 +51,88 @@ async function resolveEmptyBinMaterialName(explicitMaterial) {
 }
 
 // ─────────────────────────────────────────────────────────────────────────────
+// Helper: parse optional positive bin count limit (null/empty = unlimited)
+// ─────────────────────────────────────────────────────────────────────────────
+function parseMaxBinCount(rawValue) {
+    if (rawValue === null || rawValue === undefined || String(rawValue).trim() === '') {
+        return { ok: true, value: null };
+    }
+    const num = Number(rawValue);
+    if (!Number.isInteger(num) || num < 1 || num > 1000000) {
+        return {
+            ok: false,
+            error: 'Bin count limit must be a whole number of at least 1 (or leave empty for unlimited).',
+        };
+    }
+    return { ok: true, value: num };
+}
+
+/**
+ * Acquires a row-level lock on `bin_type` inside an active transaction when supported
+ * so concurrent registrations cannot exceed `max_bin_count`.
+ */
+async function lockBinTypeRow(binType, transaction) {
+    if (!binType || !db.bin_type || typeof db.bin_type.findByPk !== 'function') {
+        return binType;
+    }
+    const options = transaction ? { transaction } : {};
+    if (transaction?.LOCK?.UPDATE) {
+        options.lock = transaction.LOCK.UPDATE;
+    }
+    return (await db.bin_type.findByPk(binType.id, options)) || binType;
+}
+
+/**
+ * Verifies that creating or reassigning a bin to `binType` stays within `max_bin_count`.
+ */
+async function ensureBinTypeCapacity(binType, transaction) {
+    const locked = await lockBinTypeRow(binType, transaction);
+    if (!locked || locked.max_bin_count === null || locked.max_bin_count === undefined) {
+        return { ok: true, binType: locked };
+    }
+
+    const currentCount = await db.handling_unit.count({
+        where: { bin_type_id: locked.id },
+        ...(transaction ? { transaction } : {}),
+    });
+
+    if (currentCount >= locked.max_bin_count) {
+        return {
+            ok: false,
+            status: 409,
+            body: {
+                error: `Bin type creation limit reached for "${locked.name}" (${currentCount}/${locked.max_bin_count} bins registered).`,
+                code: 'BIN_TYPE_LIMIT_REACHED',
+                binTypeId: locked.id,
+                binTypeName: locked.name,
+                binName: locked.bin_name,
+                currentCount,
+                maxBinCount: locked.max_bin_count,
+            },
+        };
+    }
+
+    return { ok: true, binType: locked, currentCount };
+}
+
+/**
+ * Runs work inside a Sequelize transaction when available (or runs inline in lightweight mocks).
+ */
+async function runInHuTransaction(work) {
+    if (db.sequelize && typeof db.sequelize.transaction === 'function') {
+        return db.sequelize.transaction((transaction) => work(transaction));
+    }
+    return work(undefined);
+}
+
+// ─────────────────────────────────────────────────────────────────────────────
 // Helper: recalculate hu_status based on compartment states
 // ─────────────────────────────────────────────────────────────────────────────
-async function recalcHUStatus(huId) {
-    const compartments = await db.compartment.findAll({ where: { handling_unit_id: huId } });
+async function recalcHUStatus(huId, transaction) {
+    const txOpt = transaction ? { transaction } : {};
+    const compartments = await db.compartment.findAll({ where: { handling_unit_id: huId }, ...txOpt });
     if (!compartments || compartments.length === 0) {
-        await db.handling_unit.update({ hu_status: 'EMPTY' }, { where: { id: huId } });
+        await db.handling_unit.update({ hu_status: 'EMPTY' }, { where: { id: huId }, ...txOpt });
         return 'EMPTY';
     }
     const allEmpty = compartments.every(c => c.status === 'EMPTY');
@@ -64,7 +140,7 @@ async function recalcHUStatus(huId) {
     let newStatus = 'PARTIALLY_FILLED';
     if (allEmpty) newStatus = 'EMPTY';
     else if (allOccupied) newStatus = 'FULL';
-    await db.handling_unit.update({ hu_status: newStatus }, { where: { id: huId } });
+    await db.handling_unit.update({ hu_status: newStatus }, { where: { id: huId }, ...txOpt });
     return newStatus;
 }
 
@@ -136,69 +212,102 @@ exports.registerHU = asyncHandler(async (req, res) => {
 
     const effectiveBinTypeId = binType.id;
 
-    const existing = await db.handling_unit.findOne({ where: { hu_id: cleanHuId } });
-    if (existing && existing.storage_status !== 'DRAFT') {
-        return res.status(409).json({ error: 'Bin already registered and cannot be re-registered.' });
-    }
+    const txOutcome = await runInHuTransaction(async (transaction) => {
+        const txOpt = transaction ? { transaction } : {};
+        const lockedBinType = await lockBinTypeRow(binType, transaction);
+        const existing = await db.handling_unit.findOne({ where: { hu_id: cleanHuId }, ...txOpt });
 
-    let hu;
-    if (existing && existing.storage_status === 'DRAFT') {
-        const occupiedCompCount = await db.compartment.count({
-            where: { handling_unit_id: existing.id, status: 'OCCUPIED' }
-        });
-        const activePutCount = await db.put.count({
-            where: {
-                handling_unit_id: existing.id,
-                pick_status: { [Op.in]: ['AVAILABLE', 'HOLD'] }
-            }
-        });
-        if (occupiedCompCount > 0 || activePutCount > 0) {
-            return res.status(409).json({
-                error: `Bin "${cleanHuId}" already contains ${occupiedCompCount || activePutCount} scanned part(s) and cannot be re-registered.`
+        if (existing && existing.storage_status !== 'DRAFT') {
+            return {
+                status: 409,
+                body: { error: 'Bin already registered and cannot be re-registered.' }
+            };
+        }
+
+        let hu;
+        if (existing && existing.storage_status === 'DRAFT') {
+            const occupiedCompCount = await db.compartment.count({
+                where: { handling_unit_id: existing.id, status: 'OCCUPIED' },
+                ...txOpt
             });
+            const activePutCount = await db.put.count({
+                where: {
+                    handling_unit_id: existing.id,
+                    pick_status: { [Op.in]: ['AVAILABLE', 'HOLD'] }
+                },
+                ...txOpt
+            });
+            if (occupiedCompCount > 0 || activePutCount > 0) {
+                return {
+                    status: 409,
+                    body: {
+                        error: `Bin "${cleanHuId}" already contains ${occupiedCompCount || activePutCount} scanned part(s) and cannot be re-registered.`
+                    }
+                };
+            }
+
+            // Changing a DRAFT bin into a different bin type counts as +1 against the target type's limit
+            if (existing.bin_type_id !== effectiveBinTypeId) {
+                const cap = await ensureBinTypeCapacity(lockedBinType, transaction);
+                if (!cap.ok) {
+                    return { status: cap.status, body: cap.body };
+                }
+            }
+
+            // Unlink only historical (e.g. PICKED) put records referencing these compartments before destroying
+            const oldComps = await db.compartment.findAll({
+                where: { handling_unit_id: existing.id },
+                attributes: ['id'],
+                ...txOpt
+            });
+            const oldCompIds = oldComps.map(c => c.id);
+            if (oldCompIds.length > 0) {
+                await db.put.update(
+                    { compartment_id: null },
+                    { where: { compartment_id: { [Op.in]: oldCompIds } }, ...txOpt }
+                ).catch(() => { });
+            }
+
+            // Delete old compartments and re-register
+            await db.compartment.destroy({ where: { handling_unit_id: existing.id }, ...txOpt });
+            await existing.update({
+                bin_type_id: effectiveBinTypeId,
+                hu_status: 'EMPTY',
+                storage_status: 'DRAFT',
+                last_transaction: null,
+                transaction_status: null,
+                registered_by: req.user?.user_id || 'SYSTEM'
+            }, txOpt);
+            hu = existing;
+        } else {
+            const cap = await ensureBinTypeCapacity(lockedBinType, transaction);
+            if (!cap.ok) {
+                return { status: cap.status, body: cap.body };
+            }
+
+            hu = await db.handling_unit.create({
+                hu_id: cleanHuId,
+                bin_type_id: effectiveBinTypeId,
+                hu_status: 'EMPTY',
+                storage_status: 'DRAFT',
+                registered_by: req.user?.user_id || 'SYSTEM'
+            }, txOpt);
         }
 
-        // Unlink only historical (e.g. PICKED) put records referencing these compartments before destroying
-        const oldComps = await db.compartment.findAll({
-            where: { handling_unit_id: existing.id },
-            attributes: ['id']
-        });
-        const oldCompIds = oldComps.map(c => c.id);
-        if (oldCompIds.length > 0) {
-            await db.put.update(
-                { compartment_id: null },
-                { where: { compartment_id: { [Op.in]: oldCompIds } } }
-            ).catch(() => { });
+        const compartmentRows = [];
+        for (let i = 1; i <= lockedBinType.compartment_count; i++) {
+            compartmentRows.push({ handling_unit_id: hu.id, compartment_number: i, status: 'EMPTY' });
         }
+        await db.compartment.bulkCreate(compartmentRows, txOpt);
 
-        // Delete old compartments and re-register
-        await db.compartment.destroy({ where: { handling_unit_id: existing.id } });
-        await existing.update({
-            bin_type_id: effectiveBinTypeId,
-            hu_status: 'EMPTY',
-            storage_status: 'DRAFT',
-            last_transaction: null,
-            transaction_status: null,
-            registered_by: req.user?.user_id || 'SYSTEM'
-        });
-        hu = existing;
-    } else {
-        hu = await db.handling_unit.create({
-            hu_id: cleanHuId,
-            bin_type_id: effectiveBinTypeId,
-            hu_status: 'EMPTY',
-            storage_status: 'DRAFT',
-            registered_by: req.user?.user_id || 'SYSTEM'
-        });
+        return { status: 201, huId: hu.id };
+    });
+
+    if (txOutcome.status !== 201) {
+        return res.status(txOutcome.status).json(txOutcome.body);
     }
 
-    const compartmentRows = [];
-    for (let i = 1; i <= binType.compartment_count; i++) {
-        compartmentRows.push({ handling_unit_id: hu.id, compartment_number: i, status: 'EMPTY' });
-    }
-    await db.compartment.bulkCreate(compartmentRows);
-
-    const result = await db.handling_unit.findByPk(hu.id, { include: huIncludes() });
+    const result = await db.handling_unit.findByPk(txOutcome.huId, { include: huIncludes() });
     return res.status(201).json(result);
 });
 
@@ -1393,21 +1502,46 @@ exports.confirmRetrieval = asyncHandler(async (req, res) => {
 // GET /bin-types
 // ─────────────────────────────────────────────────────────────────────────────
 exports.getBinTypes = asyncHandler(async (req, res) => {
-    const data = await db.bin_type.findAll({ order: [['id', 'ASC']] });
-    return res.status(200).json(data);
+    const [binTypes, countRows] = await Promise.all([
+        db.bin_type.findAll({ order: [['id', 'ASC']], raw: true }),
+        db.handling_unit.findAll({
+            attributes: [
+                'bin_type_id',
+                [db.Sequelize.fn('COUNT', db.Sequelize.col('id')), 'registered_count'],
+            ],
+            group: ['bin_type_id'],
+            raw: true,
+        }),
+    ]);
+
+    const countByTypeId = new Map(
+        (countRows || []).map((row) => [Number(row.bin_type_id), Number(row.registered_count || 0)])
+    );
+
+    const enriched = (binTypes || []).map((bt) => ({
+        ...bt,
+        max_bin_count: bt.max_bin_count ?? null,
+        registered_count: countByTypeId.get(Number(bt.id)) || 0,
+    }));
+
+    return res.status(200).json(enriched);
 });
 
 // ─────────────────────────────────────────────────────────────────────────────
 // POST /bin-types
 // ─────────────────────────────────────────────────────────────────────────────
 exports.createBinType = asyncHandler(async (req, res) => {
-    const { name, compartment_count, bin_name, description } = req.body;
+    const { name, compartment_count, bin_name, description, max_bin_count } = req.body;
     if (!name || !compartment_count || !bin_name) {
         return res.status(400).json({ error: 'name, compartment_count, and bin_name are required.' });
     }
     const count = parseInt(compartment_count, 10);
     if (isNaN(count) || count <= 0) {
         return res.status(400).json({ error: 'compartment_count must be a positive integer.' });
+    }
+    const parsedLimit = parseMaxBinCount(max_bin_count);
+    if (!parsedLimit.ok) {
+        return res.status(400).json({ error: parsedLimit.error });
     }
     const cleanBinName = bin_name.trim().toUpperCase();
     const existing = await db.bin_type.findOne({ where: { bin_name: cleanBinName } });
@@ -1418,9 +1552,82 @@ exports.createBinType = asyncHandler(async (req, res) => {
         name: name.trim(),
         compartment_count: count,
         bin_name: cleanBinName,
-        description: description ? description.trim() : null
+        description: description ? description.trim() : null,
+        max_bin_count: parsedLimit.value
     });
-    return res.status(201).json(binType);
+    const payload = typeof binType.toJSON === 'function' ? binType.toJSON() : { ...binType };
+    return res.status(201).json({
+        ...payload,
+        max_bin_count: payload.max_bin_count ?? null,
+        registered_count: 0,
+    });
+});
+
+// ─────────────────────────────────────────────────────────────────────────────
+// Helper: validate that a non-null limit is not lower than already-registered bins
+// ─────────────────────────────────────────────────────────────────────────────
+async function validateLimitAgainstRegistered(binType, nextLimit, transaction) {
+    const txOpt = transaction ? { transaction } : {};
+    const registeredCount = await db.handling_unit.count({
+        where: { bin_type_id: binType.id },
+        ...txOpt,
+    });
+
+    if (nextLimit !== null && nextLimit < registeredCount) {
+        return {
+            ok: false,
+            status: 400,
+            registeredCount,
+            body: {
+                error: `Cannot set limit to ${nextLimit}. ${registeredCount} bin(s) are already registered for "${binType.name}". Limit cannot be less than ${registeredCount}.`,
+                code: 'LIMIT_BELOW_EXISTING_COUNT',
+                binTypeId: binType.id,
+                binTypeName: binType.name,
+                registeredCount,
+                maxBinCount: nextLimit,
+            },
+        };
+    }
+
+    return { ok: true, registeredCount };
+}
+
+// ─────────────────────────────────────────────────────────────────────────────
+// PUT /bin-types/:id/limit - Update only max_bin_count without touching fixed fields
+// ─────────────────────────────────────────────────────────────────────────────
+exports.updateBinTypeLimit = asyncHandler(async (req, res) => {
+    const { id } = req.params;
+    const parsedLimit = parseMaxBinCount(req.body?.max_bin_count);
+    if (!parsedLimit.ok) {
+        return res.status(400).json({ error: parsedLimit.error });
+    }
+
+    const txOutcome = await runInHuTransaction(async (transaction) => {
+        const txOpt = transaction ? { transaction } : {};
+        const existing = await db.bin_type.findByPk(id, txOpt);
+        if (!existing) {
+            return { status: 404, body: { error: 'Bin type not found.' } };
+        }
+
+        const binType = await lockBinTypeRow(existing, transaction);
+        const check = await validateLimitAgainstRegistered(binType, parsedLimit.value, transaction);
+        if (!check.ok) {
+            return { status: check.status, body: check.body };
+        }
+
+        await binType.update({ max_bin_count: parsedLimit.value }, txOpt);
+        const payload = typeof binType.toJSON === 'function' ? binType.toJSON() : { ...binType };
+        return {
+            status: 200,
+            body: {
+                ...payload,
+                max_bin_count: parsedLimit.value,
+                registered_count: check.registeredCount,
+            },
+        };
+    });
+
+    return res.status(txOutcome.status).json(txOutcome.body);
 });
 
 // ─────────────────────────────────────────────────────────────────────────────
@@ -1428,9 +1635,7 @@ exports.createBinType = asyncHandler(async (req, res) => {
 // ─────────────────────────────────────────────────────────────────────────────
 exports.updateBinType = asyncHandler(async (req, res) => {
     const { id } = req.params;
-    const binType = await db.bin_type.findByPk(id);
-    if (!binType) return res.status(404).json({ error: 'Bin type not found.' });
-    const { name, compartment_count, bin_name, description } = req.body;
+    const { name, compartment_count, bin_name, description, max_bin_count } = req.body;
     if (!name || !compartment_count || !bin_name) {
         return res.status(400).json({ error: 'name, compartment_count, and bin_name are required.' });
     }
@@ -1438,6 +1643,26 @@ exports.updateBinType = asyncHandler(async (req, res) => {
     if (isNaN(count) || count <= 0) {
         return res.status(400).json({ error: 'compartment_count must be a positive integer.' });
     }
+
+    const binType = await db.bin_type.findByPk(id);
+    if (!binType) return res.status(404).json({ error: 'Bin type not found.' });
+
+    let nextLimit = binType.max_bin_count ?? null;
+    if (max_bin_count !== undefined) {
+        const parsedLimit = parseMaxBinCount(max_bin_count);
+        if (!parsedLimit.ok) {
+            return res.status(400).json({ error: parsedLimit.error });
+        }
+        nextLimit = parsedLimit.value;
+    }
+
+    if (nextLimit !== null) {
+        const check = await validateLimitAgainstRegistered(binType, nextLimit);
+        if (!check.ok) {
+            return res.status(check.status).json(check.body);
+        }
+    }
+
     const cleanBinName = bin_name.trim().toUpperCase();
     if (cleanBinName !== binType.bin_name) {
         const existing = await db.bin_type.findOne({ where: { bin_name: cleanBinName } });
@@ -1449,7 +1674,8 @@ exports.updateBinType = asyncHandler(async (req, res) => {
         name: name.trim(),
         compartment_count: count,
         bin_name: cleanBinName,
-        description: description ? description.trim() : null
+        description: description ? description.trim() : null,
+        max_bin_count: nextLimit
     });
     return res.status(200).json(binType);
 });
@@ -1481,12 +1707,8 @@ exports.updateHUSpecification = asyncHandler(async (req, res) => {
     const { huId } = req.params;
     const { bin_type_id, bin_name, new_hu_id, hu_id } = req.body;
 
-    const hu = await db.handling_unit.findOne({ where: { hu_id: huId } });
-    if (!hu) return res.status(404).json({ error: 'Handling Unit not found.' });
-
-    // Handle renaming bin (new_hu_id / hu_id)
     const proposedHuId = (new_hu_id || hu_id)?.trim().toUpperCase();
-    if (proposedHuId && proposedHuId !== hu.hu_id) {
+    if (proposedHuId && proposedHuId !== huId) {
         if (!proposedHuId.startsWith('BIN-')) {
             return res.status(400).json({ error: "Bin ID must start with prefix 'BIN-' (e.g. BIN-00001)." });
         }
@@ -1496,79 +1718,108 @@ exports.updateHUSpecification = asyncHandler(async (req, res) => {
         if (!/^BIN-[A-Z0-9_\-]+$/.test(proposedHuId)) {
             return res.status(400).json({ error: 'Invalid Bin ID format. Only alphanumeric characters, dashes, and underscores are allowed.' });
         }
-        const existingWithId = await db.handling_unit.findOne({ where: { hu_id: proposedHuId } });
-        if (existingWithId && existingWithId.id !== hu.id) {
-            return res.status(409).json({ error: `Bin ID "${proposedHuId}" already exists. Please choose a different ID.` });
+    }
+
+    const txOutcome = await runInHuTransaction(async (transaction) => {
+        const txOpt = transaction ? { transaction } : {};
+        const hu = await db.handling_unit.findOne({ where: { hu_id: huId }, ...txOpt });
+        if (!hu) return { status: 404, body: { error: 'Handling Unit not found.' } };
+
+        if (proposedHuId && proposedHuId !== hu.hu_id) {
+            const existingWithId = await db.handling_unit.findOne({ where: { hu_id: proposedHuId }, ...txOpt });
+            if (existingWithId && existingWithId.id !== hu.id) {
+                return { status: 409, body: { error: `Bin ID "${proposedHuId}" already exists. Please choose a different ID.` } };
+            }
         }
-        await hu.update({ hu_id: proposedHuId });
-    }
 
-    let binType = null;
-    if (bin_type_id) {
-        binType = await db.bin_type.findByPk(bin_type_id);
-    }
-    if (!binType && bin_name) {
-        binType = await db.bin_type.findOne({ where: { bin_name } });
-    }
-    if (!binType) {
-        binType = await db.bin_type.findByPk(hu.bin_type_id);
-    }
+        let binType = null;
+        if (bin_type_id) {
+            binType = await db.bin_type.findByPk(bin_type_id, txOpt);
+        }
+        if (!binType && bin_name) {
+            binType = await db.bin_type.findOne({ where: { bin_name }, ...txOpt });
+        }
+        if (!binType) {
+            binType = await db.bin_type.findByPk(hu.bin_type_id, txOpt);
+        }
 
-    if (!binType) {
-        const result = await db.handling_unit.findByPk(hu.id, { include: huIncludes() });
-        return res.status(200).json(result);
-    }
+        if (!binType || hu.bin_type_id === binType.id) {
+            if (proposedHuId && proposedHuId !== hu.hu_id) {
+                await hu.update({ hu_id: proposedHuId }, txOpt);
+            }
+            return { status: 200, huId: hu.id };
+        }
 
-    if (hu.bin_type_id === binType.id) {
-        const result = await db.handling_unit.findByPk(hu.id, { include: huIncludes() });
-        return res.status(200).json(result);
-    }
+        // Switching to a different bin type counts against the target type's bin limit
+        const cap = await ensureBinTypeCapacity(binType, transaction);
+        if (!cap.ok) {
+            return { status: cap.status, body: cap.body };
+        }
+        const targetBinType = cap.binType;
 
-    // Check existing compartments
-    const currentComps = await db.compartment.findAll({
-        where: { handling_unit_id: hu.id },
-        order: [['compartment_number', 'ASC']]
+        // Check existing compartments
+        const currentComps = await db.compartment.findAll({
+            where: { handling_unit_id: hu.id },
+            order: [['compartment_number', 'ASC']],
+            ...txOpt
+        });
+
+        const occupiedComps = currentComps.filter(c => c.status === 'OCCUPIED');
+        if (occupiedComps.length > targetBinType.compartment_count) {
+            return {
+                status: 400,
+                body: {
+                    error: `Cannot change specification to "${targetBinType.name}". Bin has ${occupiedComps.length} occupied slots, which exceeds new capacity of ${targetBinType.compartment_count}.`
+                }
+            };
+        }
+
+        const currentCount = currentComps.length;
+        const newCount = targetBinType.compartment_count;
+
+        if (newCount > currentCount) {
+            const newRows = [];
+            for (let i = currentCount + 1; i <= newCount; i++) {
+                newRows.push({
+                    handling_unit_id: hu.id,
+                    compartment_number: i,
+                    status: 'EMPTY'
+                });
+            }
+            await db.compartment.bulkCreate(newRows, txOpt);
+        } else if (newCount < currentCount) {
+            const toRemove = currentComps.filter(c => c.compartment_number > newCount);
+            const occupiedToRemove = toRemove.filter(c => c.status === 'OCCUPIED');
+            if (occupiedToRemove.length > 0) {
+                return {
+                    status: 400,
+                    body: {
+                        error: `Cannot reduce compartments to ${newCount}. Compartments beyond slot ${newCount} currently contain occupied parts.`
+                    }
+                };
+            }
+            const idsToRemove = toRemove.map(c => c.id);
+            if (idsToRemove.length > 0) {
+                await db.put.update({ compartment_id: null }, { where: { compartment_id: { [Op.in]: idsToRemove } }, ...txOpt }).catch(() => { });
+                await db.compartment.destroy({ where: { id: { [Op.in]: idsToRemove } }, ...txOpt });
+            }
+        }
+
+        const updatePayload = { bin_type_id: targetBinType.id };
+        if (proposedHuId && proposedHuId !== hu.hu_id) {
+            updatePayload.hu_id = proposedHuId;
+        }
+        await hu.update(updatePayload, txOpt);
+        await recalcHUStatus(hu.id, transaction);
+
+        return { status: 200, huId: hu.id };
     });
 
-    const occupiedComps = currentComps.filter(c => c.status === 'OCCUPIED');
-    if (occupiedComps.length > binType.compartment_count) {
-        return res.status(400).json({
-            error: `Cannot change specification to "${binType.name}". Bin has ${occupiedComps.length} occupied slots, which exceeds new capacity of ${binType.compartment_count}.`
-        });
+    if (txOutcome.status !== 200) {
+        return res.status(txOutcome.status).json(txOutcome.body);
     }
 
-    const currentCount = currentComps.length;
-    const newCount = binType.compartment_count;
-
-    if (newCount > currentCount) {
-        const newRows = [];
-        for (let i = currentCount + 1; i <= newCount; i++) {
-            newRows.push({
-                handling_unit_id: hu.id,
-                compartment_number: i,
-                status: 'EMPTY'
-            });
-        }
-        await db.compartment.bulkCreate(newRows);
-    } else if (newCount < currentCount) {
-        const toRemove = currentComps.filter(c => c.compartment_number > newCount);
-        const occupiedToRemove = toRemove.filter(c => c.status === 'OCCUPIED');
-        if (occupiedToRemove.length > 0) {
-            return res.status(400).json({
-                error: `Cannot reduce compartments to ${newCount}. Compartments beyond slot ${newCount} currently contain occupied parts.`
-            });
-        }
-        const idsToRemove = toRemove.map(c => c.id);
-        if (idsToRemove.length > 0) {
-            await db.put.update({ compartment_id: null }, { where: { compartment_id: { [Op.in]: idsToRemove } } }).catch(() => { });
-            await db.compartment.destroy({ where: { id: { [Op.in]: idsToRemove } } });
-        }
-    }
-
-    await hu.update({ bin_type_id: binType.id });
-    await recalcHUStatus(hu.id);
-
-    const result = await db.handling_unit.findByPk(hu.id, { include: huIncludes() });
+    const result = await db.handling_unit.findByPk(txOutcome.huId, { include: huIncludes() });
     return res.status(200).json(result);
 });
 

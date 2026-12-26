@@ -2,19 +2,18 @@
 
 import React, { useState } from 'react';
 import { Modal } from '@/components/shared/Modal';
+import { apiPut } from '@/lib/api';
 import { BinType } from '@/types/hu';
-import { BinTypeFormModal } from './BinTypeFormModal';
-import { DeleteBinTypeModal } from './DeleteBinTypeModal';
+import { validateBinCountLimitInput } from '@/lib/binTypes';
 import {
   Layers,
-  Edit2,
-  Trash2,
-  Plus,
   Package,
   Search,
   X,
   Hash,
-  Tag,
+  Check,
+  AlertCircle,
+  Loader2,
 } from 'lucide-react';
 
 interface ManageBinTypesModalProps {
@@ -31,10 +30,10 @@ export const ManageBinTypesModal: React.FC<ManageBinTypesModalProps> = ({
   onRefresh,
 }) => {
   const [search, setSearch] = useState('');
-  const [isFormOpen, setIsFormOpen] = useState(false);
-  const [binTypeToEdit, setBinTypeToEdit] = useState<BinType | null>(null);
-  const [isDeleteOpen, setIsDeleteOpen] = useState(false);
-  const [binTypeToDelete, setBinTypeToDelete] = useState<BinType | null>(null);
+  const [editingLimitId, setEditingLimitId] = useState<number | null>(null);
+  const [limitInput, setLimitInput] = useState('');
+  const [savingLimit, setSavingLimit] = useState(false);
+  const [limitError, setLimitError] = useState('');
 
   const filtered = binTypes.filter((bt) => {
     const q = search.trim().toLowerCase();
@@ -46,27 +45,41 @@ export const ManageBinTypesModal: React.FC<ManageBinTypesModalProps> = ({
     );
   });
 
-  const handleOpenAdd = () => {
-    setBinTypeToEdit(null);
-    setIsFormOpen(true);
+  const handleStartEditLimit = (bt: BinType) => {
+    setEditingLimitId(bt.id);
+    setLimitInput(
+      bt.max_bin_count !== null && bt.max_bin_count !== undefined
+        ? String(bt.max_bin_count)
+        : ''
+    );
+    setLimitError('');
   };
 
-  const handleOpenEdit = (bt: BinType) => {
-    setBinTypeToEdit(bt);
-    setIsFormOpen(true);
+  const handleCancelEditLimit = () => {
+    setEditingLimitId(null);
+    setLimitInput('');
+    setLimitError('');
   };
 
-  const handleOpenDelete = (bt: BinType) => {
-    setBinTypeToDelete(bt);
-    setIsDeleteOpen(true);
-  };
+  const saveBinTypeLimit = async (bt: BinType, rawLimit: string | null) => {
+    const validated = validateBinCountLimitInput(rawLimit, bt.registered_count ?? 0, bt.name);
+    if (!validated.ok) {
+      setLimitError(validated.error);
+      return;
+    }
 
-  const handleFormSuccess = () => {
-    onRefresh();
-  };
-
-  const handleDeleteSuccess = () => {
-    onRefresh();
+    try {
+      setSavingLimit(true);
+      setLimitError('');
+      await apiPut(`/hu/bin-types/${bt.id}/limit`, { max_bin_count: validated.value });
+      setEditingLimitId(null);
+      setLimitInput('');
+      onRefresh();
+    } catch (err: unknown) {
+      setLimitError(err instanceof Error ? err.message : 'Failed to update bin limit.');
+    } finally {
+      setSavingLimit(false);
+    }
   };
 
   return (
@@ -174,27 +187,6 @@ export const ManageBinTypesModal: React.FC<ManageBinTypesModalProps> = ({
               cursor: pointer;
             }
 
-            .btn-add-type {
-              background: linear-gradient(135deg, #2563eb 0%, #1d4ed8 100%);
-              border: none;
-              color: #ffffff;
-              padding: 8px 16px;
-              border-radius: 8px;
-              font-size: 13px;
-              font-weight: 700;
-              display: inline-flex;
-              align-items: center;
-              gap: 6px;
-              cursor: pointer;
-              box-shadow: 0 2px 6px rgba(37, 99, 235, 0.25);
-              transition: all 0.15s ease;
-            }
-
-            .btn-add-type:hover {
-              transform: translateY(-1px);
-              box-shadow: 0 4px 10px rgba(37, 99, 235, 0.35);
-            }
-
             .types-list {
               display: flex;
               flex-direction: column;
@@ -271,53 +263,123 @@ export const ManageBinTypesModal: React.FC<ManageBinTypesModalProps> = ({
               border-radius: 5px;
             }
 
-            .action-buttons-group {
+            .type-usage-badge {
+              font-size: 11px;
+              font-weight: 700;
+              padding: 1px 7px;
+              border-radius: 5px;
+              border: 1px solid #e2e8f0;
+              background: #f8fafc;
+              color: #475569;
+            }
+
+            .type-usage-badge.limited {
+              background: #eff6ff;
+              border-color: #bfdbfe;
+              color: #1d4ed8;
+            }
+
+            .type-usage-badge.full {
+              background: #fef2f2;
+              border-color: #fecaca;
+              color: #dc2626;
+            }
+
+            .btn-limit-trigger {
+              background: #ffffff;
+              border: 1px solid #cbd5e1;
+              color: #1e293b;
+              padding: 6px 11px;
+              border-radius: 7px;
+              font-size: 12px;
+              font-weight: 700;
+              display: inline-flex;
+              align-items: center;
+              gap: 5px;
+              cursor: pointer;
+              flex-shrink: 0;
+              transition: all 0.15s ease;
+            }
+
+            .btn-limit-trigger:hover {
+              background: #eff6ff;
+              border-color: #93c5fd;
+              color: #1d4ed8;
+            }
+
+            .limit-inline-editor {
               display: flex;
               align-items: center;
               gap: 6px;
+              flex-wrap: wrap;
               flex-shrink: 0;
             }
 
-            .btn-action-edit {
-              background: #ffffff;
+            .limit-number-input {
+              width: 92px;
+              padding: 5px 8px;
+              border-radius: 7px;
+              border: 1.5px solid #cbd5e1;
+              font-size: 12.5px;
+              font-weight: 700;
+              color: #0f172a;
+              outline: none;
+            }
+
+            .limit-number-input:focus {
+              border-color: #2563eb;
+              box-shadow: 0 0 0 2px rgba(37, 99, 235, 0.15);
+            }
+
+            .btn-limit-save {
+              background: #2563eb;
+              border: none;
+              color: #ffffff;
+              padding: 6px 10px;
+              border-radius: 7px;
+              font-size: 12px;
+              font-weight: 700;
+              display: inline-flex;
+              align-items: center;
+              gap: 4px;
+              cursor: pointer;
+            }
+
+            .btn-limit-save:disabled {
+              opacity: 0.6;
+              cursor: not-allowed;
+            }
+
+            .btn-limit-secondary {
+              background: #f8fafc;
               border: 1px solid #cbd5e1;
-              color: #2563eb;
-              padding: 6px 12px;
+              color: #475569;
+              padding: 6px 9px;
               border-radius: 7px;
               font-size: 12px;
-              font-weight: 700;
-              display: inline-flex;
-              align-items: center;
-              gap: 5px;
+              font-weight: 600;
               cursor: pointer;
-              transition: all 0.15s ease;
             }
 
-            .btn-action-edit:hover {
-              background: #eff6ff;
-              border-color: #93c5fd;
-              transform: translateY(-1px);
+            .btn-limit-secondary:hover:not(:disabled) {
+              background: #e2e8f0;
+              color: #0f172a;
             }
 
-            .btn-action-delete {
-              background: #ffffff;
-              border: 1px solid #fecaca;
-              color: #dc2626;
-              padding: 6px 12px;
-              border-radius: 7px;
+            .feedback-banner {
+              display: flex;
+              align-items: center;
+              gap: 8px;
+              padding: 9px 12px;
+              border-radius: 8px;
               font-size: 12px;
-              font-weight: 700;
-              display: inline-flex;
-              align-items: center;
-              gap: 5px;
-              cursor: pointer;
-              transition: all 0.15s ease;
+              font-weight: 600;
             }
 
-            .btn-action-delete:hover {
+            .feedback-banner.error {
               background: #fef2f2;
-              border-color: #f87171;
-              transform: translateY(-1px);
+              border: 1px solid #fecaca;
+              color: #b91c1c;
             }
 
             .empty-state-box {
@@ -354,11 +416,14 @@ export const ManageBinTypesModal: React.FC<ManageBinTypesModalProps> = ({
                 </button>
               )}
             </div>
-
-            <button className="btn-add-type" onClick={handleOpenAdd}>
-              <Plus size={15} /> Add Bin Type
-            </button>
           </div>
+
+          {limitError && (
+            <div className="feedback-banner error">
+              <AlertCircle size={15} className="flex-shrink-0" />
+              <span>{limitError}</span>
+            </div>
+          )}
 
           <div className="types-list">
             {filtered.length === 0 ? (
@@ -367,18 +432,28 @@ export const ManageBinTypesModal: React.FC<ManageBinTypesModalProps> = ({
                 <span style={{ fontSize: '13.5px', fontWeight: 600 }}>
                   {search ? 'No bin specifications match your search.' : 'No bin specifications found.'}
                 </span>
-                <span style={{ fontSize: '12px' }}>
-                  Click &ldquo;Add Bin Type&rdquo; above to create a new specification.
-                </span>
               </div>
             ) : (
-              filtered.map((bt) => (
+              filtered.map((bt) => {
+                const used = bt.registered_count ?? 0;
+                const hasLimit = bt.max_bin_count !== null && bt.max_bin_count !== undefined;
+                const isFull = hasLimit && used >= (bt.max_bin_count as number);
+                const isEditingThis = editingLimitId === bt.id;
+
+                return (
                 <div key={bt.id} className="type-item-card">
                   <div className="type-main-info">
                     <div className="type-header-row">
                       <span className="type-name-text">{bt.name}</span>
                       <span className="type-pps-badge">PPS: {bt.bin_name}</span>
                       <span className="type-slots-badge">{bt.compartment_count} Slots</span>
+                      <span
+                        className={`type-usage-badge ${isFull ? 'full' : hasLimit ? 'limited' : ''}`}
+                      >
+                        {hasLimit
+                          ? `${used} / ${bt.max_bin_count} Bins${isFull ? ' • Limit Reached' : ''}`
+                          : `${used} Bins • Unlimited`}
+                      </span>
                     </div>
                     {bt.description && (
                       <div className="type-meta-row">
@@ -387,45 +462,68 @@ export const ManageBinTypesModal: React.FC<ManageBinTypesModalProps> = ({
                     )}
                   </div>
 
-                  <div className="action-buttons-group">
+                  {isEditingThis ? (
+                    <div className="limit-inline-editor">
+                      <input
+                        type="number"
+                        min={1}
+                        step={1}
+                        className="limit-number-input"
+                        placeholder="Limit"
+                        value={limitInput}
+                        onChange={(e) => {
+                          setLimitInput(e.target.value);
+                          setLimitError('');
+                        }}
+                        disabled={savingLimit}
+                        aria-label={`Max bin count limit for ${bt.name}`}
+                      />
+                      <button
+                        type="button"
+                        className="btn-limit-save"
+                        onClick={() => saveBinTypeLimit(bt, limitInput)}
+                        disabled={savingLimit}
+                        title="Save bin count limit"
+                      >
+                        {savingLimit ? <Loader2 size={13} className="spin-inline" /> : <Check size={13} />}
+                        <span>Save</span>
+                      </button>
+                      <button
+                        type="button"
+                        className="btn-limit-secondary"
+                        onClick={() => saveBinTypeLimit(bt, null)}
+                        disabled={savingLimit}
+                        title="Remove limit (set Unlimited)"
+                      >
+                        Unlimited
+                      </button>
+                      <button
+                        type="button"
+                        className="btn-limit-secondary"
+                        onClick={handleCancelEditLimit}
+                        disabled={savingLimit}
+                      >
+                        Cancel
+                      </button>
+                    </div>
+                  ) : (
                     <button
-                      className="btn-action-edit"
-                      onClick={() => handleOpenEdit(bt)}
-                      title={`Edit ${bt.name}`}
+                      type="button"
+                      className="btn-limit-trigger"
+                      onClick={() => handleStartEditLimit(bt)}
+                      title={`Set bin creation count limit for ${bt.name}`}
                     >
-                      <Edit2 size={13} />
-                      <span>Edit</span>
+                      <Hash size={13} />
+                      <span>{hasLimit ? `Limit: ${bt.max_bin_count}` : 'Set Limit'}</span>
                     </button>
-                    <button
-                      className="btn-action-delete"
-                      onClick={() => handleOpenDelete(bt)}
-                      title={`Delete ${bt.name}`}
-                    >
-                      <Trash2 size={13} />
-                      <span>Delete</span>
-                    </button>
-                  </div>
+                  )}
                 </div>
-              ))
+                );
+              })
             )}
           </div>
         </div>
       </Modal>
-
-      {/* Sub-modals for Add / Edit and Delete */}
-      <BinTypeFormModal
-        isOpen={isFormOpen}
-        onClose={() => setIsFormOpen(false)}
-        onSuccess={handleFormSuccess}
-        binTypeToEdit={binTypeToEdit}
-      />
-
-      <DeleteBinTypeModal
-        isOpen={isDeleteOpen}
-        onClose={() => setIsDeleteOpen(false)}
-        onSuccess={handleDeleteSuccess}
-        binType={binTypeToDelete}
-      />
     </>
   );
 };

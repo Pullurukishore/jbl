@@ -33,6 +33,7 @@ export const BinTypeFormModal: React.FC<BinTypeFormModalProps> = ({
   const [name, setName] = useState('');
   const [binName, setBinName] = useState('');
   const [compartmentCount, setCompartmentCount] = useState<number | string>(30);
+  const [maxBinCount, setMaxBinCount] = useState<string>('');
   const [description, setDescription] = useState('');
   const [submitting, setSubmitting] = useState(false);
   const [error, setError] = useState('');
@@ -43,11 +44,17 @@ export const BinTypeFormModal: React.FC<BinTypeFormModalProps> = ({
         setName(binTypeToEdit.name || '');
         setBinName(binTypeToEdit.bin_name || '');
         setCompartmentCount(binTypeToEdit.compartment_count || 30);
+        setMaxBinCount(
+          binTypeToEdit.max_bin_count !== null && binTypeToEdit.max_bin_count !== undefined
+            ? String(binTypeToEdit.max_bin_count)
+            : ''
+        );
         setDescription(binTypeToEdit.description || '');
       } else {
         setName('');
         setBinName('');
         setCompartmentCount(30);
+        setMaxBinCount('');
         setDescription('');
       }
       setError('');
@@ -60,6 +67,8 @@ export const BinTypeFormModal: React.FC<BinTypeFormModalProps> = ({
     const cleanName = name.trim();
     const cleanBinName = binName.trim().toUpperCase();
     const count = parseInt(String(compartmentCount), 10);
+    const trimmedLimit = maxBinCount.trim();
+    const parsedLimit = trimmedLimit ? Number(trimmedLimit) : null;
 
     if (!cleanName) {
       setError('Specification Name is required.');
@@ -73,6 +82,10 @@ export const BinTypeFormModal: React.FC<BinTypeFormModalProps> = ({
       setError('Compartment count must be a positive integer greater than 0.');
       return;
     }
+    if (parsedLimit !== null && (!Number.isInteger(parsedLimit) || parsedLimit < 1)) {
+      setError('Bin count limit must be a whole number of at least 1 (or leave blank for unlimited).');
+      return;
+    }
 
     try {
       setSubmitting(true);
@@ -82,6 +95,7 @@ export const BinTypeFormModal: React.FC<BinTypeFormModalProps> = ({
         name: cleanName,
         bin_name: cleanBinName,
         compartment_count: count,
+        max_bin_count: parsedLimit,
         description: description.trim() || null,
       };
 
@@ -413,6 +427,31 @@ export const BinTypeFormModal: React.FC<BinTypeFormModalProps> = ({
                   onChange={(e) => setCompartmentCount(e.target.value)}
                   disabled={submitting}
                   required
+                />
+              </div>
+            </div>
+
+            {/* Optional Bin Count Limit */}
+            <div className="form-group">
+              <div className="label-row">
+                <label className="label-text" htmlFor="bintype-limit">
+                  <Hash size={14} className="text-primary" />
+                  <span>Max Bin Count Limit</span>
+                </label>
+                <span className="label-hint">Optional (leave empty for unlimited)</span>
+              </div>
+              <div className="input-wrap">
+                <Hash size={15} className="input-icon" />
+                <input
+                  id="bintype-limit"
+                  type="number"
+                  min="1"
+                  step="1"
+                  className="field-input"
+                  placeholder="e.g. 10 (or empty for unlimited)"
+                  value={maxBinCount}
+                  onChange={(e) => setMaxBinCount(e.target.value)}
+                  disabled={submitting}
                 />
               </div>
             </div>
