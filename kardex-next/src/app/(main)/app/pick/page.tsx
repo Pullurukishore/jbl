@@ -23,6 +23,10 @@ import {
   cancelPendingLockRelease,
   scheduleLockRelease,
 } from '@/lib/pickSession';
+import {
+  getMode1FetchQuantity,
+  resolveMode1PickQuantity,
+} from '@/lib/pickQuantity';
 import { Log } from '@/types';
 import {
   PackageMinus,
@@ -151,6 +155,8 @@ export default function PickWorkstationPage() {
   const selectAbortControllerRef = useRef<AbortController | null>(null);
   const loadedSelectQueryRef = useRef<string | null>(null);
   const lastLoadedPlanKeyRef = useRef<string | null>(null);
+  const hasUserEditedQtyRef = useRef<boolean>(false);
+  const detectedModelRef = useRef<string | null>(null);
   const isNavigatingToLayoutRef = useRef(false);
   const pickModeRef = useRef<'quick' | 'select'>('quick');
   const selectedBinHuIdsRef = useRef<string[]>([]);
@@ -435,6 +441,8 @@ export default function PickWorkstationPage() {
         setPickMode('quick');
         setBarcodeInput(saved.barcodeInput);
         setDetectedModel(saved.detectedModel);
+        detectedModelRef.current = saved.detectedModel ?? null;
+        hasUserEditedQtyRef.current = true;
         setAvailableStock(saved.availableStock);
         setQuantity(saved.quantity);
         setQuantityInput(String(saved.quantity));
@@ -512,6 +520,8 @@ export default function PickWorkstationPage() {
     selectAbortControllerRef.current = null;
     loadedSelectQueryRef.current = null;
     lastLoadedPlanKeyRef.current = null;
+    hasUserEditedQtyRef.current = false;
+    detectedModelRef.current = null;
     void releaseSelectionLocks();
     setLockedExternalBins([]);
 
@@ -568,12 +578,23 @@ export default function PickWorkstationPage() {
   // Mode 1: Automatic Background Stock Detection & Bin Allocation
   // -------------------------------------------------------------
   const fetchPickPlanInBackground = useCallback(async (raw: string, qty: number) => {
+    if (autoCheckTimeoutRef.current) {
+      clearTimeout(autoCheckTimeoutRef.current);
+      autoCheckTimeoutRef.current = null;
+    }
+
     const clean = raw.trim();
     if (!clean || clean.length < 2) {
       quickAbortControllerRef.current?.abort();
       quickAbortControllerRef.current = null;
       setIsCheckingStock(false);
       setIsLoadingPlan(false);
+      if (detectedModelRef.current !== null) {
+        detectedModelRef.current = null;
+        hasUserEditedQtyRef.current = false;
+        setQuantity(1);
+        setQuantityInput('1');
+      }
       setDetectedModel(null);
       setAvailableStock(null);
       setPickPlan(null);
@@ -588,32 +609,84 @@ export default function PickWorkstationPage() {
       setIsCheckingStock(true);
       setIsLoadingPlan(true);
 
-      const res = await apiPost<{
-        resolvedModelNumber?: string;
-        totalItems?: number;
-        availableCount?: number;
-        totalStockCount?: number;
-        unlockedCount?: number;
-        skippedLockedUnits?: number;
-        lockedBins?: BinLockInfo[];
-        data?: AvailableInventoryItem[];
-        lockedData?: AvailableInventoryItem[];
-      }>(
-        '/put/find-by-model-and-qty',
-        {
-          partNumber: clean,
-          quantity: qty,
-          page: 1,
-          size: Math.min(maxPickQuantityRef.current, Math.max(1, qty)),
-          compact: true,
-        },
-        { signal: controller.signal }
-      );
+      const requestPlanData = (targetQty: number) =>
+        apiPost<{
+          resolvedModelNumber?: string;
+          isFromSerial?: boolean;
+          totalItems?: number;
+          availableCount?: number;
+          totalStockCount?: number;
+          unlockedCount?: number;
+          skippedLockedUnits?: number;
+          lockedBins?: BinLockInfo[];
+          data?: AvailableInventoryItem[];
+          lockedData?: AvailableInventoryItem[];
+        }>(
+          '/put/find-by-model-and-qty',
+          {
+            partNumber: clean,
+            quantity: targetQty,
+            page: 1,
+            size: targetQty,
+            compact: true,
+          },
+          { signal: controller.signal }
+        );
 
+      const fetchQty = getMode1FetchQuantity({
+        requestedQty: qty,
+        maxPickQuantity: maxPickQuantityRef.current,
+        hasUserEditedQty: hasUserEditedQtyRef.current,
+      });
+
+      let res = await requestPlanData(fetchQty);
       if (controller.signal.aborted) return;
 
-      const totalItems = res?.totalItems ?? res?.availableCount ?? 0;
-      const modelNum = res?.resolvedModelNumber || clean;
+      let totalItems = res?.totalItems ?? res?.availableCount ?? 0;
+      let modelNum = res?.resolvedModelNumber || clean;
+      let isFromSerial = Boolean(res?.isFromSerial);
+      const prevDetectedModel = detectedModelRef.current;
+      const isNewModel =
+        prevDetectedModel !== null &&
+        modelNum.trim().toUpperCase() !== prevDetectedModel.trim().toUpperCase();
+
+      detectedModelRef.current = modelNum;
+      if (isNewModel) {
+        hasUserEditedQtyRef.current = false;
+      }
+
+      let effectiveQty = resolveMode1PickQuantity({
+        requestedQty: qty,
+        availableStock: totalItems,
+        maxPickQuantity: maxPickQuantityRef.current,
+        isFromSerial,
+        hasUserEditedQty: hasUserEditedQtyRef.current,
+      });
+
+      // If operator scanned a brand-new model directly over a previous one after editing qty,
+      // re-fetch once so we have enough FIFO rows for the new model's default target.
+      if (
+        isNewModel &&
+        !isFromSerial &&
+        totalItems > 0 &&
+        Array.isArray(res?.data) &&
+        res.data.length < effectiveQty &&
+        res.data.length < totalItems
+      ) {
+        res = await requestPlanData(effectiveQty);
+        if (controller.signal.aborted) return;
+        totalItems = res?.totalItems ?? res?.availableCount ?? 0;
+        modelNum = res?.resolvedModelNumber || clean;
+        isFromSerial = Boolean(res?.isFromSerial);
+        effectiveQty = resolveMode1PickQuantity({
+          requestedQty: effectiveQty,
+          availableStock: totalItems,
+          maxPickQuantity: maxPickQuantityRef.current,
+          isFromSerial,
+          hasUserEditedQty: hasUserEditedQtyRef.current,
+        });
+      }
+
       const lockedRows = Array.isArray(res?.lockedData) ? res.lockedData : [];
       const extLockedBins =
         lockedRows.length > 0
@@ -624,17 +697,14 @@ export default function PickWorkstationPage() {
       setLockedExternalBins(extLockedBins);
       void fetchActiveBinLocks();
 
-      if (totalItems > 0 && qty > totalItems) {
-        const clampedQty = Math.min(totalItems, maxPickQuantityRef.current);
-        setQuantity(clampedQty);
-        setQuantityInput(String(clampedQty));
-      }
+      setQuantity(effectiveQty);
+      setQuantityInput(String(effectiveQty));
 
       if (totalItems > 0 && Array.isArray(res.data) && res.data.length > 0) {
-        const candidates = res.data.slice(0, Math.max(1, qty));
-        const plan = buildPickPlanFromItems(candidates, modelNum, qty, totalItems);
+        const candidates = res.data.slice(0, Math.max(1, effectiveQty));
+        const plan = buildPickPlanFromItems(candidates, modelNum, effectiveQty, totalItems);
         setPickPlan(plan);
-        lastLoadedPlanKeyRef.current = `${clean.toUpperCase()}::${qty}`;
+        lastLoadedPlanKeyRef.current = `${clean.toUpperCase()}::${effectiveQty}`;
         pickedBinsRef.current = {};
         setPickedBins({});
         setPartialPickedSerialsByBin({});
@@ -645,13 +715,13 @@ export default function PickWorkstationPage() {
       } else if (extLockedBins.length > 0) {
         setPickPlan({
           resolvedModelNumber: modelNum,
-          requestedQuantity: qty,
+          requestedQuantity: effectiveQty,
           totalAvailable: 0,
           allocatedQuantity: 0,
           bins: [],
           totalBins: 0,
         });
-        lastLoadedPlanKeyRef.current = `${clean.toUpperCase()}::${qty}`;
+        lastLoadedPlanKeyRef.current = `${clean.toUpperCase()}::${effectiveQty}`;
         pickedBinsRef.current = {};
         setPickedBins({});
         setPartialPickedSerialsByBin({});
@@ -694,6 +764,12 @@ export default function PickWorkstationPage() {
     }
     setLockedExternalBins([]);
     setBarcodeInput(val);
+    if (!val.trim() && detectedModelRef.current !== null) {
+      detectedModelRef.current = null;
+      hasUserEditedQtyRef.current = false;
+      setQuantity(1);
+      setQuantityInput('1');
+    }
     pickedBinsRef.current = {};
     setPickedBins({});
     setPartialPickedSerialsByBin({});
@@ -718,6 +794,7 @@ export default function PickWorkstationPage() {
     (newQty: number) => {
       clearPickWorkstationSession();
       lastLoadedPlanKeyRef.current = null;
+      hasUserEditedQtyRef.current = true;
       if (selectedBinHuIdsRef.current.length > 0) {
         void releaseSelectionLocks(selectedBinHuIdsRef.current);
       }

@@ -496,12 +496,12 @@ export const BinAllocationPlanCard: React.FC<BinAllocationPlanCardProps> = ({
         }
 
         .bin-dense-table tbody tr.active-row {
-          background: #fffbeb;
-          box-shadow: inset 3px 0 0 #d97706;
+          background: #eff6ff;
+          box-shadow: inset 3px 0 0 #2563eb;
         }
 
         .bin-dense-table tbody tr.active-row:hover {
-          background: #fef3c7;
+          background: #dbeafe;
         }
 
         .bin-dense-table tbody tr.completed-row {
@@ -510,13 +510,13 @@ export const BinAllocationPlanCard: React.FC<BinAllocationPlanCardProps> = ({
         }
 
         .bin-dense-table tbody tr.locked-row {
-          background: #fff7ed;
+          background: #f8fafc;
           opacity: 0.85;
-          box-shadow: inset 3px 0 0 #ea580c;
+          box-shadow: inset 3px 0 0 #e11d48;
         }
 
         .bin-dense-table tbody tr.locked-row:hover {
-          background: #ffedd5;
+          background: #f1f5f9;
         }
 
         .bin-dense-table td {
@@ -670,6 +670,12 @@ export const BinAllocationPlanCard: React.FC<BinAllocationPlanCardProps> = ({
         }
 
         .bin-status-pill.selected {
+          background: #dbeafe;
+          color: #1e40af;
+          border: 1px solid #93c5fd;
+        }
+
+        .bin-status-pill.partial {
           background: #fef3c7;
           color: #92400e;
           border: 1px solid #fde68a;
@@ -688,9 +694,9 @@ export const BinAllocationPlanCard: React.FC<BinAllocationPlanCardProps> = ({
         }
 
         .bin-status-pill.locked {
-          background: #ffedd5;
-          color: #c2410c;
-          border: 1px solid #fdba74;
+          background: #ffe4e6;
+          color: #be123c;
+          border: 1px solid #fda4af;
         }
 
         .btn-pick-bin {
@@ -1100,7 +1106,7 @@ export const BinAllocationPlanCard: React.FC<BinAllocationPlanCardProps> = ({
                       isLockedByOther ? (
                         <span
                           className="d-inline-flex align-items-center justify-content-center"
-                          style={{ color: '#c2410c' }}
+                          style={{ color: '#e11d48' }}
                           title={`Others working: ${lockOwnerName}`}
                         >
                           <Lock size={14} />
@@ -1151,16 +1157,16 @@ export const BinAllocationPlanCard: React.FC<BinAllocationPlanCardProps> = ({
                           <span
                             className="fifo-rank-tag"
                             style={{
-                              background: '#ffedd5',
-                              color: '#c2410c',
-                              borderColor: '#fdba74',
+                              background: '#ffe4e6',
+                              color: '#be123c',
+                              borderColor: '#fda4af',
                             }}
                             title={`Currently in use by ${lockOwnerName}`}
                           >
                             IN USE
                           </span>
                         )}
-                        <Boxes size={13} className={isPicked ? 'text-success' : isSelected ? 'text-warning' : 'text-secondary'} />
+                        <Boxes size={13} className={isPicked ? 'text-success' : isSelected ? 'text-primary' : 'text-secondary'} />
                         <span className="fw-bold font-monospace text-dark" style={{ fontSize: '12px' }}>
                           {bin.hu_id === 'NO_BIN' ? 'Outside' : bin.hu_id}
                         </span>
@@ -1367,7 +1373,7 @@ export const BinAllocationPlanCard: React.FC<BinAllocationPlanCardProps> = ({
                         <span>#{selectionIdx + 1} Selected</span>
                       </span>
                     ) : partialPickedCount > 0 ? (
-                      <span className="bin-status-pill selected">
+                      <span className="bin-status-pill partial">
                         <span>{partialPickedCount}/{bin.qty} Done</span>
                       </span>
                     ) : (
