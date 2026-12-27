@@ -13,6 +13,7 @@ const {
     getSerialAuditDetails
 } = require('../controllers/report');
 const {
+    getHourlyFamilies,
     getHourlyKanbanSummary,
     getHourlyKanbanDrilldown,
     createHourlyExportSession,
@@ -45,6 +46,7 @@ router.get('/aging/download/:downloadId', downloadAgingExportSession);
 router.get('/serial-audit/:serialNumber', getSerialAuditDetails);
 
 // Hourly Kanban IN / OUT / RTN Analytics, Drilldown & Scalable Streams
+router.get('/hourly/families', getHourlyFamilies);
 router.post('/hourly/summary', getHourlyKanbanSummary);
 router.post('/hourly/drilldown', getHourlyKanbanDrilldown);
 router.post('/hourly/stream', streamHourlyExport);

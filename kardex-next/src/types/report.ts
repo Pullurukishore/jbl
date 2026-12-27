@@ -343,3 +343,8 @@ export interface HourlyDrilldownResponse {
   page: number;
   size: number;
 }
+
+export interface HourlyFamiliesResponse {
+  families: string[];
+  unassignedCount: number;
+}

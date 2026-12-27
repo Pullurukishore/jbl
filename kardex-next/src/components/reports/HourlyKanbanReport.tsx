@@ -24,6 +24,7 @@ import {
   HourlyMaterialTotalRow,
   BinFilterOption,
   AgingBinsResponse,
+  HourlyFamiliesResponse,
 } from '@/types/report';
 import { BinFilterCombobox, BinMatchMode } from '@/components/reports/BinFilterCombobox';
 import { ReportsTabBar } from '@/components/reports/ReportsTabBar';
@@ -85,6 +86,7 @@ interface HourlyChartTooltipProps {
       avgTimeOverallSec?: number | null;
       materials?: Array<{
         modelNumber: string;
+        familyText?: string | null;
         inCount: number;
         outCount: number;
         rtnCount: number;
@@ -189,7 +191,12 @@ const HourlyChartTooltip: React.FC<HourlyChartTooltipProps> = ({ active, payload
             fontSize: '10.5px',
           }}
         >
-          {mats.map((m) => `${m.modelNumber} (${m.inCount}/${m.outCount}/${m.rtnCount})`).join(' · ')}
+          {mats
+            .map(
+              (m) =>
+                `${m.modelNumber}${m.familyText ? ` [${m.familyText}]` : ''} (${m.inCount}/${m.outCount}/${m.rtnCount})`
+            )
+            .join(' · ')}
           {(d.materials?.length || 0) > 3 ? ` +${(d.materials?.length || 0) - 3}` : ''}
         </div>
       )}
@@ -212,6 +219,9 @@ export const HourlyKanbanReport: React.FC = () => {
 
   // Secondary filter controls (always visible)
   const [processType, setProcessType] = useState<HourlyProcessType>('ALL');
+  const [familyFilter, setFamilyFilter] = useState('');
+  const [familiesList, setFamiliesList] = useState<string[]>([]);
+  const [unassignedFamilyCount, setUnassignedFamilyCount] = useState(0);
   const [operatorId, setOperatorId] = useState('');
   const [operatorsList, setOperatorsList] = useState<string[]>(['Admin']);
   const [binId, setBinId] = useState('');
@@ -269,6 +279,15 @@ export const HourlyKanbanReport: React.FC = () => {
       })
       .catch(() => { })
       .finally(() => setBinsLoading(false));
+
+    apiGet<HourlyFamiliesResponse>('/report/hourly/families')
+      .then((res) => {
+        if (Array.isArray(res?.families)) {
+          setFamiliesList(res.families);
+        }
+        setUnassignedFamilyCount(res?.unassignedCount || 0);
+      })
+      .catch(() => { });
   }, []);
 
   // Debounce search
@@ -336,6 +355,7 @@ export const HourlyKanbanReport: React.FC = () => {
       hourMode,
       groupMode,
       processType,
+      family: familyFilter,
       operatorId,
       huId: debouncedBinId,
       search: debouncedSearch,
@@ -351,6 +371,7 @@ export const HourlyKanbanReport: React.FC = () => {
     hourMode,
     groupMode,
     processType,
+    familyFilter,
     operatorId,
     debouncedBinId,
     debouncedSearch,
@@ -488,6 +509,7 @@ export const HourlyKanbanReport: React.FC = () => {
     setSearchQuery('');
     setDebouncedSearch('');
     setProcessType('ALL');
+    setFamilyFilter('');
     setOperatorId('');
     setBinId('');
     setDebouncedBinId('');
@@ -528,10 +550,11 @@ export const HourlyKanbanReport: React.FC = () => {
       shiftLabel,
       searchFilter: debouncedSearch,
       processFilter: processType,
+      familyFilter,
       operatorFilter: operatorId,
       binFilter: debouncedBinId,
     };
-  }, [startDate, endDate, shiftFilter, debouncedSearch, processType, operatorId, debouncedBinId]);
+  }, [startDate, endDate, shiftFilter, debouncedSearch, processType, familyFilter, operatorId, debouncedBinId]);
 
   // Computed data views
   const allHours: HourlyBucketRow[] = useMemo(() => report?.hourlyTotals || [], [report]);
@@ -647,13 +670,14 @@ export const HourlyKanbanReport: React.FC = () => {
   const extraFiltersCount = useMemo(() => {
     let c = 0;
     if (processType !== 'ALL') c++;
+    if (familyFilter) c++;
     if (operatorId) c++;
     if (debouncedBinId) c++;
     if (hourMode !== 'clock') c++;
     if (groupMode !== 'timeline' && datePreset !== '7d' && datePreset !== '30d' && datePreset !== 'all') c++;
     if (autoRefreshSec > 0) c++;
     return c;
-  }, [processType, operatorId, debouncedBinId, hourMode, groupMode, datePreset, autoRefreshSec]);
+  }, [processType, familyFilter, operatorId, debouncedBinId, hourMode, groupMode, datePreset, autoRefreshSec]);
 
   return (
     <div className="modern-hourly-report">
@@ -866,14 +890,20 @@ export const HourlyKanbanReport: React.FC = () => {
 
         .more-filters-row {
           display: grid;
-          grid-template-columns: repeat(5, minmax(0, 1fr));
+          grid-template-columns: repeat(6, minmax(0, 1fr));
           gap: 0.6rem;
           padding-top: 0.7rem;
           margin-top: 0.7rem;
           border-top: 1px dashed #e2e8f0;
         }
 
-        @media (max-width: 1100px) {
+        @media (max-width: 1360px) {
+          .more-filters-row {
+            grid-template-columns: repeat(3, minmax(0, 1fr));
+          }
+        }
+
+        @media (max-width: 780px) {
           .more-filters-row {
             grid-template-columns: repeat(auto-fit, minmax(170px, 1fr));
           }
@@ -1077,6 +1107,44 @@ export const HourlyKanbanReport: React.FC = () => {
           z-index: 5;
           background: #f8fafc;
           vertical-align: middle;
+        }
+
+        .family-col-hdr {
+          background: #f8fafc !important;
+          border-right: 1.5px solid #cbd5e1;
+          border-bottom: 1.5px solid #cbd5e1 !important;
+          min-width: 110px;
+          text-align: left !important;
+          padding: 8px 10px !important;
+          vertical-align: middle;
+          white-space: nowrap;
+        }
+
+        .family-col-cell {
+          border-right: 1.5px solid #cbd5e1;
+          padding: 7px 10px !important;
+          white-space: nowrap;
+          text-align: left !important;
+        }
+
+        .family-badge {
+          display: inline-block;
+          background: #f0fdf4;
+          color: #15803d;
+          border: 1px solid #bbf7d0;
+          border-radius: 6px;
+          font-size: 11px;
+          font-weight: 700;
+          padding: 2px 7px;
+        }
+
+        .family-col-foot {
+          border-right: 1.5px solid #cbd5e1;
+          background: #f1f5f9;
+        }
+
+        .family-col-foot.avg-foot {
+          background: #f8fafc;
         }
 
         .hour-group-end {
@@ -1285,6 +1353,26 @@ export const HourlyKanbanReport: React.FC = () => {
             <option value="KANBAN-IN">KANBAN-IN Only</option>
             <option value="KANBAN-OUT">KANBAN-OUT Only</option>
             <option value="KANBAN-RTN">KANBAN-RTN Only</option>
+          </select>
+
+          <select
+            className="filter-select"
+            value={familyFilter}
+            onChange={(e) => {
+              setFamilyFilter(e.target.value);
+              setTablePage(1);
+            }}
+            aria-label="Filter by Family"
+          >
+            <option value="">All Families</option>
+            {familiesList.map((fam) => (
+              <option key={fam} value={fam}>{fam}</option>
+            ))}
+            {(unassignedFamilyCount > 0 || familyFilter === '__UNASSIGNED__') && (
+              <option value="__UNASSIGNED__">
+                No Family ({unassignedFamilyCount.toLocaleString()})
+              </option>
+            )}
           </select>
 
           <select
@@ -1642,6 +1730,9 @@ export const HourlyKanbanReport: React.FC = () => {
                       <th rowSpan={2} className="matrix-sticky-col">
                         Material
                       </th>
+                      <th rowSpan={2} className="family-col-hdr">
+                        Family
+                      </th>
                       {tableHours.map((hour, hIdx) => {
                         const headerLabel =
                           hasMultiDateActive && hour.bucketDate
@@ -1706,6 +1797,13 @@ export const HourlyKanbanReport: React.FC = () => {
                           >
                             {mat.modelNumber}
                           </Link>
+                        </td>
+                        <td className="family-col-cell">
+                          {mat.familyText ? (
+                            <span className="family-badge">{mat.familyText}</span>
+                          ) : (
+                            <span style={{ color: '#94a3b8', fontSize: '11.5px', fontWeight: 600 }}>—</span>
+                          )}
                         </td>
 
                         {tableHours.map((hour, hIdx) => {
@@ -1788,6 +1886,7 @@ export const HourlyKanbanReport: React.FC = () => {
                       <td className="matrix-sticky-col">
                         OVERALL HOURLY TOTAL
                       </td>
+                      <td className="family-col-foot" />
                       {tableHours.map((hour) => (
                         <React.Fragment key={hour.bucketKey}>
                           {renderCountCell(
@@ -1867,6 +1966,7 @@ export const HourlyKanbanReport: React.FC = () => {
                       <td className="matrix-sticky-col">
                         AVG TIME / KANBAN
                       </td>
+                      <td className="family-col-foot avg-foot" />
                       {tableHours.map((hour) => (
                         <React.Fragment key={`avg-${hour.bucketKey}`}>
                           <td style={{ color: hour.inCount > 0 ? '#1d4ed8' : '#cbd5e1' }}>

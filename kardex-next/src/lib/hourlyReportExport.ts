@@ -7,6 +7,7 @@ export interface HourlyExportContext {
   shiftLabel: string;
   searchFilter?: string;
   processFilter?: string;
+  familyFilter?: string;
   operatorFilter?: string;
   binFilter?: string;
 }
@@ -99,9 +100,9 @@ export function buildHourlyExcelWorkbook(
 
   const paceRows = allHours;
 
-  // Material matrix has 1 (Material) + tableHours * 3 (IN/OUT/RTN) + 4 (IN/OUT/RTN/Total) columns.
+  // Material matrix has 1 (Material) + 1 (Family) + tableHours * 3 (IN/OUT/RTN) + 4 (IN/OUT/RTN/Total) columns.
   // Hourly Pace Summary below has 11 columns (A..K). Ensure sheet width accommodates both cleanly.
-  const matrixTotalCols = 1 + tableHours.length * 3 + 4;
+  const matrixTotalCols = 2 + tableHours.length * 3 + 4;
   const totalCols = Math.max(11, matrixTotalCols);
   const lastColIdx = totalCols - 1;
 
@@ -120,6 +121,9 @@ export function buildHourlyExcelWorkbook(
   const filterParts = [
     context.searchFilter ? `Search: ${context.searchFilter}` : null,
     context.processFilter && context.processFilter !== 'ALL' ? `Flow: ${context.processFilter}` : null,
+    context.familyFilter
+      ? `Family: ${context.familyFilter === '__UNASSIGNED__' ? 'No Family' : context.familyFilter}`
+      : null,
     context.operatorFilter ? `Operator: ${context.operatorFilter}` : null,
     context.binFilter ? `Bin: ${context.binFilter}` : null,
   ].filter(Boolean);
@@ -236,11 +240,17 @@ export function buildHourlyExcelWorkbook(
     fill: { fgColor: { rgb: '0F172A' } },
     font: { name: 'Calibri', sz: 10, bold: true, color: { rgb: 'FFFFFF' } },
     alignment: { horizontal: 'left', vertical: 'center', indent: 1 },
-    border: makeBorder('334155', '0F172A', '334155', '94A3B8', 'medium', 'medium'),
+    border: makeBorder('334155', '0F172A', '334155', '475569', 'medium', 'thin'),
+  });
+  writeMergedBlock(ws, hdrTopRow, 1, hdrSubRow, 1, 'FAMILY', {
+    fill: { fgColor: { rgb: '0F172A' } },
+    font: { name: 'Calibri', sz: 10, bold: true, color: { rgb: 'FFFFFF' } },
+    alignment: { horizontal: 'left', vertical: 'center', indent: 1 },
+    border: makeBorder('334155', '0F172A', '475569', '94A3B8', 'medium', 'medium'),
   });
 
   tableHours.forEach((hour, hIdx) => {
-    const cStart = 1 + hIdx * 3;
+    const cStart = 2 + hIdx * 3;
     const cEnd = cStart + 2;
     const hdrBg = hIdx % 2 === 1 ? '1E293B' : '334155';
     const subBg = hIdx % 2 === 1 ? 'F1F5F9' : 'F8FAFC';
@@ -269,7 +279,7 @@ export function buildHourlyExcelWorkbook(
     });
   });
 
-  const totColStart = 1 + tableHours.length * 3;
+  const totColStart = 2 + tableHours.length * 3;
   writeMergedBlock(ws, hdrTopRow, totColStart, hdrTopRow, totColStart + 3, 'OVERALL TOTAL', {
     fill: { fgColor: { rgb: '0F172A' } },
     font: { name: 'Calibri', sz: 10, bold: true, color: { rgb: 'FFFFFF' } },
@@ -340,11 +350,22 @@ export function buildHourlyExcelWorkbook(
         fill: { fgColor: { rgb: rowBg } },
         font: { name: 'Calibri', sz: 10, bold: true, color: { rgb: '1E40AF' } },
         alignment: { horizontal: 'left', vertical: 'center' },
+        border: makeBorder('E2E8F0', 'E2E8F0', 'E2E8F0', 'E2E8F0', 'thin', 'thin'),
+      });
+      writeCell(ws, r, 1, mat.familyText || '—', {
+        fill: { fgColor: { rgb: mat.familyText ? 'F0FDF4' : rowBg } },
+        font: {
+          name: 'Calibri',
+          sz: 9.5,
+          bold: Boolean(mat.familyText),
+          color: { rgb: mat.familyText ? '15803D' : '94A3B8' },
+        },
+        alignment: { horizontal: 'left', vertical: 'center' },
         border: makeBorder('E2E8F0', 'E2E8F0', 'E2E8F0', '94A3B8', 'thin', 'medium'),
       });
 
       tableHours.forEach((hour, hIdx) => {
-        const cStart = 1 + hIdx * 3;
+        const cStart = 2 + hIdx * 3;
         const cell = mat.byHour?.[hour.bucketKey];
         const colBg = hIdx % 2 === 1 ? 'F8FAFC' : rowBg;
 
@@ -372,11 +393,15 @@ export function buildHourlyExcelWorkbook(
   writeCell(ws, footRow, 0, 'OVERALL HOURLY TOTAL', {
     ...footStyleBase,
     alignment: { horizontal: 'left', vertical: 'center' },
+    border: makeBorder('94A3B8', 'CBD5E1', 'E2E8F0', 'E2E8F0', 'thin', 'thin'),
+  });
+  writeCell(ws, footRow, 1, '', {
+    ...footStyleBase,
     border: makeBorder('94A3B8', 'CBD5E1', 'E2E8F0', '94A3B8', 'thin', 'medium'),
   });
 
   tableHours.forEach((hour, hIdx) => {
-    const cStart = 1 + hIdx * 3;
+    const cStart = 2 + hIdx * 3;
     writeCell(ws, footRow, cStart, hour.inCount, {
       ...footStyleBase,
       font: { name: 'Calibri', sz: 10, bold: true, color: { rgb: hour.inCount > 0 ? '1D4ED8' : '94A3B8' } },
@@ -417,11 +442,15 @@ export function buildHourlyExcelWorkbook(
   writeCell(ws, avgFootRow, 0, 'AVG TIME / KANBAN', {
     ...avgFootBase,
     alignment: { horizontal: 'left', vertical: 'center' },
+    border: makeBorder('CBD5E1', '0F172A', 'E2E8F0', 'E2E8F0', 'medium', 'thin'),
+  });
+  writeCell(ws, avgFootRow, 1, '', {
+    ...avgFootBase,
     border: makeBorder('CBD5E1', '0F172A', 'E2E8F0', '94A3B8', 'medium', 'medium'),
   });
 
   tableHours.forEach((hour, hIdx) => {
-    const cStart = 1 + hIdx * 3;
+    const cStart = 2 + hIdx * 3;
     const slotSec = hour.slotDurationSeconds && hour.slotDurationSeconds > 0 ? hour.slotDurationSeconds : 3600;
     const inAvg = hour.avgTimeInSec ?? calcRateAvgSec(slotSec, hour.inCount);
     const outAvg = hour.avgTimeOutSec ?? calcRateAvgSec(slotSec, hour.outCount);
@@ -656,8 +685,8 @@ export function buildHourlyExcelWorkbook(
   writeCell(ws, paceFootRow, 10, avgRate > 0 ? `${avgRate} units/hr` : '—', paceFootBase);
 
   // ── SHEET LAYOUT & SIZING ────────────────────────────────────────────────
-  const cols: Array<{ wch: number }> = [{ wch: 24 }];
-  for (let c = 1; c < totalCols; c++) {
+  const cols: Array<{ wch: number }> = [{ wch: 24 }, { wch: 16 }];
+  for (let c = 2; c < totalCols; c++) {
     cols.push({ wch: c <= 10 ? 10 : 8.5 });
   }
   ws['!cols'] = cols;
@@ -670,8 +699,8 @@ export function buildHourlyExcelWorkbook(
     { hpt: 18 },
     { hpt: 10 },
   ];
-  ws['!freeze'] = { xSplit: 1, ySplit: 0, topLeftCell: 'B1' };
-  ws['!views'] = [{ state: 'frozen', xSplit: 1, ySplit: 0, topLeftCell: 'B1', activePane: 'topRight' }];
+  ws['!freeze'] = { xSplit: 2, ySplit: 0, topLeftCell: 'C1' };
+  ws['!views'] = [{ state: 'frozen', xSplit: 2, ySplit: 0, topLeftCell: 'C1', activePane: 'topRight' }];
 
   const endColLetter = XLSX.utils.encode_col(lastColIdx);
   ws['!ref'] = `A1:${endColLetter}${paceFootRow + 1}`;

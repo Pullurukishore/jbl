@@ -252,6 +252,7 @@ test('fetchGroupedHourlyRows builds safe Postgres DATE_TRUNC + shift SQL with fi
             hourMode: 'shift',
             groupMode: 'timeline',
             modelNumber: 'SFG613',
+            family: 'ADAPTER',
             processType: 'KANBAN-IN',
             operatorId: 'op1',
             huId: 'BIN-00001',
@@ -265,9 +266,22 @@ test('fetchGroupedHourlyRows builds safe Postgres DATE_TRUNC + shift SQL with fi
         assert.match(sql, /TIME '14:15:00' AND .* < TIME '22:15:00'/);
         assert.match(sql, /"kanban_transaction"\."event_type" = 'KANBAN-IN'/);
         assert.match(sql, /"kanban_transaction"\."model_number" ILIKE '%SFG613%'/);
+        assert.match(sql, /UPPER\(TRIM\("kanban_transaction"\."family_text"\)\) = 'ADAPTER'/);
         assert.match(sql, /"kanban_transaction"\."operator_id" ILIKE '%op1%'/);
         assert.match(sql, /"kanban_transaction"\."hu_id" ILIKE '%BIN-00001%'/);
         assert.match(sql, /GROUP BY .* kanban_transaction\.model_number/);
+
+        // Unassigned family filter check
+        const unassignedCtx = buildHourlyWhereOptions({
+            family: '__UNASSIGNED__',
+            timeZone: 'Asia/Kolkata',
+            hourMode: 'clock',
+            groupMode: 'timeline',
+        });
+        await fetchGroupedHourlyRows(unassignedCtx);
+        assert.equal(capturedSqls.length, 2);
+        const unassignedSql = capturedSqls[1];
+        assert.match(unassignedSql, /"kanban_transaction"\."family_text" IS NULL OR TRIM\("kanban_transaction"\."family_text"\) = ''/);
 
         // Regression check for timeofday mode (All / 7d): bucket_key TO_CHAR must also be in GROUP BY
         const todCtx = buildHourlyWhereOptions({
@@ -276,8 +290,8 @@ test('fetchGroupedHourlyRows builds safe Postgres DATE_TRUNC + shift SQL with fi
             groupMode: 'timeofday',
         });
         await fetchGroupedHourlyRows(todCtx);
-        assert.equal(capturedSqls.length, 2);
-        const todSql = capturedSqls[1];
+        assert.equal(capturedSqls.length, 3);
+        const todSql = capturedSqls[2];
         assert.match(todSql, /GROUP BY\s+TO_CHAR\(.*'HH24:MI'\),\s*EXTRACT\(HOUR FROM .*\)::int,\s*EXTRACT\(MINUTE FROM .*\)::int,\s*kanban_transaction\.model_number/);
     } finally {
         db.sequelize.query = originalQuery;
@@ -423,6 +437,9 @@ test('assembleHourlyReportPayload computes weighted avg completion times for com
 });
 
 test('hourly report routes including streaming exports are registered on report router', () => {
+    const hasFamilies = reportRouter.stack.some(
+        (l) => l.route && l.route.path === '/hourly/families' && l.route.methods.get
+    );
     const hasSummary = reportRouter.stack.some(
         (l) => l.route && l.route.path === '/hourly/summary' && l.route.methods.post
     );
@@ -438,11 +455,40 @@ test('hourly report routes including streaming exports are registered on report 
     const hasDownload = reportRouter.stack.some(
         (l) => l.route && l.route.path === '/hourly/download/:downloadId' && l.route.methods.get
     );
+    assert.equal(hasFamilies, true);
     assert.equal(hasSummary, true);
     assert.equal(hasDrilldown, true);
     assert.equal(hasStream, true);
     assert.equal(hasExportSession, true);
     assert.equal(hasDownload, true);
+});
+
+test('getHourlyFamilies returns distinct sorted families and unassigned count', async () => {
+    const origQuery = db.sequelize.query;
+    let callIdx = 0;
+    db.sequelize.query = async () => {
+        callIdx += 1;
+        if (callIdx === 1) {
+            return [[{ family_text: 'ADAPTER' }, { family_text: 'CHARGER' }]];
+        }
+        return [[{ cnt: 7 }]];
+    };
+
+    let statusCode = 200;
+    let payload = null;
+    const res = {
+        status(c) { statusCode = c; return this; },
+        json(p) { payload = p; return this; },
+    };
+
+    try {
+        await hourlyController.getHourlyFamilies({}, res);
+        assert.equal(statusCode, 200);
+        assert.deepEqual(payload.families, ['ADAPTER', 'CHARGER']);
+        assert.equal(payload.unassignedCount, 7);
+    } finally {
+        db.sequelize.query = origQuery;
+    }
 });
 
 test('hourly export session validates user ownership and returns 404 for unknown token', async () => {

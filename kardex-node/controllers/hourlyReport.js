@@ -10,6 +10,7 @@ const {
     awaitKanbanBackfillWithinBudget,
     normalizeKanbanEventType,
 } = require('../utils/kanbanTransaction');
+const { exactCaseInsensitiveWhere } = require('../utils/sqlSecurity');
 const {
     SHIFT_WINDOWS,
     normalizeShift,
@@ -224,6 +225,7 @@ function buildHourlyWhereOptions(body = {}) {
         hourMode = 'clock',
         groupMode = 'timeline',
         modelNumber = '',
+        family = '',
         processType = 'ALL',
         operatorId = '',
         huId = '',
@@ -270,6 +272,22 @@ function buildHourlyWhereOptions(body = {}) {
     // 4. Model Number filter
     if (modelNumber && String(modelNumber).trim() !== '') {
         whereClause.model_number = { [likeOp]: `%${String(modelNumber).trim()}%` };
+    }
+
+    // 4b. Family filter
+    if (family && String(family).trim() !== '' && String(family).trim().toUpperCase() !== 'ALL') {
+        const rawFamily = String(family).trim();
+        const upperFamily = rawFamily.toUpperCase();
+        if (upperFamily === '__UNASSIGNED__' || upperFamily === 'UNASSIGNED' || upperFamily === 'NO FAMILY') {
+            andClauses.push({
+                [Op.or]: [
+                    { family_text: { [Op.is]: null } },
+                    db.sequelize.where(db.sequelize.fn('TRIM', db.sequelize.col('kanban_transaction.family_text')), ''),
+                ],
+            });
+        } else {
+            andClauses.push(exactCaseInsensitiveWhere(db.sequelize, 'kanban_transaction.family_text', rawFamily));
+        }
     }
 
     // 5. Operator filter
@@ -1122,6 +1140,56 @@ function buildBucketKeyCondition(bucketKey, { timeZone = 'Asia/Kolkata', hourMod
         },
     };
 }
+
+/**
+ * GET /api/report/hourly/families
+ * Returns distinct non-empty family_text values from kanban_transaction plus unassigned count.
+ */
+exports.getHourlyFamilies = asyncHandler(async (req, res) => {
+    try {
+        const dialect = db.sequelize.getDialect();
+        if (dialect === 'postgres') {
+            const [familyRows] = await db.sequelize.query(`
+                SELECT MIN(TRIM(family_text)) AS family_text
+                FROM "kanban_transaction"
+                WHERE family_text IS NOT NULL AND TRIM(family_text) <> ''
+                GROUP BY LOWER(TRIM(family_text))
+                ORDER BY LOWER(TRIM(family_text)) ASC
+            `);
+            const [unassignedRows] = await db.sequelize.query(`
+                SELECT COUNT(*)::int AS cnt
+                FROM "kanban_transaction"
+                WHERE family_text IS NULL OR TRIM(family_text) = ''
+            `);
+            const families = (familyRows || []).map((r) => r.family_text).filter(Boolean);
+            const unassignedCount = Number(unassignedRows?.[0]?.cnt || 0);
+            return res.status(200).json({ families, unassignedCount });
+        }
+
+        const rows = await db.kanban_transaction.findAll({
+            attributes: ['family_text'],
+            raw: true,
+        });
+        const familyMap = new Map();
+        let unassignedCount = 0;
+        for (const r of rows || []) {
+            const trimmed = r.family_text ? String(r.family_text).trim() : '';
+            if (!trimmed) {
+                unassignedCount += 1;
+            } else {
+                const key = trimmed.toLowerCase();
+                if (!familyMap.has(key)) familyMap.set(key, trimmed);
+            }
+        }
+        const families = Array.from(familyMap.values()).sort((a, b) =>
+            a.localeCompare(b, undefined, { sensitivity: 'base' })
+        );
+        return res.status(200).json({ families, unassignedCount });
+    } catch (err) {
+        console.error('getHourlyFamilies error:', err);
+        return res.status(200).json({ families: [], unassignedCount: 0 });
+    }
+});
 
 /**
  * POST /api/report/hourly/summary

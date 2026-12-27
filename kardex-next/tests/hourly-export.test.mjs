@@ -164,12 +164,14 @@ test('buildHourlyExcelWorkbook mirrors page KPI cards, Material Matrix, and Hour
   const { workbook, fileName } = buildHourlyExcelWorkbook(report, {
     dateLabel: '2026-12-25',
     shiftLabel: 'All Shifts',
+    familyFilter: 'ADAPTER',
   });
 
   assert.match(fileName, /^JBL_Kardex_Hourly_Kanban_Report_\d{8}_\d{4}\.xlsx$/);
   assert.deepEqual(workbook.SheetNames, ['Hourly Kanban Report']);
   const ws = workbook.Sheets['Hourly Kanban Report'];
   assert.equal(ws['A1'].v, 'JABIL KARDEX — HOURLY KANBAN REPORT');
+  assert.match(String(ws['A2'].v), /Family: ADAPTER/);
   assert.equal(String(ws['A2'].v).includes('Timezone:'), false);
   assert.equal(String(ws['A2'].v).includes('Asia/Kolkata'), false);
   assert.match(String(ws['A4'].v), /^KANBAN IN/);
@@ -178,6 +180,8 @@ test('buildHourlyExcelWorkbook mirrors page KPI cards, Material Matrix, and Hour
   assert.equal(ws['I4'].v, 'OVERALL TOTAL');
   assert.match(String(ws['A8'].v), /^MATERIAL-WISE HOURLY BREAKDOWN/);
   assert.equal(ws['A9'].v, 'MATERIAL');
+  assert.equal(ws['B9'].v, 'FAMILY');
+  assert.equal(ws['B11'].v, 'ADAPTER');
   assert.equal(ws['A15'].v, 'OVERALL HOURLY TOTAL');
   assert.equal(ws['A16'].v, 'AVG TIME / KANBAN');
   assert.match(String(ws['A18'].v), /^HOURLY PACE SUMMARY/);
@@ -245,8 +249,8 @@ test('serialized hourly XLSX emits valid OOXML column-freeze pane and zero custo
   const sheetXml = zipFiles['xl/worksheets/sheet1.xml'];
   const stylesXml = zipFiles['xl/styles.xml'];
 
-  assert.ok(sheetXml.includes('<pane xSplit="1" topLeftCell="B1" activePane="topRight" state="frozen"/>'));
-  assert.equal(sheetXml.includes('ySplit="1" topLeftCell="B1"'), false);
+  assert.ok(sheetXml.includes('<pane xSplit="2" topLeftCell="C1" activePane="topRight" state="frozen"/>'));
+  assert.equal(sheetXml.includes('ySplit="1" topLeftCell="C1"'), false);
   assert.ok(stylesXml.includes('<numFmts count="0"/>'));
 
   // Ensure standard row-freeze sheets (e.g. Inventory export) continue emitting valid ySplit panes
