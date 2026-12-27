@@ -1352,13 +1352,18 @@ exports.sendToKardex = asyncHandler(async (req, res) => {
     const uploadFilePath = path.join(uploadDir, fileName);
     fs.writeFileSync(uploadFilePath, fileContent, 'ascii');
 
-    // Also write to configured network drive path if available (with fallback protection)
+    // Write to configured Kardex PPS path if set; fail the dispatch if the shared drop fails so UI does not show false success
     if (process.env.Put_Text_File_Path) {
         try {
             fs.mkdirSync(process.env.Put_Text_File_Path, { recursive: true });
             fs.writeFileSync(path.join(process.env.Put_Text_File_Path, fileName), fileContent, 'ascii');
         } catch (netErr) {
-            console.warn(`[KARDEX] Could not write to network Put_Text_File_Path: ${netErr.message}. Local copy preserved.`);
+            console.error(`[KARDEX] Failed to write PUT order to Put_Text_File_Path: ${netErr.message}`);
+            await hu.update({ transaction_status: 'FAILED' }).catch(() => { });
+            return res.status(502).json({
+                error: `Failed to write PUT order to Kardex path (${process.env.Put_Text_File_Path}): ${netErr.message}`,
+                transaction_status: 'FAILED',
+            });
         }
     }
     const fileStats = fs.statSync(uploadFilePath);
@@ -1379,12 +1384,12 @@ exports.sendToKardex = asyncHandler(async (req, res) => {
         put_order_seq: nextSeq
     });
 
-    // Update all associated put records for this HU
+    // Update all associated active put records for this HU
     const compartmentIds = occupiedCompartments.map(c => c.id);
     if (compartmentIds.length > 0) {
         await db.put.update(
             { text_file_downloaded: false, text_file_id: fileRecord.id },
-            { where: { compartment_id: { [Op.in]: compartmentIds } } }
+            { where: { compartment_id: { [Op.in]: compartmentIds }, pick_id: null } }
         );
     }
 
@@ -2433,20 +2438,6 @@ exports.pickScanGet = asyncHandler(async (req, res) => {
 
         const newHuStatus = await recalcHUStatus(hu.id);
 
-        await recordKanbanTransaction({
-            event_type: testProcess,
-            event_at: putRecord?.scanned_at || new Date(),
-            serial_number: serialNumber,
-            model_number: modelNumber,
-            revision: putRecord?.revision || boardMeta.revision || null,
-            batch_id: putRecord?.batch_id || boardMeta.batch_id || null,
-            family_text: putRecord?.family_text || boardMeta.family_text || null,
-            hu_id: hu.hu_id,
-            compartment_number: compartment.compartment_number,
-            operator_id: req.user?.user_id || (req.user?.id ? String(req.user.id) : 'SYSTEM'),
-            put_id: putRecord?.id || null,
-            source_flow: 'HU_SCAN',
-        });
         const remainingOccupied = await db.compartment.count({
             where: { handling_unit_id: hu.id, status: 'OCCUPIED' }
         });

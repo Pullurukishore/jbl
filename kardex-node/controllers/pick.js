@@ -506,6 +506,7 @@ exports.createPick = asyncHandler(async (req, res) => {
 
         // Update Board History for all verified units
         let updatedEntries = [];
+        const failedBoardUpdates = [];
         for (let i = 0; i < validSerialNumbers.length; i++) {
             const putEntry = validSerialNumbers[i];
             safeWriteSSE(res, {
@@ -526,11 +527,32 @@ exports.createPick = asyncHandler(async (req, res) => {
                 result: 'P'
             });
 
-            if (!updateResponse?.isError) {
+            const updateFailed =
+                Boolean(updateResponse?.isError) ||
+                (typeof updateResponse === 'string' && updateResponse.toLowerCase() !== 'pass');
+
+            if (!updateFailed) {
                 updatedEntries.push(putEntry);
             } else {
-                console.warn(`Board history update note for serial ${putEntry.serial_number}:`, updateResponse?.error || updateResponse);
-                updatedEntries.push(putEntry);
+                const reason = updateResponse?.error?.message || (typeof updateResponse === 'string' ? updateResponse : 'Board History Update Failed.');
+                failedBoardUpdates.push({ putEntry, reason });
+                if (updatedEntries.length === 0) {
+                    logs.push(await createAndSendLog({
+                        entity_number: putEntry.serial_number,
+                        activity: 'CHECK_STATUS',
+                        status: 'FAILED',
+                        message: `MES Kanban-Out update failed for serial ${putEntry.serial_number}: ${reason}`,
+                        ...entryBinSlot(putEntry, targetHuId, targetCompartmentNumber),
+                        logged_by: req.user?.id,
+                        log_type: 'PICK_PROCESS',
+                        user_first_name: req.user?.first_name,
+                        user_last_name: req.user?.last_name,
+                        user_id: req.user?.user_id,
+                        process_id
+                    }, res));
+                    return res.end();
+                }
+                break;
             }
         }
 
@@ -539,25 +561,27 @@ exports.createPick = asyncHandler(async (req, res) => {
             ? ` (HOLD serials allowed: ${pickedHoldEntries.map((e) => `${e.serial_number}${holdMetaByPutId.get(e.id)?.holdReason ? `: ${holdMetaByPutId.get(e.id).holdReason}` : ''}`).join('; ')})`
             : '';
 
-        logs.push(await createAndSendLog({
-            entity_number: resolvedModelNumber,
-            activity: 'CHECK_STATUS',
-            status: 'SUCCESS',
-            message: `MES Kanban board history updated for all ${updatedEntries.length} serial numbers.${holdSummarySuffix}`,
-            ...(pickedHoldEntries.length > 0 ? {
-                is_hold: true,
-                hold_reason: holdMetaByPutId.get(pickedHoldEntries[0].id)?.holdReason || null,
-                hold_source: holdMetaByPutId.get(pickedHoldEntries[0].id)?.holdSource || null,
-                hold_type: holdMetaByPutId.get(pickedHoldEntries[0].id)?.holdType || null,
-            } : {}),
-            logged_by: req.user?.id,
-            log_type: 'PICK_PROCESS',
-            user_first_name: req.user?.first_name,
-            user_last_name: req.user?.last_name,
-            user_id: req.user?.user_id,
-            process_id
-        }, res));
-        activeProgressStep++;
+        if (failedBoardUpdates.length === 0) {
+            logs.push(await createAndSendLog({
+                entity_number: resolvedModelNumber,
+                activity: 'CHECK_STATUS',
+                status: 'SUCCESS',
+                message: `MES Kanban board history updated for all ${updatedEntries.length} serial numbers.${holdSummarySuffix}`,
+                ...(pickedHoldEntries.length > 0 ? {
+                    is_hold: true,
+                    hold_reason: holdMetaByPutId.get(pickedHoldEntries[0].id)?.holdReason || null,
+                    hold_source: holdMetaByPutId.get(pickedHoldEntries[0].id)?.holdSource || null,
+                    hold_type: holdMetaByPutId.get(pickedHoldEntries[0].id)?.holdType || null,
+                } : {}),
+                logged_by: req.user?.id,
+                log_type: 'PICK_PROCESS',
+                user_first_name: req.user?.first_name,
+                user_last_name: req.user?.last_name,
+                user_id: req.user?.user_id,
+                process_id
+            }, res));
+            activeProgressStep++;
+        }
 
         const finalActivity = skipFile ? 'PICK_COMPLETED' : 'FILE_GENERATED';
         const pickedCompartmentNumbers = updatedEntries
@@ -622,6 +646,7 @@ exports.createPick = asyncHandler(async (req, res) => {
         }
 
         const entryIds = updatedEntries.map(e => e.id);
+        let latestHuStatus = null;
         const savedPickEntry = await db.sequelize.transaction(async (transaction) => {
             if (entryIds.length > 0) {
                 const availableCount = await db.put.count({
@@ -636,7 +661,7 @@ exports.createPick = asyncHandler(async (req, res) => {
             const createdPick = await db.pick.create(
                 {
                     model_number: resolvedModelNumber,
-                    quantity: quantity,
+                    quantity: updatedEntries.length,
                     process_status: pickProcessStep,
                     entered_by: req.user?.id || 'SYSTEM',
                     text_file_id: newFile ? newFile.id : null
@@ -656,6 +681,47 @@ exports.createPick = asyncHandler(async (req, res) => {
                 );
                 if (claimedRows < entryIds.length) {
                     throw new Error('Concurrent pick conflict: serial was just picked by another operator.');
+                }
+
+                const compartmentIds = updatedEntries.map(pt => pt.compartment_id).filter(Boolean);
+                if (compartmentIds.length > 0) {
+                    await db.compartment.update(
+                        { status: 'EMPTY', serial_number: null, material_name: null, allocated_at: null, allocated_by: null },
+                        { where: { id: compartmentIds }, transaction }
+                    );
+                }
+
+                const affectedHUIds = Array.from(new Set(updatedEntries.map(pt => pt.handling_unit_id).filter(Boolean)));
+                if (affectedHUIds.length > 0) {
+                    const allComps = await db.compartment.findAll({
+                        where: { handling_unit_id: affectedHUIds },
+                        transaction
+                    });
+                    const compsByHu = new Map();
+                    for (const comp of allComps) {
+                        if (!compsByHu.has(comp.handling_unit_id)) compsByHu.set(comp.handling_unit_id, []);
+                        compsByHu.get(comp.handling_unit_id).push(comp);
+                    }
+                    const huIdsByStatus = { EMPTY: [], FULL: [], PARTIALLY_FILLED: [] };
+                    for (const [, compartments] of compsByHu.entries()) {
+                        if (compartments.length > 0) {
+                            const allEmpty = compartments.every(c => c.status === 'EMPTY');
+                            const allOccupied = compartments.every(c => c.status === 'OCCUPIED');
+                            const nextStatus = allEmpty ? 'EMPTY' : (allOccupied ? 'FULL' : 'PARTIALLY_FILLED');
+                            huIdsByStatus[nextStatus].push(compartments[0].handling_unit_id);
+                            latestHuStatus = nextStatus;
+                        }
+                    }
+                    for (const [nextStatus, ids] of Object.entries(huIdsByStatus)) {
+                        if (ids.length > 0) {
+                            const updatePayload = {
+                                hu_status: nextStatus,
+                                last_transaction: 'MATERIAL_PICK',
+                                ...(nextStatus === 'EMPTY' ? { storage_status: 'OUTSIDE_KARDEX' } : {})
+                            };
+                            await db.handling_unit.update(updatePayload, { where: { id: ids }, transaction });
+                        }
+                    }
                 }
             }
 
@@ -681,53 +747,24 @@ exports.createPick = asyncHandler(async (req, res) => {
             }))
         );
 
-        let latestHuStatus = null;
-
-        // Clear Handling Unit compartments for picked items
-        if (updatedEntries.length > 0) {
-
-            // If any picked items were stored in Handling Unit compartments, clear them
-            try {
-                const compartmentIds = updatedEntries.map(pt => pt.compartment_id).filter(Boolean);
-                if (compartmentIds.length > 0) {
-                    await db.compartment.update(
-                        { status: 'EMPTY', serial_number: null, material_name: null, allocated_at: null, allocated_by: null },
-                        { where: { id: compartmentIds } }
-                    );
-                }
-
-                const affectedHUIds = Array.from(new Set(updatedEntries.map(pt => pt.handling_unit_id).filter(Boolean)));
-                if (affectedHUIds.length > 0) {
-                    const allComps = await db.compartment.findAll({ where: { handling_unit_id: affectedHUIds } });
-                    const compsByHu = new Map();
-                    for (const comp of allComps) {
-                        if (!compsByHu.has(comp.handling_unit_id)) compsByHu.set(comp.handling_unit_id, []);
-                        compsByHu.get(comp.handling_unit_id).push(comp);
-                    }
-                    const huIdsByStatus = { EMPTY: [], FULL: [], PARTIALLY_FILLED: [] };
-                    for (const [, compartments] of compsByHu.entries()) {
-                        if (compartments.length > 0) {
-                            const allEmpty = compartments.every(c => c.status === 'EMPTY');
-                            const allOccupied = compartments.every(c => c.status === 'OCCUPIED');
-                            const nextStatus = allEmpty ? 'EMPTY' : (allOccupied ? 'FULL' : 'PARTIALLY_FILLED');
-                            huIdsByStatus[nextStatus].push(compartments[0].handling_unit_id);
-                            latestHuStatus = nextStatus;
-                        }
-                    }
-                    for (const [nextStatus, ids] of Object.entries(huIdsByStatus)) {
-                        if (ids.length > 0) {
-                            const updatePayload = {
-                                hu_status: nextStatus,
-                                last_transaction: 'MATERIAL_PICK',
-                                ...(nextStatus === 'EMPTY' ? { storage_status: 'OUTSIDE_KARDEX' } : {})
-                            };
-                            await db.handling_unit.update(updatePayload, { where: { id: ids } });
-                        }
-                    }
-                }
-            } catch (huErr) {
-                console.error('Error clearing HU compartments on pick:', huErr);
-            }
+        if (failedBoardUpdates.length > 0) {
+            const firstFail = failedBoardUpdates[0];
+            logs.push(await createAndSendLog({
+                entity_number: firstFail.putEntry.serial_number,
+                activity: 'CHECK_STATUS',
+                status: 'FAILED',
+                message: `Partial pick saved (${updatedEntries.length}/${quantity}); MES Kanban-Out failed on ${firstFail.putEntry.serial_number}: ${firstFail.reason}`,
+                ...entryBinSlot(firstFail.putEntry, targetHuId, targetCompartmentNumber),
+                pick_id: savedPickEntry.id,
+                logged_by: req.user?.id,
+                log_type: 'PICK_PROCESS',
+                user_first_name: req.user?.first_name,
+                user_last_name: req.user?.last_name,
+                user_id: req.user?.user_id,
+                process_id
+            }, res));
+            await savedPickEntry.setLogs(logs);
+            return res.end();
         }
 
         logs.push(await createAndSendLog({

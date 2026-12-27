@@ -408,60 +408,97 @@ function resolveHoldRecords(rawEntries, sourceFileName) {
     };
 }
 
-async function parseHoldXlsxBuffer(buffer, sourceFileName) {
-    const reader = new ExcelJS.stream.xlsx.WorkbookReader(Readable.from(buffer), {
-        entries: 'emit',
-        worksheets: 'emit',
-        sharedStrings: 'cache',
-        styles: 'ignore',
-    });
-
+function createWorksheetScanner() {
     let foundValidHeaders = false;
     let totalDataRows = 0;
     let rawEntries = [];
 
-    for await (const worksheet of reader) {
-        let cols = null;
-        let accumulator = null;
-        let rowCounter = 0;
+    return {
+        async scanAsyncRows(rowAsyncIterable) {
+            let cols = null;
+            let accumulator = null;
+            let rowCounter = 0;
 
-        for await (const row of worksheet) {
-            rowCounter += 1;
-            const values = Array.isArray(row.values) ? row.values : [];
+            for await (const row of rowAsyncIterable) {
+                rowCounter += 1;
+                const rowIdx = Number(row?.number) || rowCounter;
+                const values = Array.isArray(row?.values) ? row.values : [];
 
-            if (!cols) {
-                if (rowCounter <= 35) {
-                    const detected = detectColumnIndices(values);
-                    if (detected) {
-                        cols = detected;
-                        foundValidHeaders = true;
-                        accumulator = createRowBlockAccumulator(cols);
+                if (!cols) {
+                    if (rowIdx <= 35) {
+                        const detected = detectColumnIndices(values);
+                        if (detected) {
+                            cols = detected;
+                            foundValidHeaders = true;
+                            accumulator = createRowBlockAccumulator(cols);
+                        }
                     }
+                    continue;
                 }
-                continue;
+
+                accumulator.pushRow(values, rowIdx);
             }
 
-            accumulator.pushRow(values, rowCounter);
-        }
-
-        // Stop after the first worksheet that contained valid hold headers
-        if (cols && accumulator) {
-            const finalized = accumulator.finalize();
-            totalDataRows = finalized.totalDataRows;
-            rawEntries = finalized.rawEntries;
-            break;
-        }
-    }
-
-    if (!foundValidHeaders) {
-        throw new Error(`Valid Hold header columns (Serial Number, Hold Action/Status) were not found in ${sourceFileName}`);
-    }
-
-    const resolved = resolveHoldRecords(rawEntries, sourceFileName);
-    return {
-        totalExcelRows: totalDataRows,
-        ...resolved,
+            if (cols && accumulator) {
+                const finalized = accumulator.finalize();
+                totalDataRows = finalized.totalDataRows;
+                rawEntries = finalized.rawEntries;
+                return true;
+            }
+            return false;
+        },
+        getResult(sourceFileName) {
+            if (!foundValidHeaders) {
+                throw new Error(`Valid Hold header columns (Serial Number, Hold Action/Status) were not found in ${sourceFileName}`);
+            }
+            const resolved = resolveHoldRecords(rawEntries, sourceFileName);
+            return {
+                totalExcelRows: totalDataRows,
+                ...resolved,
+            };
+        },
     };
+}
+
+async function parseHoldXlsxBuffer(buffer, sourceFileName) {
+    const scanner = createWorksheetScanner();
+
+    try {
+        const reader = new ExcelJS.stream.xlsx.WorkbookReader(Readable.from(buffer), {
+            entries: 'emit',
+            worksheets: 'emit',
+            sharedStrings: 'cache',
+            styles: 'ignore',
+        });
+
+        for await (const worksheet of reader) {
+            const matched = await scanner.scanAsyncRows(worksheet);
+            if (matched) break;
+        }
+    } catch (streamErr) {
+        // ExcelJS WorkbookReader crashes when xl/worksheets/sheet*.xml appears before xl/workbook.xml in the ZIP archive
+        const msg = String(streamErr?.message || '');
+        if (!msg.includes("reading 'sheets'") && !msg.includes('sheets')) {
+            throw streamErr;
+        }
+
+        const fallbackScanner = createWorksheetScanner();
+        const workbook = new ExcelJS.Workbook();
+        await workbook.xlsx.load(buffer);
+
+        for (const worksheet of workbook.worksheets) {
+            const rows = [];
+            worksheet.eachRow({ includeEmpty: false }, (row) => {
+                rows.push({ number: row.number, values: row.values });
+            });
+            const matched = await fallbackScanner.scanAsyncRows(rows);
+            if (matched) break;
+        }
+
+        return fallbackScanner.getResult(sourceFileName);
+    }
+
+    return scanner.getResult(sourceFileName);
 }
 
 function parseHoldCsvText(csvText, sourceFileName) {
