@@ -11,7 +11,9 @@
         "clean-data:all": "node scripts/clean-all-data.js --all --seed-admin",
         "create:bin": "node scripts/create-30-compartments.js",
         "seed-admin": "node scripts/seed-admin.js",
-        "backup:db": "node -e \"require('./scheduler/db_backup').executeBackup()\""
+        "backup:db": "node -e \"require('./scheduler/db_backup').executeBackup()\"",
+        "archive:logs": "node scripts/archive-logs.js",
+        "archive:logs:dry-run": "node scripts/archive-logs.js --dry-run"
     },
     "author": "Mayur Parve (mayur.parve@autoflowtech.com)",
     "license": "ISC",

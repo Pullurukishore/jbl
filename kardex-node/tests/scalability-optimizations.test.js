@@ -342,3 +342,96 @@ test('dashboard clearDashboardCountsCache clears cleanly without error', () => {
     assert.equal(typeof dashboardController._internals?.clearDashboardCountsCache, 'function');
     dashboardController._internals.clearDashboardCountsCache();
 });
+
+test('getAgingStats uses single-pass SUM(CASE) query and preserves exact response shape', async () => {
+    const origQuery = db.sequelize.query;
+    const origFindOne = db.put.findOne;
+    const origCount = db.put.count;
+
+    let queryCalls = 0;
+    let countCalls = 0;
+    let capturedSql = '';
+
+    db.sequelize.query = async (sql, opts) => {
+        queryCalls += 1;
+        capturedSql = sql;
+        assert.ok(opts?.replacements?.d7 instanceof Date);
+        assert.ok(opts?.replacements?.h72 instanceof Date);
+        return [{
+            totalActive: '120',
+            totalAvailable: '100',
+            totalHold: '20',
+            totalPicked: '500',
+            bucket0to7: '40',
+            bucket8to15: '30',
+            bucket16to30: '25',
+            bucket31to60: '15',
+            bucket60plus: '10',
+            totalKanbanActive: '80',
+            kanbanReturnsActive: '5',
+            kanbanSlaNormal: '50',
+            kanbanSlaAttention: '15',
+            kanbanSlaWarning: '10',
+            kanbanSlaOverdue: '5',
+        }];
+    };
+    db.put.count = async () => {
+        countCalls += 1;
+        return 0;
+    };
+    db.put.findOne = async (opts) => {
+        if (opts?.where?.process_status) {
+            return {
+                id: 2,
+                serial_number: 'SN-K1',
+                model_number: 'M1',
+                scanned_at: new Date(Date.now() - 10 * 60 * 60 * 1000),
+                process_status: 'KANBAN-IN',
+            };
+        }
+        return {
+            id: 1,
+            serial_number: 'SN-A1',
+            model_number: 'M1',
+            scanned_at: new Date(Date.now() - 48 * 60 * 60 * 1000),
+        };
+    };
+
+    try {
+        const res = createMockRes();
+        await reportController.getAgingStats({}, res, () => {});
+        assert.equal(res.statusCode, 200);
+        assert.equal(queryCalls, 1);
+        assert.equal(countCalls, 0);
+        assert.match(capturedSql, /COALESCE\(SUM\(CASE WHEN/);
+        assert.equal(res.body.inventory.totalActive, 120);
+        assert.equal(res.body.inventory.totalAvailable, 100);
+        assert.equal(res.body.inventory.totalHold, 20);
+        assert.equal(res.body.inventory.totalPicked, 500);
+        assert.deepEqual(res.body.inventory.buckets, {
+            '0-7': 40,
+            '8-15': 30,
+            '16-30': 25,
+            '31-60': 15,
+            '60+': 10,
+        });
+        assert.equal(res.body.inventory.oldestUnit.serial_number, 'SN-A1');
+        assert.equal(res.body.kanban.totalActive, 80);
+        assert.equal(res.body.kanban.returnsCount, 5);
+        assert.deepEqual(res.body.kanban.sla, {
+            normal: 50,
+            attention: 15,
+            warning: 10,
+            overdue: 5,
+        });
+        assert.equal(res.body.kanban.oldestUnit.serial_number, 'SN-K1');
+        assert.equal(typeof reportController._internals?.clearAgingStatsCache, 'function');
+        assert.equal(typeof materialController._internals?.clearMaterialStatsCache, 'function');
+        reportController._internals.clearAgingStatsCache();
+        materialController._internals.clearMaterialStatsCache();
+    } finally {
+        db.sequelize.query = origQuery;
+        db.put.findOne = origFindOne;
+        db.put.count = origCount;
+    }
+});

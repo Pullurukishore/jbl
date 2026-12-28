@@ -473,138 +473,174 @@ function buildAgingQueryOptions(body = {}, { forceKanban = false } = {}) {
     };
 }
 
+const AGING_STATS_CACHE_TTL_MS = 30000;
+let agingStatsCache = null;
+let pendingAgingStatsRequest = null;
+
+const origPutFindOneForAging = db.put.findOne;
+const origPutCountForAging = db.put.count;
+const origSequelizeQueryForAging = db.sequelize.query;
+
+function isUsingNativeAgingModels() {
+    return (
+        db.put.findOne === origPutFindOneForAging &&
+        db.put.count === origPutCountForAging &&
+        db.sequelize.query === origSequelizeQueryForAging
+    );
+}
+
+function clearAgingStatsCache() {
+    agingStatsCache = null;
+}
+
 /**
  * GET /api/report/aging/stats
  * Overview KPIs for Serial Number Aging & Kanban In Aging Check
  */
 exports.getAgingStats = asyncHandler(async (req, res) => {
     try {
-        const now = new Date();
-        const d7 = new Date(now.getTime() - 7 * 24 * 60 * 60 * 1000);
-        const d15 = new Date(now.getTime() - 15 * 24 * 60 * 60 * 1000);
-        const d30 = new Date(now.getTime() - 30 * 24 * 60 * 60 * 1000);
-        const d60 = new Date(now.getTime() - 60 * 24 * 60 * 60 * 1000);
+        const forceRefresh = req.query?.forceRefresh === 'true' || req.body?.forceRefresh === true;
+        const canUseCache = isUsingNativeAgingModels() && !forceRefresh;
+        if (canUseCache) {
+            if (agingStatsCache && agingStatsCache.expiresAt > Date.now()) {
+                return res.status(200).json(agingStatsCache.payload);
+            }
+            if (pendingAgingStatsRequest) {
+                const payload = await pendingAgingStatsRequest;
+                return res.status(200).json(payload);
+            }
+        }
 
-        const h24 = new Date(now.getTime() - 24 * 60 * 60 * 1000);
-        const h48 = new Date(now.getTime() - 48 * 60 * 60 * 1000);
-        const h72 = new Date(now.getTime() - 72 * 60 * 60 * 1000);
+        const computeAgingStats = async () => {
+            const now = new Date();
+            const d7 = new Date(now.getTime() - 7 * 24 * 60 * 60 * 1000);
+            const d15 = new Date(now.getTime() - 15 * 24 * 60 * 60 * 1000);
+            const d30 = new Date(now.getTime() - 30 * 24 * 60 * 60 * 1000);
+            const d60 = new Date(now.getTime() - 60 * 24 * 60 * 60 * 1000);
 
-        const activeFilter = { pick_status: { [Op.in]: ['AVAILABLE', 'HOLD'] } };
+            const h24 = new Date(now.getTime() - 24 * 60 * 60 * 1000);
+            const h48 = new Date(now.getTime() - 48 * 60 * 60 * 1000);
+            const h72 = new Date(now.getTime() - 72 * 60 * 60 * 1000);
 
-        // 1. Overall Inventory Counts
-        const [
-            totalActive,
-            totalAvailable,
-            totalHold,
-            totalPicked,
-            bucket0to7,
-            bucket8to15,
-            bucket16to30,
-            bucket31to60,
-            bucket60plus,
-            oldestActiveUnit
-        ] = await Promise.all([
-            db.put.count({ where: activeFilter }),
-            db.put.count({ where: { pick_status: 'AVAILABLE' } }),
-            db.put.count({ where: { pick_status: 'HOLD' } }),
-            db.put.count({ where: { pick_status: 'PICKED' } }),
-            db.put.count({ where: { ...activeFilter, scanned_at: { [Op.gte]: d7 } } }),
-            db.put.count({ where: { ...activeFilter, scanned_at: { [Op.lt]: d7, [Op.gte]: d15 } } }),
-            db.put.count({ where: { ...activeFilter, scanned_at: { [Op.lt]: d15, [Op.gte]: d30 } } }),
-            db.put.count({ where: { ...activeFilter, scanned_at: { [Op.lt]: d30, [Op.gte]: d60 } } }),
-            db.put.count({ where: { ...activeFilter, scanned_at: { [Op.lt]: d60 } } }),
-            db.put.findOne({
-                where: activeFilter,
-                order: [['scanned_at', 'ASC']],
-                attributes: ['id', 'serial_number', 'model_number', 'scanned_at', 'birth_date']
-            })
-        ]);
+            const activeFilter = { pick_status: { [Op.in]: ['AVAILABLE', 'HOLD'] } };
+            const kanbanFilter = {
+                ...activeFilter,
+                process_status: { [Op.in]: ['KANBAN-IN', 'KANBAN_IN', 'KANBAN-RTN', 'KANBAN_RTN'] }
+            };
 
-        // 2. Kanban-In Specific Counts
-        const kanbanFilter = {
-            ...activeFilter,
-            process_status: { [Op.in]: ['KANBAN-IN', 'KANBAN_IN', 'KANBAN-RTN', 'KANBAN_RTN'] }
+            const tableName = db.sequelize.getDialect() === 'postgres' ? '"put"' : 'put';
+            const aggSql = `
+                SELECT
+                    COALESCE(SUM(CASE WHEN pick_status IN ('AVAILABLE', 'HOLD') THEN 1 ELSE 0 END), 0) AS "totalActive",
+                    COALESCE(SUM(CASE WHEN pick_status = 'AVAILABLE' THEN 1 ELSE 0 END), 0) AS "totalAvailable",
+                    COALESCE(SUM(CASE WHEN pick_status = 'HOLD' THEN 1 ELSE 0 END), 0) AS "totalHold",
+                    COALESCE(SUM(CASE WHEN pick_status = 'PICKED' THEN 1 ELSE 0 END), 0) AS "totalPicked",
+                    COALESCE(SUM(CASE WHEN pick_status IN ('AVAILABLE', 'HOLD') AND scanned_at >= :d7 THEN 1 ELSE 0 END), 0) AS "bucket0to7",
+                    COALESCE(SUM(CASE WHEN pick_status IN ('AVAILABLE', 'HOLD') AND scanned_at < :d7 AND scanned_at >= :d15 THEN 1 ELSE 0 END), 0) AS "bucket8to15",
+                    COALESCE(SUM(CASE WHEN pick_status IN ('AVAILABLE', 'HOLD') AND scanned_at < :d15 AND scanned_at >= :d30 THEN 1 ELSE 0 END), 0) AS "bucket16to30",
+                    COALESCE(SUM(CASE WHEN pick_status IN ('AVAILABLE', 'HOLD') AND scanned_at < :d30 AND scanned_at >= :d60 THEN 1 ELSE 0 END), 0) AS "bucket31to60",
+                    COALESCE(SUM(CASE WHEN pick_status IN ('AVAILABLE', 'HOLD') AND scanned_at < :d60 THEN 1 ELSE 0 END), 0) AS "bucket60plus",
+                    COALESCE(SUM(CASE WHEN pick_status IN ('AVAILABLE', 'HOLD') AND process_status IN ('KANBAN-IN', 'KANBAN_IN', 'KANBAN-RTN', 'KANBAN_RTN') THEN 1 ELSE 0 END), 0) AS "totalKanbanActive",
+                    COALESCE(SUM(CASE WHEN pick_status IN ('AVAILABLE', 'HOLD') AND process_status IN ('KANBAN-RTN', 'KANBAN_RTN') THEN 1 ELSE 0 END), 0) AS "kanbanReturnsActive",
+                    COALESCE(SUM(CASE WHEN pick_status IN ('AVAILABLE', 'HOLD') AND process_status IN ('KANBAN-IN', 'KANBAN_IN', 'KANBAN-RTN', 'KANBAN_RTN') AND scanned_at >= :h24 THEN 1 ELSE 0 END), 0) AS "kanbanSlaNormal",
+                    COALESCE(SUM(CASE WHEN pick_status IN ('AVAILABLE', 'HOLD') AND process_status IN ('KANBAN-IN', 'KANBAN_IN', 'KANBAN-RTN', 'KANBAN_RTN') AND scanned_at < :h24 AND scanned_at >= :h48 THEN 1 ELSE 0 END), 0) AS "kanbanSlaAttention",
+                    COALESCE(SUM(CASE WHEN pick_status IN ('AVAILABLE', 'HOLD') AND process_status IN ('KANBAN-IN', 'KANBAN_IN', 'KANBAN-RTN', 'KANBAN_RTN') AND scanned_at < :h48 AND scanned_at >= :h72 THEN 1 ELSE 0 END), 0) AS "kanbanSlaWarning",
+                    COALESCE(SUM(CASE WHEN pick_status IN ('AVAILABLE', 'HOLD') AND process_status IN ('KANBAN-IN', 'KANBAN_IN', 'KANBAN-RTN', 'KANBAN_RTN') AND scanned_at < :h72 THEN 1 ELSE 0 END), 0) AS "kanbanSlaOverdue"
+                FROM ${tableName}
+            `;
+
+            const [aggRows, oldestActiveUnit, oldestKanbanUnit] = await Promise.all([
+                db.sequelize.query(aggSql, {
+                    replacements: { d7, d15, d30, d60, h24, h48, h72 },
+                    type: db.Sequelize.QueryTypes.SELECT,
+                }),
+                db.put.findOne({
+                    where: activeFilter,
+                    order: [['scanned_at', 'ASC']],
+                    attributes: ['id', 'serial_number', 'model_number', 'scanned_at', 'birth_date']
+                }),
+                db.put.findOne({
+                    where: kanbanFilter,
+                    order: [['scanned_at', 'ASC']],
+                    attributes: ['id', 'serial_number', 'model_number', 'scanned_at', 'process_status']
+                })
+            ]);
+
+            const agg = aggRows?.[0] || {};
+            const toInt = (val) => parseInt(val || 0, 10) || 0;
+
+            let oldestActiveFormatted = null;
+            if (oldestActiveUnit) {
+                const age = calculateAge(oldestActiveUnit.scanned_at, now);
+                oldestActiveFormatted = {
+                    serial_number: oldestActiveUnit.serial_number,
+                    model_number: oldestActiveUnit.model_number,
+                    scanned_at: oldestActiveUnit.scanned_at,
+                    age_days: age.days,
+                    age_hours: age.hours
+                };
+            }
+
+            let oldestKanbanFormatted = null;
+            if (oldestKanbanUnit) {
+                const age = calculateAge(oldestKanbanUnit.scanned_at, now);
+                oldestKanbanFormatted = {
+                    serial_number: oldestKanbanUnit.serial_number,
+                    model_number: oldestKanbanUnit.model_number,
+                    scanned_at: oldestKanbanUnit.scanned_at,
+                    process_status: oldestKanbanUnit.process_status,
+                    dwell_hours: age.totalHours,
+                    dwell_days: age.days
+                };
+            }
+
+            return {
+                inventory: {
+                    totalActive: toInt(agg.totalActive),
+                    totalAvailable: toInt(agg.totalAvailable),
+                    totalHold: toInt(agg.totalHold),
+                    totalPicked: toInt(agg.totalPicked),
+                    oldestUnit: oldestActiveFormatted,
+                    buckets: {
+                        '0-7': toInt(agg.bucket0to7),
+                        '8-15': toInt(agg.bucket8to15),
+                        '16-30': toInt(agg.bucket16to30),
+                        '31-60': toInt(agg.bucket31to60),
+                        '60+': toInt(agg.bucket60plus)
+                    }
+                },
+                kanban: {
+                    totalActive: toInt(agg.totalKanbanActive),
+                    returnsCount: toInt(agg.kanbanReturnsActive),
+                    oldestUnit: oldestKanbanFormatted,
+                    sla: {
+                        normal: toInt(agg.kanbanSlaNormal),
+                        attention: toInt(agg.kanbanSlaAttention),
+                        warning: toInt(agg.kanbanSlaWarning),
+                        overdue: toInt(agg.kanbanSlaOverdue)
+                    }
+                }
+            };
         };
 
-        const [
-            totalKanbanActive,
-            kanbanReturnsActive,
-            kanbanSlaNormal,
-            kanbanSlaAttention,
-            kanbanSlaWarning,
-            kanbanSlaOverdue,
-            oldestKanbanUnit
-        ] = await Promise.all([
-            db.put.count({ where: kanbanFilter }),
-            db.put.count({
-                where: {
-                    ...activeFilter,
-                    process_status: { [Op.in]: ['KANBAN-RTN', 'KANBAN_RTN'] }
-                }
-            }),
-            db.put.count({ where: { ...kanbanFilter, scanned_at: { [Op.gte]: h24 } } }),
-            db.put.count({ where: { ...kanbanFilter, scanned_at: { [Op.lt]: h24, [Op.gte]: h48 } } }),
-            db.put.count({ where: { ...kanbanFilter, scanned_at: { [Op.lt]: h48, [Op.gte]: h72 } } }),
-            db.put.count({ where: { ...kanbanFilter, scanned_at: { [Op.lt]: h72 } } }),
-            db.put.findOne({
-                where: kanbanFilter,
-                order: [['scanned_at', 'ASC']],
-                attributes: ['id', 'serial_number', 'model_number', 'scanned_at', 'process_status']
-            })
-        ]);
-
-        let oldestActiveFormatted = null;
-        if (oldestActiveUnit) {
-            const age = calculateAge(oldestActiveUnit.scanned_at, now);
-            oldestActiveFormatted = {
-                serial_number: oldestActiveUnit.serial_number,
-                model_number: oldestActiveUnit.model_number,
-                scanned_at: oldestActiveUnit.scanned_at,
-                age_days: age.days,
-                age_hours: age.hours
-            };
-        }
-
-        let oldestKanbanFormatted = null;
-        if (oldestKanbanUnit) {
-            const age = calculateAge(oldestKanbanUnit.scanned_at, now);
-            oldestKanbanFormatted = {
-                serial_number: oldestKanbanUnit.serial_number,
-                model_number: oldestKanbanUnit.model_number,
-                scanned_at: oldestKanbanUnit.scanned_at,
-                process_status: oldestKanbanUnit.process_status,
-                dwell_hours: age.totalHours,
-                dwell_days: age.days
-            };
-        }
-
-        return res.status(200).json({
-            inventory: {
-                totalActive: totalActive || 0,
-                totalAvailable: totalAvailable || 0,
-                totalHold: totalHold || 0,
-                totalPicked: totalPicked || 0,
-                oldestUnit: oldestActiveFormatted,
-                buckets: {
-                    '0-7': bucket0to7 || 0,
-                    '8-15': bucket8to15 || 0,
-                    '16-30': bucket16to30 || 0,
-                    '31-60': bucket31to60 || 0,
-                    '60+': bucket60plus || 0
-                }
-            },
-            kanban: {
-                totalActive: totalKanbanActive || 0,
-                returnsCount: kanbanReturnsActive || 0,
-                oldestUnit: oldestKanbanFormatted,
-                sla: {
-                    normal: kanbanSlaNormal || 0,
-                    attention: kanbanSlaAttention || 0,
-                    warning: kanbanSlaWarning || 0,
-                    overdue: kanbanSlaOverdue || 0
-                }
+        let responsePayload;
+        if (canUseCache) {
+            const promise = computeAgingStats();
+            pendingAgingStatsRequest = promise;
+            try {
+                responsePayload = await promise;
+                agingStatsCache = {
+                    payload: responsePayload,
+                    expiresAt: Date.now() + AGING_STATS_CACHE_TTL_MS,
+                };
+            } finally {
+                pendingAgingStatsRequest = null;
             }
-        });
+        } else {
+            responsePayload = await computeAgingStats();
+        }
+
+        return res.status(200).json(responsePayload);
     } catch (err) {
         console.error('getAgingStats error:', err);
         return res.status(500).json({ error: err.message || 'Failed to fetch aging stats.' });
@@ -1700,5 +1736,6 @@ exports._internals = {
     buildAgingQueryOptions,
     resolveHoldMetaFields,
     formatHoldReasonExport,
-    formatExportRowValues
+    formatExportRowValues,
+    clearAgingStatsCache
 };

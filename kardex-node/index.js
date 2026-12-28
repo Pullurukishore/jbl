@@ -48,6 +48,8 @@ const reportRoutes = require('./routes/report');
 
 // Automated Daily Database Backup Scheduler (20-day retention)
 require('./scheduler/db_backup');
+// Automated Monthly Log Archive Scheduler (keeps last 6 months hot in "log")
+require('./scheduler/log_archive');
 
 //Request logger
 const morgan = require('morgan');

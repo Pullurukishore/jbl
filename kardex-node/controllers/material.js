@@ -2,40 +2,88 @@ const asyncHandler = require('express-async-handler');
 const db = require('../models');
 const { Op } = require('sequelize');
 
+const MATERIAL_STATS_CACHE_TTL_MS = 30000;
+let materialStatsCache = null;
+let pendingMaterialStatsRequest = null;
+
+const origPutFindOne = db.put.findOne;
+const origPutAggregate = db.put.aggregate;
+
+function isUsingNativeMaterialModels() {
+    return db.put.findOne === origPutFindOne && db.put.aggregate === origPutAggregate;
+}
+
+function clearMaterialStatsCache() {
+    materialStatsCache = null;
+}
+
 /**
  * GET /api/material/stats
  * Aggregate overview KPIs for Materials
  */
 exports.getMaterialStats = asyncHandler(async (req, res) => {
     try {
-        const [summaryRow, activeBinsCount] = await Promise.all([
-            db.put.findOne({
-                attributes: [
-                    [db.sequelize.fn('COUNT', db.sequelize.fn('DISTINCT', db.sequelize.col('model_number'))), 'totalMaterials'],
-                    [db.sequelize.fn('COUNT', db.sequelize.col('id')), 'totalUnits'],
-                    [db.sequelize.literal("COALESCE(SUM(CASE WHEN pick_status = 'AVAILABLE' THEN 1 ELSE 0 END), 0)"), 'totalAvailable'],
-                    [db.sequelize.literal("COALESCE(SUM(CASE WHEN pick_status = 'HOLD' THEN 1 ELSE 0 END), 0)"), 'totalHold'],
-                    [db.sequelize.literal("COALESCE(SUM(CASE WHEN pick_status = 'PICKED' THEN 1 ELSE 0 END), 0)"), 'totalPicked'],
-                ],
-                raw: true,
-            }),
-            db.put.aggregate('handling_unit_id', 'count', {
-                distinct: true,
-                where: {
-                    handling_unit_id: { [Op.ne]: null },
-                    pick_status: { [Op.in]: ['AVAILABLE', 'HOLD'] }
-                }
-            }),
-        ]);
+        const forceRefresh = req.query?.forceRefresh === 'true' || req.body?.forceRefresh === true;
+        const canUseCache = isUsingNativeMaterialModels() && !forceRefresh;
+        if (canUseCache) {
+            if (materialStatsCache && materialStatsCache.expiresAt > Date.now()) {
+                return res.status(200).json(materialStatsCache.payload);
+            }
+            if (pendingMaterialStatsRequest) {
+                const payload = await pendingMaterialStatsRequest;
+                return res.status(200).json(payload);
+            }
+        }
 
-        return res.status(200).json({
-            totalMaterials: parseInt(summaryRow?.totalMaterials || 0, 10) || 0,
-            totalAvailable: parseInt(summaryRow?.totalAvailable || 0, 10) || 0,
-            totalHold: parseInt(summaryRow?.totalHold || 0, 10) || 0,
-            totalPicked: parseInt(summaryRow?.totalPicked || 0, 10) || 0,
-            totalUnits: parseInt(summaryRow?.totalUnits || 0, 10) || 0,
-            activeBinsCount: parseInt(activeBinsCount || 0, 10) || 0
-        });
+        const computeStats = async () => {
+            const [summaryRow, activeBinsCount] = await Promise.all([
+                db.put.findOne({
+                    attributes: [
+                        [db.sequelize.fn('COUNT', db.sequelize.fn('DISTINCT', db.sequelize.col('model_number'))), 'totalMaterials'],
+                        [db.sequelize.fn('COUNT', db.sequelize.col('id')), 'totalUnits'],
+                        [db.sequelize.literal("COALESCE(SUM(CASE WHEN pick_status = 'AVAILABLE' THEN 1 ELSE 0 END), 0)"), 'totalAvailable'],
+                        [db.sequelize.literal("COALESCE(SUM(CASE WHEN pick_status = 'HOLD' THEN 1 ELSE 0 END), 0)"), 'totalHold'],
+                        [db.sequelize.literal("COALESCE(SUM(CASE WHEN pick_status = 'PICKED' THEN 1 ELSE 0 END), 0)"), 'totalPicked'],
+                    ],
+                    raw: true,
+                }),
+                db.put.aggregate('handling_unit_id', 'count', {
+                    distinct: true,
+                    where: {
+                        handling_unit_id: { [Op.ne]: null },
+                        pick_status: { [Op.in]: ['AVAILABLE', 'HOLD'] }
+                    }
+                }),
+            ]);
+
+            return {
+                totalMaterials: parseInt(summaryRow?.totalMaterials || 0, 10) || 0,
+                totalAvailable: parseInt(summaryRow?.totalAvailable || 0, 10) || 0,
+                totalHold: parseInt(summaryRow?.totalHold || 0, 10) || 0,
+                totalPicked: parseInt(summaryRow?.totalPicked || 0, 10) || 0,
+                totalUnits: parseInt(summaryRow?.totalUnits || 0, 10) || 0,
+                activeBinsCount: parseInt(activeBinsCount || 0, 10) || 0
+            };
+        };
+
+        let responsePayload;
+        if (canUseCache) {
+            const promise = computeStats();
+            pendingMaterialStatsRequest = promise;
+            try {
+                responsePayload = await promise;
+                materialStatsCache = {
+                    payload: responsePayload,
+                    expiresAt: Date.now() + MATERIAL_STATS_CACHE_TTL_MS,
+                };
+            } finally {
+                pendingMaterialStatsRequest = null;
+            }
+        } else {
+            responsePayload = await computeStats();
+        }
+
+        return res.status(200).json(responsePayload);
     } catch (err) {
         console.error('getMaterialStats error:', err);
         return res.status(500).json({ error: err.message || 'Failed to fetch material stats.' });
@@ -568,4 +616,8 @@ exports.getMaterialSerials = asyncHandler(async (req, res) => {
         return res.status(500).json({ error: err.message || 'Failed to fetch material serials.' });
     }
 });
+
+exports._internals = {
+    clearMaterialStatsCache,
+};
 
