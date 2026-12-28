@@ -231,9 +231,9 @@ export const HourlyKanbanReport: React.FC = () => {
   const [binsLoading, setBinsLoading] = useState(false);
   const [unassignedTotalCount, setUnassignedTotalCount] = useState(0);
   const [unassignedActiveCount, setUnassignedActiveCount] = useState(0);
-  const [hourMode, setHourMode] = useState<HourlyMode>('clock');
+  const [hourMode, setHourMode] = useState<HourlyMode>('shift');
   const [groupMode, setGroupMode] = useState<HourlyGroupMode>('timeline');
-  const [autoRefreshSec, setAutoRefreshSec] = useState<number>(0);
+  const [autoRefreshSec, setAutoRefreshSec] = useState<number>(3);
 
   // Table pagination & chart mode state
   const [tablePage, setTablePage] = useState(1);
@@ -247,6 +247,7 @@ export const HourlyKanbanReport: React.FC = () => {
   const [lastRefreshed, setLastRefreshed] = useState('');
   const reqSeqRef = useRef(0);
   const summaryAbortRef = useRef<AbortController | null>(null);
+  const inFlightSummaryRef = useRef(false);
 
   // Drilldown modal
   const [drilldownOpen, setDrilldownOpen] = useState(false);
@@ -377,16 +378,21 @@ export const HourlyKanbanReport: React.FC = () => {
     debouncedSearch,
   ]);
 
-  const fetchSummary = useCallback(async () => {
+  const fetchSummary = useCallback(async (options?: { silent?: boolean }) => {
+    const isSilent = Boolean(options?.silent);
     if (!activeFiltersPayload) return;
     if (hasInvalidDateInput) {
       setLoading(false);
+      return;
+    }
+    if (isSilent && inFlightSummaryRef.current) {
       return;
     }
 
     summaryAbortRef.current?.abort();
     const controller = new AbortController();
     summaryAbortRef.current = controller;
+    inFlightSummaryRef.current = true;
     const seq = ++reqSeqRef.current;
     let timedOut = false;
     const timeoutId = setTimeout(() => {
@@ -395,7 +401,9 @@ export const HourlyKanbanReport: React.FC = () => {
     }, 45000);
 
     try {
-      setLoading(true);
+      if (!isSilent) {
+        setLoading(true);
+      }
       setError(null);
       const res = await apiPost<HourlyKanbanSummaryResponse>('/report/hourly/summary', activeFiltersPayload, {
         signal: controller.signal,
@@ -407,17 +415,20 @@ export const HourlyKanbanReport: React.FC = () => {
     } catch (err) {
       if (controller.signal.aborted && !timedOut) return;
       if (seq !== reqSeqRef.current) return;
-      setError(
-        timedOut
-          ? 'Hourly report request timed out. Please retry.'
-          : err instanceof Error
-            ? err.message
-            : 'Unable to load hourly report.'
-      );
-      setReport(null);
+      if (!isSilent) {
+        setError(
+          timedOut
+            ? 'Hourly report request timed out. Please retry.'
+            : err instanceof Error
+              ? err.message
+              : 'Unable to load hourly report.'
+        );
+        setReport(null);
+      }
     } finally {
       clearTimeout(timeoutId);
       if (seq === reqSeqRef.current) {
+        inFlightSummaryRef.current = false;
         setLoading(false);
       }
     }
@@ -436,7 +447,9 @@ export const HourlyKanbanReport: React.FC = () => {
   // Auto-refresh interval when enabled
   useEffect(() => {
     if (!autoRefreshSec) return;
-    const timer = setInterval(fetchSummary, autoRefreshSec * 1000);
+    const timer = setInterval(() => {
+      void fetchSummary({ silent: true });
+    }, autoRefreshSec * 1000);
     return () => clearInterval(timer);
   }, [autoRefreshSec, fetchSummary]);
 
@@ -514,8 +527,9 @@ export const HourlyKanbanReport: React.FC = () => {
     setBinId('');
     setDebouncedBinId('');
     setBinMatchMode('partial');
-    setHourMode('clock');
+    setHourMode('shift');
     setGroupMode('timeline');
+    setAutoRefreshSec(3);
     setTablePage(1);
   };
 
@@ -673,9 +687,9 @@ export const HourlyKanbanReport: React.FC = () => {
     if (familyFilter) c++;
     if (operatorId) c++;
     if (debouncedBinId) c++;
-    if (hourMode !== 'clock') c++;
+    if (hourMode !== 'shift') c++;
     if (groupMode !== 'timeline' && datePreset !== '7d' && datePreset !== '30d' && datePreset !== 'all') c++;
-    if (autoRefreshSec > 0) c++;
+    if (autoRefreshSec !== 3) c++;
     return c;
   }, [processType, familyFilter, operatorId, debouncedBinId, hourMode, groupMode, datePreset, autoRefreshSec]);
 
@@ -1233,7 +1247,7 @@ export const HourlyKanbanReport: React.FC = () => {
             </span>
           )}
 
-          <button type="button" className="btn-action" onClick={fetchSummary} title="Refresh report">
+          <button type="button" className="btn-action" onClick={() => fetchSummary()} title="Refresh report">
             <RefreshCw size={14} className={loading ? 'spin' : ''} /> Refresh
           </button>
 
@@ -1419,6 +1433,8 @@ export const HourlyKanbanReport: React.FC = () => {
             onChange={(e) => setAutoRefreshSec(Number(e.target.value))}
           >
             <option value={0}>Auto-Refresh: Off</option>
+            <option value={1}>Auto-Refresh: 1s</option>
+            <option value={3}>Auto-Refresh: 3s</option>
             <option value={30}>Auto-Refresh: 30s</option>
             <option value={60}>Auto-Refresh: 60s</option>
           </select>
@@ -1529,7 +1545,7 @@ export const HourlyKanbanReport: React.FC = () => {
           }}
         >
           <span>Historical Kanban backfill is finishing in the background — click Refresh in a moment if older records are still syncing.</span>
-          <button type="button" className="btn-action" onClick={fetchSummary} style={{ height: 28, fontSize: '0.75rem' }}>
+          <button type="button" className="btn-action" onClick={() => fetchSummary()} style={{ height: 28, fontSize: '0.75rem' }}>
             <RefreshCw size={12} /> Refresh Now
           </button>
         </div>
@@ -1546,7 +1562,7 @@ export const HourlyKanbanReport: React.FC = () => {
             title="Unable to load hourly report"
             description={error}
             action={
-              <button type="button" className="btn-action" onClick={fetchSummary}>
+              <button type="button" className="btn-action" onClick={() => fetchSummary()}>
                 <RefreshCw size={14} /> Retry
               </button>
             }
