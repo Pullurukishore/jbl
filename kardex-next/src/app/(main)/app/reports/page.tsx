@@ -2563,33 +2563,28 @@ export default function ReportsPage() {
         {/* 1. Total Parts */}
         <div
           className={`kpi-card kpi-card-blue ${
-            pickStatus === 'ACTIVE' && processStatus === 'ALL'
+            pickStatus === 'ALL' && processStatus === 'ALL'
               ? 'active'
               : ''
           }`}
           onClick={() => {
-            if (pickStatus === 'ACTIVE' && processStatus === 'ALL') {
-              handlePickStatusSelect('ALL');
-            } else {
-              setProcessStatus('ALL');
-              setPickStatus('ACTIVE');
-              if (sortField === 'pick_scanned_at') {
-                setSortField('scanned_at');
-                setSortDirection('ASC');
-              }
-              setPage(1);
-            }
+            setProcessStatus('ALL');
+            handlePickStatusSelect('ALL');
           }}
-          title="Click to filter active stock in Kardex (click again for All Statuses)"
+          title="Click to show all parts (Available + Hold + Picked)"
         >
           <div className="kpi-icon-box">
             <Package size={17} />
           </div>
           <div className="kpi-content">
             <div className="kpi-label">Total Parts</div>
-            <div className="kpi-value">{stats?.inventory.totalActive ?? 0}</div>
+            <div className="kpi-value">
+              {(stats?.inventory.totalAvailable ?? 0) +
+                (stats?.inventory.totalHold ?? 0) +
+                (stats?.inventory.totalPicked ?? 0)}
+            </div>
             <div className="kpi-subtext">
-              Oldest: {stats?.inventory.oldestUnit ? `${stats.inventory.oldestUnit.age_days}d` : '0d'} in Kardex
+              In Kardex: {stats?.inventory.totalActive ?? 0} · Oldest: {stats?.inventory.oldestUnit ? `${stats.inventory.oldestUnit.age_days}d` : '0d'}
             </div>
           </div>
         </div>
@@ -2679,7 +2674,7 @@ export default function ReportsPage() {
             <div className="kpi-label">Kanban In</div>
             <div className="kpi-value">{stats?.kanban.totalActive ?? 0}</div>
             <div className="kpi-subtext">
-              Oldest: {stats?.kanban.oldestUnit ? `${stats.kanban.oldestUnit.age_days}d` : 'None'} | {stats?.kanban.returnsCount ?? 0} RTN
+              Oldest: {stats?.kanban.oldestUnit ? `${stats.kanban.oldestUnit.dwell_days ?? stats.kanban.oldestUnit.age_days ?? 0}d` : 'None'} | {stats?.kanban.returnsCount ?? 0} RTN
             </div>
           </div>
         </div>
