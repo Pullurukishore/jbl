@@ -75,6 +75,10 @@ exports.getAllCounts = asyncHandler(async (req, res) => {
                         [db.sequelize.literal("COALESCE(SUM(CASE WHEN pick_status = 'AVAILABLE' THEN 1 ELSE 0 END), 0)"), 'availablePartsCount'],
                         [db.sequelize.literal("COALESCE(SUM(CASE WHEN pick_status = 'PICKED' THEN 1 ELSE 0 END), 0)"), 'pickedPartsCount'],
                         [db.sequelize.literal("COALESCE(SUM(CASE WHEN pick_status = 'HOLD' THEN 1 ELSE 0 END), 0)"), 'holdPartsCount'],
+                        [db.sequelize.literal("COALESCE(SUM(CASE WHEN pick_status = 'HOLD' AND pick_id IS NULL THEN 1 ELSE 0 END), 0)"), 'activeHoldPartsCount'],
+                        [db.sequelize.literal("COALESCE(SUM(CASE WHEN pick_status = 'HOLD' AND pick_id IS NULL AND hold_source IN ('EXCEL', 'EXCEL+MES') THEN 1 ELSE 0 END), 0)"), 'holdExcelCount'],
+                        [db.sequelize.literal("COALESCE(SUM(CASE WHEN pick_status = 'HOLD' AND pick_id IS NULL AND hold_source = 'MES' THEN 1 ELSE 0 END), 0)"), 'holdMesCount'],
+                        [db.sequelize.literal("COALESCE(SUM(CASE WHEN pick_status = 'HOLD' AND pick_id IS NULL AND (hold_source IS NULL OR hold_source NOT IN ('EXCEL', 'EXCEL+MES', 'MES')) THEN 1 ELSE 0 END), 0)"), 'holdOtherCount'],
                     ],
                     where: dateFilter,
                     raw: true,
@@ -123,6 +127,10 @@ exports.getAllCounts = asyncHandler(async (req, res) => {
             const availablePartsCount = parseInt(putRow?.availablePartsCount || 0, 10) || 0;
             const pickedPartsCount = parseInt(putRow?.pickedPartsCount || 0, 10) || 0;
             const holdPartsCount = parseInt(putRow?.holdPartsCount || 0, 10) || 0;
+            const activeHoldPartsCount = parseInt(putRow?.activeHoldPartsCount || 0, 10) || 0;
+            const holdExcelCount = parseInt(putRow?.holdExcelCount || 0, 10) || 0;
+            const holdMesCount = parseInt(putRow?.holdMesCount || 0, 10) || 0;
+            const holdOtherCount = parseInt(putRow?.holdOtherCount || 0, 10) || 0;
 
             const logValidScans = parseInt(logRow?.logValidScans || 0, 10) || 0;
             const invalidScanCount = parseInt(logRow?.invalidScanCount || 0, 10) || 0;
@@ -144,6 +152,10 @@ exports.getAllCounts = asyncHandler(async (req, res) => {
                 invalidScanCount,
                 totalPartsCount,
                 holdPartsCount,
+                activeHoldPartsCount,
+                holdExcelCount,
+                holdMesCount,
+                holdOtherCount,
                 pickedPartsCount,
                 availablePartsCount,
                 totalHUs,

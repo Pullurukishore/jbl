@@ -1386,6 +1386,13 @@ export default function DashboardPage() {
                 <h3 className="text-danger fw-bold mb-0">
                   {countsLoading ? '...' : counts?.holdPartsCount || 0}
                 </h3>
+                {!countsLoading && (counts?.holdPartsCount ?? 0) > 0 && (
+                  <div className="text-muted mt-1" style={{ fontSize: '10.5px', fontWeight: 600 }}>
+                    Excel: {counts?.holdExcelCount ?? 0}
+                    {(counts?.holdMesCount ?? 0) > 0 ? ` · MES: ${counts?.holdMesCount}` : ''}
+                    {(counts?.holdOtherCount ?? 0) > 0 ? ` · Other: ${counts?.holdOtherCount}` : ''}
+                  </div>
+                )}
               </div>
 
               <div

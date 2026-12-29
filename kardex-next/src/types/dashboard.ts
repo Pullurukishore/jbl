@@ -24,6 +24,10 @@ export interface DashboardCounts {
   invalidScanCount: number;
   totalPartsCount: number;
   holdPartsCount: number;
+  activeHoldPartsCount?: number;
+  holdExcelCount?: number;
+  holdMesCount?: number;
+  holdOtherCount?: number;
   pickedPartsCount: number;
   availablePartsCount: number;
   // HU stats
