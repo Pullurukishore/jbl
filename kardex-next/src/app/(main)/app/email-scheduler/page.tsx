@@ -607,12 +607,14 @@ export default function EmailSchedulerPage() {
                     />
                   </div>
                   <div className="col-md-3">
-                    <label className="form-label small fw-semibold mb-1">Timezone</label>
+                    <label className="form-label small fw-semibold mb-1">Timezone (IST)</label>
                     <input
                       type="text"
-                      className="form-control form-control-sm"
-                      value={config.timezone}
-                      onChange={(e) => setConfig({ ...config, timezone: e.target.value })}
+                      className="form-control form-control-sm bg-light"
+                      value="Asia/Kolkata"
+                      readOnly
+                      disabled
+                      title="Fixed to India Standard Time (IST, UTC+05:30)"
                     />
                   </div>
                   <div className="col-md-3 d-flex align-items-end gap-3 pb-1">
