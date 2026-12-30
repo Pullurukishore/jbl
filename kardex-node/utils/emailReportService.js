@@ -166,6 +166,10 @@ function escapeHtml(value) {
         .replace(/'/g, '&#39;');
 }
 
+function fmtNum(n) {
+    return Number(n || 0).toLocaleString('en-US');
+}
+
 function normalizeEmailList(input) {
     if (!input) return [];
     const rawItems = Array.isArray(input) ? input : String(input).split(/[;,]+/);
@@ -875,33 +879,35 @@ function buildFooterHtml(attached = true) {
 
 function buildAging300Html(agg, extraNoticeHtml = '', attached = true) {
     const headerCols = ['MODEL NUMBER', 'FAMILY', ...agg.buckets, 'Grand Total'];
-    const thStyle = 'background-color:#cfe2f3;color:#000000;font-weight:bold;border:1px solid #999999;padding:5px 10px;text-align:center;font-size:12px;white-space:nowrap;';
-    const tdTextStyle = 'border:1px solid #999999;padding:4px 10px;text-align:center;font-size:12px;font-weight:bold;color:#000000;';
-    const tdNumStyle = 'border:1px solid #999999;padding:4px 10px;text-align:center;font-size:12px;color:#000000;';
-    const totalStyle = 'background-color:#e8f1fa;border:1px solid #999999;padding:5px 10px;text-align:center;font-size:12px;font-weight:bold;color:#000000;';
+    const thStyle = 'background-color:#cfe2f3;color:#000000;font-weight:bold;border:1px solid #999999;padding:6px 10px;text-align:center;font-size:12px;white-space:nowrap;';
+    const totalStyle = 'background-color:#e8f1fa;border:1px solid #999999;padding:6px 10px;text-align:center;font-size:12px;font-weight:bold;color:#000000;';
+    const reportDateLabel = formatLongDate(new Date());
 
     let tableBody = '';
     if (agg.summaryRows.length === 0) {
-        tableBody = `<tr><td colspan="${headerCols.length}" style="${tdNumStyle}padding:12px;">No AVAILABLE serial numbers found with birth aging above ${agg.thresholdDays} days.</td></tr>`;
+        tableBody = `<tr><td colspan="${headerCols.length}" style="border:1px solid #999999;padding:12px;text-align:center;font-size:12px;">No AVAILABLE serial numbers found with birth aging above ${agg.thresholdDays} days.</td></tr>`;
     } else {
-        for (const row of agg.summaryRows) {
+        agg.summaryRows.forEach((row, idx) => {
+            const bg = idx % 2 === 1 ? '#f8fafc' : '#ffffff';
+            const tdTextStyle = `background-color:${bg};border:1px solid #999999;padding:5px 10px;text-align:center;font-size:12px;font-weight:bold;color:#000000;`;
+            const tdNumStyle = `background-color:${bg};border:1px solid #999999;padding:5px 10px;text-align:center;font-size:12px;color:#000000;`;
             const bucketCells = agg.buckets
-                .map((b) => `<td style="${tdNumStyle}">${row.buckets[b] ? row.buckets[b] : ''}</td>`)
+                .map((b) => `<td style="${tdNumStyle}">${row.buckets[b] ? fmtNum(row.buckets[b]) : ''}</td>`)
                 .join('');
             tableBody += `<tr>
                 <td style="${tdTextStyle}">${escapeHtml(row.model_number)}</td>
                 <td style="${tdTextStyle}">${escapeHtml(row.family)}</td>
                 ${bucketCells}
-                <td style="${tdNumStyle}font-weight:bold;">${row.grand_total}</td>
+                <td style="${tdNumStyle}font-weight:bold;">${fmtNum(row.grand_total)}</td>
             </tr>`;
-        }
+        });
         const totalBucketCells = agg.buckets
-            .map((b) => `<td style="${totalStyle}">${agg.bucketTotals[b] || 0}</td>`)
+            .map((b) => `<td style="${totalStyle}">${fmtNum(agg.bucketTotals[b] || 0)}</td>`)
             .join('');
         tableBody += `<tr>
             <td style="${totalStyle}" colspan="2">Grand Total</td>
             ${totalBucketCells}
-            <td style="${totalStyle}">${agg.grandTotal}</td>
+            <td style="${totalStyle}">${fmtNum(agg.grandTotal)}</td>
         </tr>`;
     }
 
@@ -909,8 +915,13 @@ function buildAging300Html(agg, extraNoticeHtml = '', attached = true) {
 <html>
 <body style="font-family:Calibri,Arial,sans-serif;font-size:13px;color:#111111;">
   <p>Hi Team,</p>
-  <p>Please refer the below Adapter above ${agg.thresholdDays} days aging report.</p>
-  <table cellpadding="0" cellspacing="0" style="border-collapse:collapse;margin-top:10px;min-width:520px;">
+  <p>Please refer to the Adapter Kanban above ${agg.thresholdDays} days aging report below.</p>
+  <p style="margin:8px 0 6px;padding:6px 10px;background-color:#f1f5f9;border-left:3px solid #2563eb;font-size:12px;color:#1e293b;display:inline-block;">
+    <strong>Report Date:</strong> ${escapeHtml(reportDateLabel)} &nbsp;|&nbsp;
+    <strong>Total Serials (&gt;${agg.thresholdDays}d):</strong> ${fmtNum(agg.grandTotal)} &nbsp;|&nbsp;
+    <strong>Groups:</strong> ${fmtNum(agg.summaryRows.length)}
+  </p>
+  <table cellpadding="0" cellspacing="0" style="border-collapse:collapse;margin-top:6px;min-width:520px;">
     <thead>
       <tr>${headerCols.map((c) => `<th style="${thStyle}">${escapeHtml(c)}</th>`).join('')}</tr>
     </thead>
@@ -926,28 +937,29 @@ function buildAging300Html(agg, extraNoticeHtml = '', attached = true) {
 
 function buildWipDumpHtml(agg, reportDate = new Date(), extraNoticeHtml = '', attached = true) {
     const longDate = formatLongDate(reportDate);
-    const thStyle = 'background-color:#cfe2f3;color:#000000;font-weight:bold;border:1px solid #999999;padding:5px 12px;text-align:center;font-size:12px;white-space:nowrap;';
-    const tdFamilyStyle = 'border:1px solid #999999;padding:4px 12px;text-align:center;font-size:12px;font-weight:bold;color:#000000;';
-    const tdStyle = 'border:1px solid #999999;padding:4px 12px;text-align:center;font-size:12px;color:#000000;';
-    const totalStyle = 'background-color:#e8f1fa;border:1px solid #999999;padding:5px 12px;text-align:center;font-size:12px;font-weight:bold;color:#000000;';
+    const thStyle = 'background-color:#cfe2f3;color:#000000;font-weight:bold;border:1px solid #999999;padding:6px 12px;text-align:center;font-size:12px;white-space:nowrap;';
+    const totalStyle = 'background-color:#e8f1fa;border:1px solid #999999;padding:6px 12px;text-align:center;font-size:12px;font-weight:bold;color:#000000;';
 
     let tableBody = '';
     if (agg.summaryRows.length === 0) {
-        tableBody = `<tr><td colspan="3" style="${tdStyle}padding:12px;">No AVAILABLE serial numbers currently in stock.</td></tr>`;
+        tableBody = `<tr><td colspan="3" style="border:1px solid #999999;padding:12px;text-align:center;font-size:12px;">No AVAILABLE serial numbers currently in stock.</td></tr>`;
     } else {
         let prevFamily = null;
-        for (const row of agg.summaryRows) {
+        agg.summaryRows.forEach((row, idx) => {
+            const bg = idx % 2 === 1 ? '#f8fafc' : '#ffffff';
+            const tdFamilyStyle = `background-color:${bg};border:1px solid #999999;padding:5px 12px;text-align:center;font-size:12px;font-weight:bold;color:#000000;`;
+            const tdStyle = `background-color:${bg};border:1px solid #999999;padding:5px 12px;text-align:center;font-size:12px;color:#000000;`;
             const displayFamily = row.family === prevFamily ? '' : row.family;
             prevFamily = row.family;
             tableBody += `<tr>
                 <td style="${tdFamilyStyle}">${escapeHtml(displayFamily)}</td>
                 <td style="${tdStyle}">${escapeHtml(row.model_number)}</td>
-                <td style="${tdStyle}">${row.serial_count}</td>
+                <td style="${tdStyle}">${fmtNum(row.serial_count)}</td>
             </tr>`;
-        }
+        });
         tableBody += `<tr>
             <td style="${totalStyle}" colspan="2">Grand Total</td>
-            <td style="${totalStyle}">${agg.grandTotal}</td>
+            <td style="${totalStyle}">${fmtNum(agg.grandTotal)}</td>
         </tr>`;
     }
 
@@ -955,8 +967,13 @@ function buildWipDumpHtml(agg, reportDate = new Date(), extraNoticeHtml = '', at
 <html>
 <body style="font-family:Calibri,Arial,sans-serif;font-size:13px;color:#111111;">
   <p>Hi Team,</p>
-  <p>Please refer the below Todays Adapter SFG kanban WIP Dump &nbsp;${escapeHtml(longDate)}</p>
-  <table cellpadding="0" cellspacing="0" style="border-collapse:collapse;margin-top:10px;min-width:420px;">
+  <p>Please refer to today's Adapter SFG Kanban WIP Dump (${escapeHtml(longDate)}) below.</p>
+  <p style="margin:8px 0 6px;padding:6px 10px;background-color:#f1f5f9;border-left:3px solid #2563eb;font-size:12px;color:#1e293b;display:inline-block;">
+    <strong>Report Date:</strong> ${escapeHtml(longDate)} &nbsp;|&nbsp;
+    <strong>Total Available Serials:</strong> ${fmtNum(agg.grandTotal)} &nbsp;|&nbsp;
+    <strong>Groups:</strong> ${fmtNum(agg.summaryRows.length)}
+  </p>
+  <table cellpadding="0" cellspacing="0" style="border-collapse:collapse;margin-top:6px;min-width:420px;">
     <thead>
       <tr>
         <th style="${thStyle}">FAMILY</th>
