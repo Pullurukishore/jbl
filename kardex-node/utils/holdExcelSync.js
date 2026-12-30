@@ -14,6 +14,8 @@ const DEFAULT_SYNC_INTERVAL_MS = 60000;
 const STALE_CHECK_THROTTLE_MS = 60000;
 const LIVE_SMB_TIMEOUT_MS = 2500;
 const NET_USE_RETRY_COOLDOWN_MS = 300000;
+const BULK_UPDATE_CHUNK_SIZE = 250;
+const origPutUpdateFn = db.put.update;
 
 let holdCacheMap = new Map();
 let lastFileSignature = null;
@@ -703,6 +705,106 @@ async function persistHoldRegistryToDb(recordsMap, now) {
     }
 }
 
+async function applyPutUpdatesBulk(updates, transaction) {
+    const canUsePgBulk =
+        db.sequelize.getDialect() === 'postgres' &&
+        db.put.update === origPutUpdateFn;
+
+    if (!canUsePgBulk) {
+        const CHUNK = 100;
+        for (let i = 0; i < updates.length; i += CHUNK) {
+            const batch = updates.slice(i, i + CHUNK);
+            await Promise.all(
+                batch.map((u) =>
+                    db.put.update(u.payload, { where: { id: u.id }, transaction })
+                )
+            );
+        }
+        return;
+    }
+
+    // Group full hold/release updates by literal pick_status to avoid assuming PostgreSQL enum type names
+    const fullByStatus = new Map();
+    const metaOnly = [];
+
+    for (const u of updates) {
+        if (u.payload && Object.prototype.hasOwnProperty.call(u.payload, 'pick_status')) {
+            const st = u.payload.pick_status;
+            if (!fullByStatus.has(st)) fullByStatus.set(st, []);
+            fullByStatus.get(st).push(u);
+        } else {
+            metaOnly.push(u);
+        }
+    }
+
+    for (const [pickStatusValue, group] of fullByStatus.entries()) {
+        if (!['AVAILABLE', 'HOLD', 'PICKED'].includes(pickStatusValue)) continue;
+        for (let i = 0; i < group.length; i += BULK_UPDATE_CHUNK_SIZE) {
+            const chunk = group.slice(i, i + BULK_UPDATE_CHUNK_SIZE);
+            const valuePlaceholders = [];
+            const replacements = [];
+
+            chunk.forEach((u, idx) => {
+                const p = u.payload;
+                valuePlaceholders.push(
+                    `(:id_${idx}, :reason_${idx}, :source_${idx}, :excel_status_${idx}, :type_${idx}, :file_name_${idx}, :updated_at_${idx})`
+                );
+                replacements.push({
+                    [`id_${idx}`]: u.id,
+                    [`reason_${idx}`]: p.hold_reason ?? null,
+                    [`source_${idx}`]: p.hold_source ?? null,
+                    [`excel_status_${idx}`]: p.hold_excel_status ?? null,
+                    [`type_${idx}`]: p.hold_type ?? null,
+                    [`file_name_${idx}`]: p.hold_file_name ?? null,
+                    [`updated_at_${idx}`]: p.hold_updated_at ?? new Date(),
+                });
+            });
+
+            const flatReplacements = Object.assign({}, ...replacements);
+            await db.sequelize.query(
+                `UPDATE "put" AS p
+                 SET pick_status = '${pickStatusValue}',
+                     hold_reason = v.hold_reason::text,
+                     hold_source = v.hold_source::varchar(50),
+                     hold_excel_status = v.hold_excel_status::varchar(100),
+                     hold_type = v.hold_type::varchar(100),
+                     hold_file_name = v.hold_file_name::varchar(255),
+                     hold_updated_at = v.hold_updated_at::timestamptz
+                 FROM (VALUES ${valuePlaceholders.join(', ')})
+                     AS v(id, hold_reason, hold_source, hold_excel_status, hold_type, hold_file_name, hold_updated_at)
+                 WHERE p.id = v.id::integer`,
+                { replacements: flatReplacements, transaction }
+            );
+        }
+    }
+
+    for (let i = 0; i < metaOnly.length; i += BULK_UPDATE_CHUNK_SIZE) {
+        const chunk = metaOnly.slice(i, i + BULK_UPDATE_CHUNK_SIZE);
+        const valuePlaceholders = [];
+        const flatReplacements = {};
+
+        chunk.forEach((u, idx) => {
+            const p = u.payload;
+            valuePlaceholders.push(`(:id_${idx}, :excel_status_${idx}, :file_name_${idx}, :updated_at_${idx})`);
+            flatReplacements[`id_${idx}`] = u.id;
+            flatReplacements[`excel_status_${idx}`] = p.hold_excel_status ?? null;
+            flatReplacements[`file_name_${idx}`] = p.hold_file_name ?? null;
+            flatReplacements[`updated_at_${idx}`] = p.hold_updated_at ?? new Date();
+        });
+
+        await db.sequelize.query(
+            `UPDATE "put" AS p
+             SET hold_excel_status = v.hold_excel_status::varchar(100),
+                 hold_file_name = v.hold_file_name::varchar(255),
+                 hold_updated_at = v.hold_updated_at::timestamptz
+             FROM (VALUES ${valuePlaceholders.join(', ')})
+                 AS v(id, hold_excel_status, hold_file_name, hold_updated_at)
+             WHERE p.id = v.id::integer`,
+            { replacements: flatReplacements, transaction }
+        );
+    }
+}
+
 async function applyHoldMapToActivePuts(recordsMap, now) {
     const activePuts = await db.put.findAll({
         attributes: [
@@ -836,16 +938,8 @@ async function applyHoldMapToActivePuts(recordsMap, now) {
     }
 
     if (updates.length > 0) {
-        const CHUNK = 100;
         await db.sequelize.transaction(async (transaction) => {
-            for (let i = 0; i < updates.length; i += CHUNK) {
-                const batch = updates.slice(i, i + CHUNK);
-                await Promise.all(
-                    batch.map((u) =>
-                        db.put.update(u.payload, { where: { id: u.id }, transaction })
-                    )
-                );
-            }
+            await applyPutUpdatesBulk(updates, transaction);
         });
     }
 
@@ -1165,6 +1259,7 @@ module.exports = {
         resolveHoldRecords,
         parseHoldXlsxBuffer,
         parseHoldCsvText,
+        applyPutUpdatesBulk,
         applyHoldMapToActivePuts,
         resetCache: () => {
             holdCacheMap = new Map();

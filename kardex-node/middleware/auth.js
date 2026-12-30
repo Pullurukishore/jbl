@@ -4,6 +4,48 @@ const ErrorResponse = require('../utils/errorResponse');
 const db = require('../models');
 const { isSessionActive } = require('../utils/sessionManager');
 
+const AUTH_CACHE_TTL_MS = 15000;
+const MAX_AUTH_CACHE_ENTRIES = 1000;
+const userCache = new Map();
+const sessionCache = new Map();
+
+const origUserFindByPk = db.user.findByPk;
+
+function setBoundedCache(map, key, value, ttlMs = AUTH_CACHE_TTL_MS) {
+    if (map.size >= MAX_AUTH_CACHE_ENTRIES) {
+        const oldestKey = map.keys().next().value;
+        if (oldestKey !== undefined) map.delete(oldestKey);
+    }
+    map.set(key, { value, expiresAt: Date.now() + ttlMs });
+}
+
+function getCachedValue(map, key) {
+    const entry = map.get(key);
+    if (!entry) return undefined;
+    if (entry.expiresAt <= Date.now()) {
+        map.delete(key);
+        return undefined;
+    }
+    return entry.value;
+}
+
+function clearAuthCache() {
+    userCache.clear();
+    sessionCache.clear();
+}
+
+function evictAuthSession(sid) {
+    if (sid) sessionCache.delete(String(sid));
+}
+
+function evictAuthUser(userId) {
+    if (userId != null) userCache.delete(String(userId));
+}
+
+function isUsingNativeUserLookup() {
+    return db.user.findByPk === origUserFindByPk;
+}
+
 function verifyJwtToken(token, options = {}) {
     return new Promise((resolve, reject) => {
         jwt.verify(token, process.env.JWT_SECRET, options, (err, decoded) => {
@@ -68,6 +110,8 @@ exports.authMiddleware = asyncHandler(async (req, res, next) => {
             try {
                 const decodedLogout = await verifyJwtToken(token, { ignoreExpiration: true });
                 if (decodedLogout?.id || decodedLogout?.sid) {
+                    evictAuthSession(decodedLogout.sid);
+                    evictAuthUser(decodedLogout.id);
                     req.user = {
                         id: decodedLogout.id || null,
                         sid: decodedLogout.sid || null,
@@ -98,9 +142,17 @@ exports.authMiddleware = asyncHandler(async (req, res, next) => {
         return next(new ErrorResponse(`Session Is Terminated`, 401));
     }
 
-    const dbUser = await db.user.findByPk(decoded.id, {
-        attributes: ['id', 'role', 'access_type', 'user_id', 'first_name', 'last_name', 'is_active', 'token_version']
-    });
+    const useCache = isUsingNativeUserLookup();
+    const userCacheKey = String(decoded.id);
+    let dbUser = useCache ? getCachedValue(userCache, userCacheKey) : undefined;
+    if (dbUser === undefined) {
+        dbUser = await db.user.findByPk(decoded.id, {
+            attributes: ['id', 'role', 'access_type', 'user_id', 'first_name', 'last_name', 'is_active', 'token_version']
+        });
+        if (useCache && dbUser) {
+            setBoundedCache(userCache, userCacheKey, dbUser);
+        }
+    }
     if (!dbUser) {
         return next(new ErrorResponse(`Session Is Terminated`, 401));
     }
@@ -120,8 +172,16 @@ exports.authMiddleware = asyncHandler(async (req, res, next) => {
 
     // Per-device session check when token carries `sid`; legacy pre-ea3e55e2 tokens stay active until logout/expiry
     if (decoded.sid) {
-        const sessionStatus = await isSessionActive(decoded.sid);
+        const sidKey = String(decoded.sid);
+        let sessionStatus = useCache ? getCachedValue(sessionCache, sidKey) : undefined;
+        if (sessionStatus === undefined) {
+            sessionStatus = await isSessionActive(decoded.sid);
+            if (useCache && sessionStatus?.valid) {
+                setBoundedCache(sessionCache, sidKey, sessionStatus);
+            }
+        }
         if (!sessionStatus.valid) {
+            if (useCache) evictAuthSession(sidKey);
             return next(new ErrorResponse(sessionStatus.reason, 401));
         }
     }
@@ -191,8 +251,15 @@ exports.requireAnyAccess = (...operations) => {
     };
 };
 
+exports.clearAuthCache = clearAuthCache;
+exports.evictAuthSession = evictAuthSession;
+exports.evictAuthUser = evictAuthUser;
+
 exports._internals = {
     normalizeRequestPath,
     extractRequestToken,
     verifyJwtToken,
+    AUTH_CACHE_TTL_MS,
+    getUserCacheSize: () => userCache.size,
+    getSessionCacheSize: () => sessionCache.size,
 };
