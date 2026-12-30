@@ -2119,7 +2119,7 @@ exports.pickAllCompartments = asyncHandler(async (req, res) => {
     for (const comp of eligibleCompartments) {
         if (comp.serial_number) {
             try {
-                await updateBoardHistory({
+                const mesRes = await updateBoardHistory({
                     serialNumber: comp.serial_number,
                     processName: pickProcessStep,
                     userId: req.user?.user_id || 'SYSTEM',
@@ -2127,7 +2127,13 @@ exports.pickAllCompartments = asyncHandler(async (req, res) => {
                     endTime: moment().format('MM/DD/YYYY hh:mm:ss A'),
                     result: 'P'
                 });
-            } catch (_) { }
+                if (mesRes?.isError || (typeof mesRes === 'string' && mesRes.toLowerCase() !== 'pass')) {
+                    const reason = mesRes?.error?.message || (typeof mesRes === 'string' ? mesRes : 'Unknown MES error');
+                    console.warn(`[HU PICK] MES ${pickProcessStep} update failed for serial ${comp.serial_number}: ${reason}`);
+                }
+            } catch (err) {
+                console.warn(`[HU PICK] MES ${pickProcessStep} update exception for serial ${comp.serial_number}: ${err?.message || err}`);
+            }
         }
     }
 
