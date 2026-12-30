@@ -115,6 +115,71 @@ exports.changePassword = asyncHandler(async (req, res) => {
     }
 });
 
+/**
+ * POST /api/user/change-own-password
+ * Allows any authenticated user to change their own password.
+ * - Operators/USER must verify their current (old) password.
+ * - ADMIN can change password without providing the old password.
+ */
+exports.changeOwnPassword = asyncHandler(async (req, res) => {
+    try {
+        const userId = req.user?.id;
+        if (!userId) {
+            return res.status(401).json({ success: false, error: 'Authentication required.' });
+        }
+
+        const { old_password, new_password, confirm_password } = req.body || {};
+        const isAdmin = req.user?.role === 'ADMIN';
+
+        if (!new_password) {
+            return res.status(400).json({ success: false, error: 'New password is required.' });
+        }
+        if (confirm_password !== undefined && new_password !== confirm_password) {
+            return res.status(400).json({ success: false, error: 'New password and confirm password do not match.' });
+        }
+
+        const pwdError = validatePasswordStrength(new_password);
+        if (pwdError) {
+            return res.status(400).json({ success: false, error: pwdError });
+        }
+
+        const user = await db.user.findByPk(userId);
+        if (!user) {
+            return res.status(404).json({ success: false, error: 'User not found.' });
+        }
+
+        if (!isAdmin) {
+            if (!old_password || typeof old_password !== 'string') {
+                return res.status(400).json({ success: false, error: 'Current (old) password is required.' });
+            }
+            const isMatch = await bcrypt.compare(old_password, user.password);
+            if (!isMatch) {
+                return res.status(400).json({ success: false, error: 'Current password is incorrect.' });
+            }
+            if (old_password === new_password) {
+                return res.status(400).json({ success: false, error: 'New password must be different from your current password.' });
+            }
+        }
+
+        const hashedPassword = await bcrypt.hash(new_password, 10);
+        const nextVersion = (user.token_version || 1) + 1;
+
+        await user.update({
+            password: hashedPassword,
+            token_version: nextVersion,
+            updated_by: user.id
+        });
+        await revokeAllUserSessions(user.id, 'PASSWORD_CHANGED').catch(() => {});
+
+        return res.status(200).json({
+            success: true,
+            message: 'Password changed successfully. Please sign in again with your new password.'
+        });
+    } catch (err) {
+        return res.status(400).json({ success: false, error: err.message });
+    }
+});
+
 exports.updateUser = asyncHandler(async (req, res) => {
     try {
         const user = await db.user.findByPk(req.params.id);

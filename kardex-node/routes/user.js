@@ -1,7 +1,10 @@
 const express = require("express");
 const router = express.Router();
-const { createUser, updateUser, deleteUser, getUser, getAll, changePassword, toggleStatus } = require("../controllers/user");
+const { createUser, updateUser, deleteUser, getUser, getAll, changePassword, changeOwnPassword, toggleStatus } = require("../controllers/user");
 const { authorize } = require("../middleware/auth");
+
+// Authenticated users can change their own password (operators must enter old password; admins do not)
+router.post('/change-own-password', changeOwnPassword);
 
 router.post('/create', authorize('ADMIN'), createUser);
 router.post('/update/:id', authorize('ADMIN'), updateUser);

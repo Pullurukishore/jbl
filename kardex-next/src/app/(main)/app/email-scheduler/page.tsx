@@ -22,6 +22,8 @@ import {
   ShieldCheck,
   Pencil,
   Lock,
+  Loader2,
+  Timer,
 } from 'lucide-react';
 
 interface SmtpConfig {
@@ -79,6 +81,33 @@ interface PreviewData {
   rowCount: number;
   summaryGroupCount: number;
   generatedAt: string;
+}
+
+function cloneConfig<T>(obj: T): T {
+  return JSON.parse(JSON.stringify(obj));
+}
+
+function getNextRunCountdown(sendTime: string, nowMs: number): string | null {
+  const match = String(sendTime || '').trim().match(/^(\d{1,2}):(\d{2})$/);
+  if (!match) return null;
+  const hh = parseInt(match[1], 10);
+  const mm = parseInt(match[2], 10);
+  if (hh < 0 || hh > 23 || mm < 0 || mm > 59) return null;
+
+  // Compute current time-of-day in Asia/Kolkata (IST, UTC+05:30)
+  const istOffsetMs = 5.5 * 60 * 60 * 1000;
+  const nowIst = new Date(nowMs + istOffsetMs);
+  const curSecs =
+    nowIst.getUTCHours() * 3600 + nowIst.getUTCMinutes() * 60 + nowIst.getUTCSeconds();
+  const targetSecs = hh * 3600 + mm * 60;
+  let diffSecs = targetSecs - curSecs;
+  if (diffSecs <= 0) diffSecs += 24 * 3600;
+
+  const h = Math.floor(diffSecs / 3600);
+  const m = Math.floor((diffSecs % 3600) / 60);
+  const s = diffSecs % 60;
+  const pad = (n: number) => String(n).padStart(2, '0');
+  return `${pad(h)}h ${pad(m)}m ${pad(s)}s`;
 }
 
 function EmailChipInput({
@@ -207,14 +236,23 @@ export default function EmailSchedulerPage() {
   const { isAdmin, isLoading: authLoading } = useAuth();
 
   const [loading, setLoading] = useState(true);
-  const [saving, setSaving] = useState(false);
-  const [isEditing, setIsEditing] = useState(false);
+  const [savingTarget, setSavingTarget] = useState<string | null>(null);
+  const [editingSmtp, setEditingSmtp] = useState(false);
+  const [editingReportIds, setEditingReportIds] = useState<Record<string, boolean>>({});
   const [testingSmtp, setTestingSmtp] = useState(false);
   const [sendingId, setSendingId] = useState<string | null>(null);
   const [previewingId, setPreviewingId] = useState<string | null>(null);
+  const [nowMs, setNowMs] = useState<number>(() => Date.now());
 
-  const [config, setConfig] = useState<EmailSchedulerConfig | null>(null);
+  useEffect(() => {
+    const timer = setInterval(() => setNowMs(Date.now()), 1000);
+    return () => clearInterval(timer);
+  }, []);
+
   const [savedConfig, setSavedConfig] = useState<EmailSchedulerConfig | null>(null);
+  const [smtpDraft, setSmtpDraft] = useState<{ smtp: SmtpConfig; from: FromConfig } | null>(null);
+  const [reportDrafts, setReportDrafts] = useState<Record<string, ScheduledReportConfig>>({});
+
   const [activeSchedules, setActiveSchedules] = useState<Record<string, ActiveScheduleInfo>>({});
   const [showSmtpPanel, setShowSmtpPanel] = useState(false);
   const [banner, setBanner] = useState<{ type: 'success' | 'danger' | 'info'; text: string } | null>(null);
@@ -226,6 +264,11 @@ export default function EmailSchedulerPage() {
     }
   }, [authLoading, isAdmin, router]);
 
+  const applySavedConfig = (cfg: EmailSchedulerConfig, schedules?: Record<string, ActiveScheduleInfo>) => {
+    setSavedConfig(cfg);
+    if (schedules) setActiveSchedules(schedules);
+  };
+
   const loadConfig = useCallback(async () => {
     setLoading(true);
     try {
@@ -234,9 +277,7 @@ export default function EmailSchedulerPage() {
         config: EmailSchedulerConfig;
         activeSchedules: Record<string, ActiveScheduleInfo>;
       }>('/email-scheduler/config');
-      setConfig(res.config);
-      setSavedConfig(res.config);
-      setActiveSchedules(res.activeSchedules || {});
+      applySavedConfig(res.config, res.activeSchedules || {});
     } catch (err) {
       setBanner({
         type: 'danger',
@@ -253,19 +294,8 @@ export default function EmailSchedulerPage() {
     }
   }, [isAdmin, loadConfig]);
 
-  const updateReport = (reportId: string, patch: Partial<ScheduledReportConfig>) => {
-    setConfig((prev) => {
-      if (!prev) return prev;
-      return {
-        ...prev,
-        reports: prev.reports.map((r) => (r.id === reportId ? { ...r, ...patch } : r)),
-      };
-    });
-  };
-
-  const handleSave = async () => {
-    if (!config) return;
-    setSaving(true);
+  const persistConfig = async (payload: EmailSchedulerConfig, targetKey: string, successText: string) => {
+    setSavingTarget(targetKey);
     setBanner(null);
     try {
       const res = await apiFetch<{
@@ -275,20 +305,110 @@ export default function EmailSchedulerPage() {
         activeSchedules: Record<string, ActiveScheduleInfo>;
       }>('/email-scheduler/config', {
         method: 'PUT',
-        body: JSON.stringify(config),
+        body: JSON.stringify(payload),
       });
-      setConfig(res.config);
-      setSavedConfig(res.config);
-      setActiveSchedules(res.activeSchedules || {});
-      setIsEditing(false);
-      setBanner({ type: 'success', text: res.message || 'Settings saved and schedules reloaded.' });
+      applySavedConfig(res.config, res.activeSchedules || {});
+      setBanner({ type: 'success', text: successText || res.message });
+      return true;
     } catch (err) {
       setBanner({
         type: 'danger',
         text: err instanceof Error ? err.message : 'Failed to save settings.',
       });
+      return false;
     } finally {
-      setSaving(false);
+      setSavingTarget(null);
+    }
+  };
+
+  // Toggle global master scheduler immediately
+  const handleToggleMaster = async (nextEnabled: boolean) => {
+    if (!savedConfig) return;
+    await persistConfig(
+      { ...savedConfig, enabled: nextEnabled },
+      'master',
+      nextEnabled ? 'Automated Email Scheduler enabled.' : 'Automated Email Scheduler paused.'
+    );
+  };
+
+  // Independent SMTP Edit / Cancel / Save
+  const handleEditSmtp = () => {
+    if (!savedConfig) return;
+    setBanner(null);
+    setShowSmtpPanel(true);
+    setSmtpDraft({
+      smtp: cloneConfig(savedConfig.smtp),
+      from: cloneConfig(savedConfig.from),
+    });
+    setEditingSmtp(true);
+  };
+
+  const handleCancelSmtp = () => {
+    setEditingSmtp(false);
+    setSmtpDraft(null);
+    setBanner(null);
+  };
+
+  const handleSaveSmtp = async () => {
+    if (!savedConfig || !smtpDraft) return;
+    const ok = await persistConfig(
+      {
+        ...savedConfig,
+        smtp: smtpDraft.smtp,
+        from: smtpDraft.from,
+      },
+      'smtp',
+      'SMTP relay settings saved.'
+    );
+    if (ok) {
+      setEditingSmtp(false);
+      setSmtpDraft(null);
+    }
+  };
+
+  // Independent Report Edit / Cancel / Save
+  const handleEditReport = (report: ScheduledReportConfig) => {
+    setBanner(null);
+    setReportDrafts((prev) => ({
+      ...prev,
+      [report.id]: cloneConfig(report),
+    }));
+    setEditingReportIds((prev) => ({ ...prev, [report.id]: true }));
+  };
+
+  const handleCancelReport = (reportId: string) => {
+    setEditingReportIds((prev) => ({ ...prev, [reportId]: false }));
+    setReportDrafts((prev) => {
+      const next = { ...prev };
+      delete next[reportId];
+      return next;
+    });
+    setBanner(null);
+  };
+
+  const updateReportDraft = (reportId: string, patch: Partial<ScheduledReportConfig>) => {
+    setReportDrafts((prev) => {
+      const current = prev[reportId];
+      if (!current) return prev;
+      return {
+        ...prev,
+        [reportId]: { ...current, ...patch },
+      };
+    });
+  };
+
+  const handleSaveReport = async (reportId: string) => {
+    if (!savedConfig) return;
+    const draft = reportDrafts[reportId];
+    if (!draft) return;
+    const nextReports = savedConfig.reports.map((r) => (r.id === reportId ? draft : r));
+    const ok = await persistConfig(
+      { ...savedConfig, reports: nextReports },
+      reportId,
+      `"${draft.name}" saved and schedule reloaded.`
+    );
+    if (ok) {
+      handleCancelReport(reportId);
     }
   };
 
@@ -338,6 +458,7 @@ export default function EmailSchedulerPage() {
       });
       return;
     }
+
     setSendingId(report.id);
     setBanner(null);
     try {
@@ -346,10 +467,7 @@ export default function EmailSchedulerPage() {
         message: string;
         config: EmailSchedulerConfig;
       }>(`/email-scheduler/send/${report.id}`, { method: 'POST' });
-      if (res.config) {
-        setConfig(res.config);
-        setSavedConfig(res.config);
-      }
+      if (res.config) applySavedConfig(res.config);
       setBanner({ type: 'success', text: res.message });
     } catch (err) {
       setBanner({
@@ -372,6 +490,9 @@ export default function EmailSchedulerPage() {
   if (authLoading || !isAdmin) {
     return null;
   }
+
+  const displayedSmtp = editingSmtp && smtpDraft ? smtpDraft.smtp : savedConfig?.smtp;
+  const displayedFrom = editingSmtp && smtpDraft ? smtpDraft.from : savedConfig?.from;
 
   return (
     <div className="container-fluid px-2 px-md-3 pb-4">
@@ -399,50 +520,12 @@ export default function EmailSchedulerPage() {
             type="button"
             className="btn btn-outline-primary btn-sm d-inline-flex align-items-center gap-1"
             onClick={handleTestSmtp}
-            disabled={testingSmtp || isEditing}
+            disabled={testingSmtp || editingSmtp}
+            title={editingSmtp ? 'Save or cancel SMTP edits first' : 'Test saved SMTP connection'}
           >
             <RefreshCw size={14} className={testingSmtp ? 'spin' : ''} />
             {testingSmtp ? 'Testing...' : 'Test SMTP'}
           </button>
-          {!isEditing ? (
-            <button
-              type="button"
-              className="btn btn-primary btn-sm d-inline-flex align-items-center gap-1 px-3"
-              onClick={() => {
-                setBanner(null);
-                setIsEditing(true);
-              }}
-              disabled={!config}
-            >
-              <Pencil size={14} />
-              Edit Settings
-            </button>
-          ) : (
-            <>
-              <button
-                type="button"
-                className="btn btn-outline-secondary btn-sm d-inline-flex align-items-center gap-1 px-3"
-                onClick={() => {
-                  if (savedConfig) setConfig(JSON.parse(JSON.stringify(savedConfig)));
-                  setIsEditing(false);
-                  setBanner(null);
-                }}
-                disabled={saving}
-              >
-                <X size={14} />
-                Cancel
-              </button>
-              <button
-                type="button"
-                className="btn btn-success btn-sm d-inline-flex align-items-center gap-1 px-3"
-                onClick={handleSave}
-                disabled={saving || !config}
-              >
-                <Save size={14} />
-                {saving ? 'Saving...' : 'Save Changes'}
-              </button>
-            </>
-          )}
         </div>
       </div>
 
@@ -469,7 +552,7 @@ export default function EmailSchedulerPage() {
         </div>
       )}
 
-      {loading || !config ? (
+      {loading || !savedConfig ? (
         <div className="card border-0 shadow-sm p-5 text-center text-muted">
           Loading email scheduler configuration...
         </div>
@@ -484,157 +567,203 @@ export default function EmailSchedulerPage() {
                     className="form-check-input"
                     type="checkbox"
                     id="masterEmailToggle"
-                    checked={config.enabled}
-                    disabled={!isEditing}
-                    onChange={(e) => setConfig({ ...config, enabled: e.target.checked })}
-                    style={{ width: '2.75rem', height: '1.4rem', cursor: isEditing ? 'pointer' : 'not-allowed' }}
+                    checked={savedConfig.enabled}
+                    disabled={savingTarget === 'master'}
+                    onChange={(e) => handleToggleMaster(e.target.checked)}
+                    style={{ width: '2.75rem', height: '1.4rem', cursor: 'pointer' }}
                   />
                 </div>
                 <div>
                   <label htmlFor="masterEmailToggle" className="fw-bold text-dark mb-0" style={{ cursor: 'pointer' }}>
-                    Automated Daily Email Scheduler: {config.enabled ? 'ENABLED' : 'PAUSED'}
+                    Automated Daily Email Scheduler: {savedConfig.enabled ? 'ENABLED' : 'PAUSED'}
                   </label>
                   <div className="small text-muted">
-                    SMTP Relay: <strong>{config.smtp.host}:{config.smtp.port}</strong> &middot; From:{' '}
+                    SMTP Relay: <strong>{savedConfig.smtp.host}:{savedConfig.smtp.port}</strong> &middot; From:{' '}
                     <strong>
-                      {config.from.name} &lt;{config.from.address}&gt;
-                    </strong>{' '}
-                    &middot; Timezone: <strong>{config.timezone}</strong>
+                      {savedConfig.from.name} &lt;{savedConfig.from.address}&gt;
+                    </strong>
                   </div>
                 </div>
               </div>
-              <div className="d-flex align-items-center gap-2">
-                {!isEditing ? (
-                  <span className="badge bg-light text-secondary border d-inline-flex align-items-center gap-1 px-2 py-1">
-                    <Lock size={12} /> Read-Only
-                  </span>
-                ) : (
-                  <span className="badge bg-warning-subtle text-warning-emphasis border border-warning-subtle d-inline-flex align-items-center gap-1 px-2 py-1">
-                    <Pencil size={12} /> Editing Mode
-                  </span>
-                )}
-                <span
-                  className={`badge d-inline-flex align-items-center gap-1 px-2 py-1 ${
-                    config.enabled ? 'bg-success-subtle text-success border border-success-subtle' : 'bg-secondary-subtle text-secondary'
-                  }`}
-                >
-                  <ShieldCheck size={13} />
-                  {Object.keys(activeSchedules).length} Active Cron Job(s)
-                </span>
-              </div>
+              <span
+                className={`badge d-inline-flex align-items-center gap-1 px-2 py-1 ${
+                  savedConfig.enabled ? 'bg-success-subtle text-success border border-success-subtle' : 'bg-secondary-subtle text-secondary'
+                }`}
+              >
+                <ShieldCheck size={13} />
+                {Object.keys(activeSchedules).length} Active Cron Job(s)
+              </span>
             </div>
           </div>
 
-          {/* Collapsible SMTP Relay Settings */}
-          {showSmtpPanel && (
+          {/* Separate Collapsible SMTP Relay Settings Card */}
+          {showSmtpPanel && displayedSmtp && displayedFrom && (
             <div className="card border-0 shadow-sm mb-3">
-              <div className="card-header bg-white border-bottom py-2 d-flex align-items-center gap-2 fw-bold small text-dark">
-                <Server size={15} className="text-primary" />
-                SMTP Relay Configuration (Unauthenticated Internal Relay)
+              <div className="card-header bg-white border-bottom py-2 d-flex flex-wrap align-items-center justify-content-between gap-2">
+                <div className="d-flex align-items-center gap-2 fw-bold small text-dark">
+                  <Server size={15} className="text-primary" />
+                  <span>SMTP Relay Configuration</span>
+                  {editingSmtp ? (
+                    <span className="badge bg-warning-subtle text-warning-emphasis border border-warning-subtle d-inline-flex align-items-center gap-1">
+                      <Pencil size={11} /> Editing
+                    </span>
+                  ) : (
+                    <span className="badge bg-light text-secondary border d-inline-flex align-items-center gap-1">
+                      <Lock size={11} /> Read-Only
+                    </span>
+                  )}
+                </div>
+                <div className="d-flex align-items-center gap-2">
+                  {!editingSmtp ? (
+                    <button
+                      type="button"
+                      className="btn btn-outline-primary btn-sm d-inline-flex align-items-center gap-1 py-1 px-2"
+                      onClick={handleEditSmtp}
+                    >
+                      <Pencil size={13} /> Edit SMTP
+                    </button>
+                  ) : (
+                    <>
+                      <button
+                        type="button"
+                        className="btn btn-outline-secondary btn-sm d-inline-flex align-items-center gap-1 py-1 px-2"
+                        onClick={handleCancelSmtp}
+                        disabled={savingTarget === 'smtp'}
+                      >
+                        <X size={13} /> Cancel
+                      </button>
+                      <button
+                        type="button"
+                        className="btn btn-success btn-sm d-inline-flex align-items-center gap-1 py-1 px-3"
+                        onClick={handleSaveSmtp}
+                        disabled={savingTarget === 'smtp'}
+                      >
+                        <Save size={13} /> {savingTarget === 'smtp' ? 'Saving...' : 'Save SMTP'}
+                      </button>
+                    </>
+                  )}
+                </div>
               </div>
               <div className="card-body">
-                <fieldset disabled={!isEditing} className="border-0 p-0 m-0">
-                <div className="row g-3">
-                  <div className="col-md-4">
-                    <label className="form-label small fw-semibold mb-1">SMTP Host</label>
-                    <input
-                      type="text"
-                      className="form-control form-control-sm"
-                      value={config.smtp.host}
-                      onChange={(e) =>
-                        setConfig({ ...config, smtp: { ...config.smtp, host: e.target.value } })
-                      }
-                    />
-                  </div>
-                  <div className="col-md-2">
-                    <label className="form-label small fw-semibold mb-1">Port</label>
-                    <input
-                      type="number"
-                      className="form-control form-control-sm"
-                      value={config.smtp.port}
-                      onChange={(e) =>
-                        setConfig({
-                          ...config,
-                          smtp: { ...config.smtp, port: parseInt(e.target.value, 10) || 25 },
-                        })
-                      }
-                    />
-                  </div>
-                  <div className="col-md-3">
-                    <label className="form-label small fw-semibold mb-1">From Display Name</label>
-                    <input
-                      type="text"
-                      className="form-control form-control-sm"
-                      value={config.from.name}
-                      onChange={(e) =>
-                        setConfig({ ...config, from: { ...config.from, name: e.target.value } })
-                      }
-                    />
-                  </div>
-                  <div className="col-md-3">
-                    <label className="form-label small fw-semibold mb-1">From Email Address</label>
-                    <input
-                      type="email"
-                      className="form-control form-control-sm"
-                      value={config.from.address}
-                      onChange={(e) =>
-                        setConfig({ ...config, from: { ...config.from, address: e.target.value } })
-                      }
-                    />
-                  </div>
-                  <div className="col-md-3">
-                    <label className="form-label small fw-semibold mb-1">SMTP User (Optional)</label>
-                    <input
-                      type="text"
-                      className="form-control form-control-sm"
-                      placeholder="Not required for Jabil relay"
-                      value={config.smtp.user}
-                      onChange={(e) =>
-                        setConfig({ ...config, smtp: { ...config.smtp, user: e.target.value } })
-                      }
-                    />
-                  </div>
-                  <div className="col-md-3">
-                    <label className="form-label small fw-semibold mb-1">SMTP Password (Optional)</label>
-                    <input
-                      type="password"
-                      className="form-control form-control-sm"
-                      placeholder="Not required for Jabil relay"
-                      value={config.smtp.pass}
-                      onChange={(e) =>
-                        setConfig({ ...config, smtp: { ...config.smtp, pass: e.target.value } })
-                      }
-                    />
-                  </div>
-                  <div className="col-md-3 d-flex align-items-end gap-3 pb-1">
-                    <div className="form-check">
+                <fieldset disabled={!editingSmtp} className="border-0 p-0 m-0">
+                  <div className="row g-3">
+                    <div className="col-md-4">
+                      <label className="form-label small fw-semibold mb-1">SMTP Host</label>
                       <input
-                        className="form-check-input"
-                        type="checkbox"
-                        id="smtpSecureCheck"
-                        checked={config.smtp.secure}
+                        type="text"
+                        className="form-control form-control-sm"
+                        value={displayedSmtp.host}
                         onChange={(e) =>
-                          setConfig({ ...config, smtp: { ...config.smtp, secure: e.target.checked } })
+                          setSmtpDraft((prev) =>
+                            prev ? { ...prev, smtp: { ...prev.smtp, host: e.target.value } } : prev
+                          )
                         }
                       />
-                      <label className="form-check-label small" htmlFor="smtpSecureCheck">
-                        SSL/TLS (Secure)
-                      </label>
+                    </div>
+                    <div className="col-md-2">
+                      <label className="form-label small fw-semibold mb-1">Port</label>
+                      <input
+                        type="number"
+                        className="form-control form-control-sm"
+                        value={displayedSmtp.port}
+                        onChange={(e) =>
+                          setSmtpDraft((prev) =>
+                            prev
+                              ? { ...prev, smtp: { ...prev.smtp, port: parseInt(e.target.value, 10) || 25 } }
+                              : prev
+                          )
+                        }
+                      />
+                    </div>
+                    <div className="col-md-3">
+                      <label className="form-label small fw-semibold mb-1">From Display Name</label>
+                      <input
+                        type="text"
+                        className="form-control form-control-sm"
+                        value={displayedFrom.name}
+                        onChange={(e) =>
+                          setSmtpDraft((prev) =>
+                            prev ? { ...prev, from: { ...prev.from, name: e.target.value } } : prev
+                          )
+                        }
+                      />
+                    </div>
+                    <div className="col-md-3">
+                      <label className="form-label small fw-semibold mb-1">From Email Address</label>
+                      <input
+                        type="email"
+                        className="form-control form-control-sm"
+                        value={displayedFrom.address}
+                        onChange={(e) =>
+                          setSmtpDraft((prev) =>
+                            prev ? { ...prev, from: { ...prev.from, address: e.target.value } } : prev
+                          )
+                        }
+                      />
+                    </div>
+                    <div className="col-md-4">
+                      <label className="form-label small fw-semibold mb-1">SMTP User (Optional)</label>
+                      <input
+                        type="text"
+                        className="form-control form-control-sm"
+                        placeholder="Not required for Jabil relay"
+                        value={displayedSmtp.user}
+                        onChange={(e) =>
+                          setSmtpDraft((prev) =>
+                            prev ? { ...prev, smtp: { ...prev.smtp, user: e.target.value } } : prev
+                          )
+                        }
+                      />
+                    </div>
+                    <div className="col-md-4">
+                      <label className="form-label small fw-semibold mb-1">SMTP Password (Optional)</label>
+                      <input
+                        type="password"
+                        className="form-control form-control-sm"
+                        placeholder="Not required for Jabil relay"
+                        value={displayedSmtp.pass}
+                        onChange={(e) =>
+                          setSmtpDraft((prev) =>
+                            prev ? { ...prev, smtp: { ...prev.smtp, pass: e.target.value } } : prev
+                          )
+                        }
+                      />
+                    </div>
+                    <div className="col-md-4 d-flex align-items-end gap-3 pb-1">
+                      <div className="form-check">
+                        <input
+                          className="form-check-input"
+                          type="checkbox"
+                          id="smtpSecureCheck"
+                          checked={displayedSmtp.secure}
+                          onChange={(e) =>
+                            setSmtpDraft((prev) =>
+                              prev ? { ...prev, smtp: { ...prev.smtp, secure: e.target.checked } } : prev
+                            )
+                          }
+                        />
+                        <label className="form-check-label small" htmlFor="smtpSecureCheck">
+                          SSL/TLS (Secure)
+                        </label>
+                      </div>
                     </div>
                   </div>
-                </div>
                 </fieldset>
               </div>
             </div>
           )}
 
-          {/* Two Daily Report Cards */}
+          {/* Two Independent Daily Report Cards */}
           <div className="row g-3">
-            {config.reports.map((report, idx) => {
-              const live = activeSchedules[report.id];
-              const isAging = report.id === 'aging_300_plus';
+            {savedConfig.reports.map((savedReport, idx) => {
+              const isEditingThis = Boolean(editingReportIds[savedReport.id]);
+              const report = isEditingThis && reportDrafts[savedReport.id] ? reportDrafts[savedReport.id] : savedReport;
+              const isSavingThis = savingTarget === savedReport.id;
+              const live = activeSchedules[savedReport.id];
+              const isAging = savedReport.id === 'aging_300_plus';
+
               return (
-                <div className="col-lg-6" key={report.id}>
+                <div className="col-lg-6" key={savedReport.id}>
                   <div className="card border-0 shadow-sm h-100">
                     <div className="card-header bg-white border-bottom py-3 d-flex align-items-start justify-content-between gap-2">
                       <div className="d-flex align-items-start gap-2">
@@ -654,21 +783,26 @@ export default function EmailSchedulerPage() {
                             <span className="badge bg-light text-dark border" style={{ fontSize: '10.5px' }}>
                               Report {idx + 1}
                             </span>
-                            <h6 className="fw-bold mb-0 text-dark">{report.name}</h6>
+                            <h6 className="fw-bold mb-0 text-dark">{savedReport.name}</h6>
+                            {isEditingThis && (
+                              <span className="badge bg-warning-subtle text-warning-emphasis border border-warning-subtle" style={{ fontSize: '10px' }}>
+                                Editing
+                              </span>
+                            )}
                           </div>
-                          <div className="small text-muted mt-1">{report.description}</div>
+                          <div className="small text-muted mt-1">{savedReport.description}</div>
                         </div>
                       </div>
                       <div className="form-check form-switch m-0 flex-shrink-0">
                         <input
                           className="form-check-input"
                           type="checkbox"
-                          id={`toggle-${report.id}`}
+                          id={`toggle-${savedReport.id}`}
                           checked={report.enabled}
-                          disabled={!isEditing}
-                          onChange={(e) => updateReport(report.id, { enabled: e.target.checked })}
-                          style={{ cursor: isEditing ? 'pointer' : 'not-allowed' }}
-                          title="Enable or disable daily email"
+                          disabled={!isEditingThis}
+                          onChange={(e) => updateReportDraft(savedReport.id, { enabled: e.target.checked })}
+                          style={{ cursor: isEditingThis ? 'pointer' : 'not-allowed' }}
+                          title={isEditingThis ? 'Enable or disable daily email' : 'Click Edit Report to change'}
                         />
                       </div>
                     </div>
@@ -683,8 +817,8 @@ export default function EmailSchedulerPage() {
                             type="time"
                             className="form-control form-control-sm"
                             value={report.sendTime}
-                            disabled={!isEditing}
-                            onChange={(e) => updateReport(report.id, { sendTime: e.target.value })}
+                            disabled={!isEditingThis}
+                            onChange={(e) => updateReportDraft(savedReport.id, { sendTime: e.target.value })}
                           />
                         </div>
                         {isAging && (
@@ -697,9 +831,9 @@ export default function EmailSchedulerPage() {
                               min={1}
                               className="form-control form-control-sm"
                               value={report.thresholdDays ?? 300}
-                              disabled={!isEditing}
+                              disabled={!isEditingThis}
                               onChange={(e) =>
-                                updateReport(report.id, {
+                                updateReportDraft(savedReport.id, {
                                   thresholdDays: Math.max(1, parseInt(e.target.value, 10) || 300),
                                 })
                               }
@@ -714,8 +848,8 @@ export default function EmailSchedulerPage() {
                             type="text"
                             className="form-control form-control-sm"
                             value={report.subject}
-                            disabled={!isEditing}
-                            onChange={(e) => updateReport(report.id, { subject: e.target.value })}
+                            disabled={!isEditingThis}
+                            onChange={(e) => updateReportDraft(savedReport.id, { subject: e.target.value })}
                           />
                         </div>
                       </div>
@@ -723,17 +857,17 @@ export default function EmailSchedulerPage() {
                       <EmailChipInput
                         label="To Recipients"
                         values={report.to}
-                        disabled={!isEditing}
+                        disabled={!isEditingThis}
                         placeholder="e.g. user1@jabil.com, team@jabil.com"
-                        onChange={(next) => updateReport(report.id, { to: next })}
+                        onChange={(next) => updateReportDraft(savedReport.id, { to: next })}
                       />
 
                       <EmailChipInput
                         label="CC Recipients"
                         values={report.cc}
-                        disabled={!isEditing}
+                        disabled={!isEditingThis}
                         placeholder="e.g. manager@jabil.com"
-                        onChange={(next) => updateReport(report.id, { cc: next })}
+                        onChange={(next) => updateReportDraft(savedReport.id, { cc: next })}
                       />
 
                       {/* Status Strip */}
@@ -745,52 +879,116 @@ export default function EmailSchedulerPage() {
                           <span className="text-muted">Schedule: </span>
                           {live?.active ? (
                             <span className="fw-semibold text-success">
-                              Daily at {live.sendTime} ({live.timezone})
+                              Daily at {live.sendTime}
                             </span>
                           ) : (
                             <span className="fw-semibold text-secondary">Inactive</span>
                           )}
                         </div>
+                        {live?.active && savedConfig.enabled && (
+                          <div className="d-inline-flex align-items-center gap-1 fw-semibold text-primary">
+                            <Timer size={13} />
+                            <span>Next in {getNextRunCountdown(live.sendTime, nowMs) || '--:--:--'}</span>
+                          </div>
+                        )}
                         <div>
                           <span className="text-muted">Last run: </span>
-                          <span className="fw-medium">{formatLastRun(report.lastRunAt)}</span>
-                          {report.lastStatus === 'SUCCESS' && (
+                          <span className="fw-medium">{formatLastRun(savedReport.lastRunAt)}</span>
+                          {savedReport.lastStatus === 'SUCCESS' && (
                             <span className="badge bg-success-subtle text-success ms-2">
-                              SUCCESS ({report.lastRowCount} serials)
+                              SUCCESS ({savedReport.lastRowCount} serials)
                             </span>
                           )}
-                          {report.lastStatus === 'FAILED' && (
+                          {savedReport.lastStatus === 'FAILED' && (
                             <span className="badge bg-danger-subtle text-danger ms-2">FAILED</span>
                           )}
                         </div>
-                        {report.lastError && (
+                        {savedReport.lastError && (
                           <div className="w-100 text-danger mt-1" style={{ fontSize: '11.5px' }}>
-                            Last error: {report.lastError}
+                            Last error: {savedReport.lastError}
                           </div>
                         )}
                       </div>
+
+                      {sendingId === savedReport.id && (
+                        <div
+                          className="mt-2 rounded px-3 py-2 small d-flex align-items-center gap-2 fw-medium"
+                          style={{
+                            backgroundColor: '#eff6ff',
+                            border: '1px solid #bfdbfe',
+                            color: '#1d4ed8',
+                          }}
+                        >
+                          <Loader2 size={15} className="spin flex-shrink-0" />
+                          <span>
+                            Generating Excel report &amp; sending email to {savedReport.to.length} recipient(s)… Please wait.
+                          </span>
+                        </div>
+                      )}
                     </div>
 
-                    <div className="card-footer bg-white border-top py-2 d-flex align-items-center justify-content-end gap-2">
-                      <button
-                        type="button"
-                        className="btn btn-outline-secondary btn-sm d-inline-flex align-items-center gap-1"
-                        onClick={() => handlePreview(report.id)}
-                        disabled={previewingId === report.id}
-                      >
-                        <Eye size={14} />
-                        {previewingId === report.id ? 'Loading...' : 'Preview Email'}
-                      </button>
-                      <button
-                        type="button"
-                        className="btn btn-success btn-sm d-inline-flex align-items-center gap-1"
-                        onClick={() => handleSendNow(report)}
-                        disabled={sendingId === report.id || isEditing}
-                        title={isEditing ? 'Save or cancel your edits before sending' : 'Send report email now'}
-                      >
-                        <Send size={14} />
-                        {sendingId === report.id ? 'Sending...' : 'Send Now'}
-                      </button>
+                    <div className="card-footer bg-white border-top py-2 d-flex flex-wrap align-items-center justify-content-between gap-2">
+                      <div className="d-flex align-items-center gap-2">
+                        {!isEditingThis ? (
+                          <button
+                            type="button"
+                            className="btn btn-outline-primary btn-sm d-inline-flex align-items-center gap-1"
+                            onClick={() => handleEditReport(savedReport)}
+                            disabled={sendingId === savedReport.id}
+                          >
+                            <Pencil size={13} /> Edit Report
+                          </button>
+                        ) : (
+                          <>
+                            <button
+                              type="button"
+                              className="btn btn-outline-secondary btn-sm d-inline-flex align-items-center gap-1"
+                              onClick={() => handleCancelReport(savedReport.id)}
+                              disabled={isSavingThis}
+                            >
+                              <X size={13} /> Cancel
+                            </button>
+                            <button
+                              type="button"
+                              className="btn btn-primary btn-sm d-inline-flex align-items-center gap-1 px-3"
+                              onClick={() => handleSaveReport(savedReport.id)}
+                              disabled={isSavingThis}
+                            >
+                              <Save size={13} /> {isSavingThis ? 'Saving...' : 'Save Report'}
+                            </button>
+                          </>
+                        )}
+                      </div>
+
+                      <div className="d-flex align-items-center gap-2">
+                        <button
+                          type="button"
+                          className="btn btn-outline-secondary btn-sm d-inline-flex align-items-center gap-1"
+                          onClick={() => handlePreview(savedReport.id)}
+                          disabled={previewingId === savedReport.id || sendingId === savedReport.id}
+                        >
+                          {previewingId === savedReport.id ? (
+                            <Loader2 size={14} className="spin" />
+                          ) : (
+                            <Eye size={14} />
+                          )}
+                          {previewingId === savedReport.id ? 'Loading...' : 'Preview Email'}
+                        </button>
+                        <button
+                          type="button"
+                          className="btn btn-success btn-sm d-inline-flex align-items-center gap-1"
+                          onClick={() => handleSendNow(savedReport)}
+                          disabled={sendingId === savedReport.id || isEditingThis}
+                          title={isEditingThis ? 'Save or cancel report edits before sending' : 'Send report email now'}
+                        >
+                          {sendingId === savedReport.id ? (
+                            <Loader2 size={14} className="spin" />
+                          ) : (
+                            <Send size={14} />
+                          )}
+                          {sendingId === savedReport.id ? 'Sending...' : 'Send Now'}
+                        </button>
+                      </div>
                     </div>
                   </div>
                 </div>

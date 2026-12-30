@@ -17,7 +17,9 @@ import {
   FileBarChart,
   ShieldAlert,
   Mail,
+  KeyRound,
 } from 'lucide-react';
+import { ChangePasswordModal } from '@/components/users/ChangePasswordModal';
 
 export default function MainLayout({ children }: { children: React.ReactNode }) {
   const pathname = usePathname();
@@ -25,6 +27,7 @@ export default function MainLayout({ children }: { children: React.ReactNode }) 
   const { user, isAuthenticated, isAdmin, canPut, canPick, isLoading, logout } = useAuth();
   const [mounted, setMounted] = useState(false);
   const [mobileMenuOpen, setMobileMenuOpen] = useState(false);
+  const [changePwdOpen, setChangePwdOpen] = useState(false);
 
   useEffect(() => {
     setMounted(true);
@@ -531,6 +534,16 @@ export default function MainLayout({ children }: { children: React.ReactNode }) 
 
             <button
               className="btn-power-logout"
+              style={{ background: '#eff6ff', borderColor: '#bfdbfe', color: '#2563eb' }}
+              onClick={() => setChangePwdOpen(true)}
+              title="Change Password"
+              aria-label="Change Password"
+            >
+              <KeyRound size={13} />
+            </button>
+
+            <button
+              className="btn-power-logout"
               onClick={logout}
               title="Logout"
               aria-label="Logout"
@@ -555,13 +568,25 @@ export default function MainLayout({ children }: { children: React.ReactNode }) 
                   <span className="operator-role">{roleTitle}</span>
                 </div>
               </div>
-              <button
-                className="btn btn-sm btn-outline-danger d-inline-flex align-items-center gap-1 py-1 px-2"
-                style={{ fontSize: '12px', borderRadius: '7px' }}
-                onClick={logout}
-              >
-                <Power size={12} /> Logout
-              </button>
+              <div className="d-flex align-items-center gap-2">
+                <button
+                  className="btn btn-sm btn-outline-primary d-inline-flex align-items-center gap-1 py-1 px-2"
+                  style={{ fontSize: '12px', borderRadius: '7px' }}
+                  onClick={() => {
+                    setMobileMenuOpen(false);
+                    setChangePwdOpen(true);
+                  }}
+                >
+                  <KeyRound size={12} /> Password
+                </button>
+                <button
+                  className="btn btn-sm btn-outline-danger d-inline-flex align-items-center gap-1 py-1 px-2"
+                  style={{ fontSize: '12px', borderRadius: '7px' }}
+                  onClick={logout}
+                >
+                  <Power size={12} /> Logout
+                </button>
+              </div>
             </div>
 
             <Link
@@ -642,6 +667,11 @@ export default function MainLayout({ children }: { children: React.ReactNode }) 
       <main className="main-content-layout">
         {children}
       </main>
+
+      <ChangePasswordModal
+        isOpen={changePwdOpen}
+        onClose={() => setChangePwdOpen(false)}
+      />
     </div>
   );
 }
