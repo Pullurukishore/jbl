@@ -1,17 +1,26 @@
 const fs = require('fs');
 const path = require('path');
+const crypto = require('crypto');
 const ExcelJS = require('exceljs');
 const nodemailer = require('nodemailer');
 const { Op } = require('sequelize');
 const db = require('../models');
 
 const CONFIG_PATH = path.join(__dirname, '..', 'config', 'email.config.json');
+const EXPORT_DIR = path.join(__dirname, '..', 'exports', 'email-reports');
+const MAX_ATTACHMENT_MB = 15;
+const MAX_ROWS_PER_SHEET = 1000000;
+const STREAM_BATCH_SIZE = 5000;
+const FILE_RETENTION_DAYS = 10;
+
+const inFlightReports = new Set();
 
 const MONTHS_SHORT = ['Jan', 'Feb', 'Mar', 'Apr', 'May', 'Jun', 'Jul', 'Aug', 'Sep', 'Oct', 'Nov', 'Dec'];
 
 const DEFAULT_CONFIG = {
     enabled: true,
     timezone: 'Asia/Kolkata',
+    publicBaseUrl: '',
     smtp: {
         host: 'corimc04.corp.jabil.org',
         port: 25,
@@ -61,6 +70,64 @@ const DEFAULT_CONFIG = {
 
 const EMAIL_REGEX = /^[^\s@]+@[^\s@]+\.[^\s@]+$/;
 
+function writeJsonAtomic(filePath, data) {
+    fs.mkdirSync(path.dirname(filePath), { recursive: true });
+    const tmpPath = `${filePath}.${process.pid}.${Date.now()}.tmp`;
+    fs.writeFileSync(tmpPath, JSON.stringify(data, null, 2), 'utf8');
+    fs.renameSync(tmpPath, filePath);
+}
+
+function getSigningSecret() {
+    return process.env.JWT_SECRET || 'KARDEX_EMAIL_EXPORT_DEFAULT_SECRET';
+}
+
+function signDownloadToken(fileName, expiresAtMs) {
+    const payload = `${fileName}.${expiresAtMs}`;
+    const sig = crypto
+        .createHmac('sha256', getSigningSecret())
+        .update(payload)
+        .digest('hex');
+    return `${expiresAtMs}.${sig}`;
+}
+
+function verifyDownloadToken(fileName, token) {
+    if (!fileName || !token || typeof token !== 'string') return false;
+    const parts = token.split('.');
+    if (parts.length !== 2) return false;
+    const expiresAtMs = Number(parts[0]);
+    const sig = parts[1];
+    if (!Number.isFinite(expiresAtMs) || Date.now() > expiresAtMs) return false;
+    const expected = crypto
+        .createHmac('sha256', getSigningSecret())
+        .update(`${fileName}.${expiresAtMs}`)
+        .digest('hex');
+    const a = Buffer.from(sig, 'utf8');
+    const b = Buffer.from(expected, 'utf8');
+    if (a.length !== b.length) return false;
+    return crypto.timingSafeEqual(a, b);
+}
+
+function cleanupOldExportFiles(retentionDays = FILE_RETENTION_DAYS) {
+    try {
+        if (!fs.existsSync(EXPORT_DIR)) return;
+        const cutoffMs = Date.now() - retentionDays * 24 * 60 * 60 * 1000;
+        for (const entry of fs.readdirSync(EXPORT_DIR)) {
+            if (!entry.toLowerCase().endsWith('.xlsx')) continue;
+            const fullPath = path.join(EXPORT_DIR, entry);
+            try {
+                const stat = fs.statSync(fullPath);
+                if (stat.isFile() && stat.mtimeMs < cutoffMs) {
+                    fs.unlinkSync(fullPath);
+                }
+            } catch {
+                // ignore individual cleanup errors
+            }
+        }
+    } catch {
+        // ignore directory cleanup errors
+    }
+}
+
 function formatShortDate(date = new Date()) {
     const d = String(date.getDate()).padStart(2, '0');
     const m = MONTHS_SHORT[date.getMonth()];
@@ -86,7 +153,8 @@ function formatDateTimeDisplay(value) {
     if (!value) return '';
     const d = new Date(value);
     if (isNaN(d.getTime())) return '';
-    return d.toISOString().replace('T', ' ').slice(0, 19);
+    const pad = (n) => String(n).padStart(2, '0');
+    return `${d.getFullYear()}-${pad(d.getMonth() + 1)}-${pad(d.getDate())} ${pad(d.getHours())}:${pad(d.getMinutes())}:${pad(d.getSeconds())}`;
 }
 
 function escapeHtml(value) {
@@ -130,8 +198,7 @@ function normalizeSendTime(rawTime, fallback = '08:00') {
 function loadEmailConfig() {
     try {
         if (!fs.existsSync(CONFIG_PATH)) {
-            fs.mkdirSync(path.dirname(CONFIG_PATH), { recursive: true });
-            fs.writeFileSync(CONFIG_PATH, JSON.stringify(DEFAULT_CONFIG, null, 2), 'utf8');
+            writeJsonAtomic(CONFIG_PATH, DEFAULT_CONFIG);
             return JSON.parse(JSON.stringify(DEFAULT_CONFIG));
         }
         const raw = fs.readFileSync(CONFIG_PATH, 'utf8');
@@ -157,7 +224,6 @@ function loadEmailConfig() {
             };
         });
 
-        // Retain any extra custom reports added directly to the JSON file
         for (const extra of incomingReports) {
             if (extra && extra.id && !defaultReportsById.has(extra.id)) {
                 mergedReports.push(extra);
@@ -169,6 +235,7 @@ function loadEmailConfig() {
             timezone: typeof parsed.timezone === 'string' && parsed.timezone.trim()
                 ? parsed.timezone.trim()
                 : DEFAULT_CONFIG.timezone,
+            publicBaseUrl: typeof parsed.publicBaseUrl === 'string' ? parsed.publicBaseUrl.trim() : '',
             smtp: {
                 ...DEFAULT_CONFIG.smtp,
                 ...(parsed.smtp || {}),
@@ -207,7 +274,6 @@ function saveEmailConfig(nextConfig) {
         throw new Error('From Email Address must be a valid email format (e.g., adapter-kanban-aging@jabil.com).');
     }
 
-    // Preserve existing password if UI sends masked placeholder or leaves untouched
     const incomingPass = nextConfig?.smtp?.pass;
     const resolvedPass = (incomingPass === undefined || incomingPass === '********')
         ? (current.smtp.pass || '')
@@ -245,10 +311,11 @@ function saveEmailConfig(nextConfig) {
     const sanitized = {
         enabled: Boolean(nextConfig?.enabled ?? current.enabled),
         timezone: String(nextConfig?.timezone ?? current.timezone).trim() || 'Asia/Kolkata',
+        publicBaseUrl: String(nextConfig?.publicBaseUrl ?? current.publicBaseUrl ?? '').trim(),
         smtp: {
             host: smtpHost,
             port: smtpPort,
-            secure: Boolean(nextConfig?.smtp?.secure ?? current.smtp.secure),
+            secure: smtpPort === 465 ? true : Boolean(nextConfig?.smtp?.secure ?? current.smtp.secure),
             rejectUnauthorized: Boolean(nextConfig?.smtp?.rejectUnauthorized ?? current.smtp.rejectUnauthorized),
             user: String(nextConfig?.smtp?.user ?? current.smtp.user).trim(),
             pass: resolvedPass
@@ -260,8 +327,7 @@ function saveEmailConfig(nextConfig) {
         reports: updatedReports
     };
 
-    fs.mkdirSync(path.dirname(CONFIG_PATH), { recursive: true });
-    fs.writeFileSync(CONFIG_PATH, JSON.stringify(sanitized, null, 2), 'utf8');
+    writeJsonAtomic(CONFIG_PATH, sanitized);
     return sanitized;
 }
 
@@ -271,7 +337,7 @@ function updateReportRunStatus(reportId, statusUpdate) {
         const target = current.reports.find((r) => r.id === reportId);
         if (!target) return;
         Object.assign(target, statusUpdate);
-        fs.writeFileSync(CONFIG_PATH, JSON.stringify(current, null, 2), 'utf8');
+        writeJsonAtomic(CONFIG_PATH, current);
     } catch (err) {
         console.error('[EMAIL CONFIG] Failed to persist run status:', err.message);
     }
@@ -291,7 +357,6 @@ function getPublicEmailConfig() {
 
 function createTransporter(smtpConfig) {
     const port = Number(smtpConfig.port) || 25;
-    // Port 465 always requires implicit SSL/TLS
     const secure = port === 465 ? true : Boolean(smtpConfig.secure);
     const transportOptions = {
         host: smtpConfig.host,
@@ -299,13 +364,12 @@ function createTransporter(smtpConfig) {
         secure,
         connectionTimeout: 15000,
         greetingTimeout: 15000,
-        socketTimeout: 30000,
+        socketTimeout: 60000,
         tls: {
             rejectUnauthorized: Boolean(smtpConfig.rejectUnauthorized)
         }
     };
 
-    // Only include auth when credentials are actually provided (required for unauthenticated corporate relays)
     if (smtpConfig.user && smtpConfig.pass) {
         transportOptions.auth = {
             user: smtpConfig.user,
@@ -316,21 +380,16 @@ function createTransporter(smtpConfig) {
     return nodemailer.createTransport(transportOptions);
 }
 
-/**
- * Determine 100-day bucket label for birth aging (e.g., 300-399, 400-499, 500-599, 700-799).
- */
 function getAgingHundredBucket(days) {
     const start = Math.floor(days / 100) * 100;
-    const end = start + 99;
-    return `${start}-${end}`;
+    return `${start}-${start + 99}`;
 }
 
 function calculateDaysSince(dateValue, now = new Date()) {
     if (!dateValue) return null;
     const ms = new Date(dateValue).getTime();
     if (isNaN(ms)) return null;
-    const diffMs = now.getTime() - ms;
-    return Math.floor(diffMs / (1000 * 60 * 60 * 24));
+    return Math.floor((now.getTime() - ms) / (1000 * 60 * 60 * 24));
 }
 
 function normalizeText(value, fallback = 'UNKNOWN') {
@@ -339,7 +398,7 @@ function normalizeText(value, fallback = 'UNKNOWN') {
 }
 
 /**
- * Pure aggregation helper for Report 1: AVAILABLE serial numbers with birth aging > thresholdDays.
+ * Pure aggregation helper (kept for unit testing & compatibility)
  */
 function aggregateAging300Rows(records, { thresholdDays = 300, now = new Date() } = {}) {
     const bucketSet = new Set();
@@ -384,13 +443,12 @@ function aggregateAging300Rows(records, { thresholdDays = 300, now = new Date() 
             birth_age_days: birthDays,
             aging_bucket: bucketLabel,
             scanned_at: row.scanned_at || null,
-            hu_id: row.handling_unit?.hu_id || row.hu_id || '',
-            compartment_number: row.compartment?.compartment_number ?? row.compartment_number ?? ''
+            hu_id: row['handling_unit.hu_id'] || row.handling_unit?.hu_id || row.hu_id || '',
+            compartment_number: row['compartment.compartment_number'] ?? row.compartment?.compartment_number ?? row.compartment_number ?? ''
         });
     }
 
     const buckets = Array.from(bucketSet).sort((a, b) => (bucketStarts.get(a) || 0) - (bucketStarts.get(b) || 0));
-
     const summaryRows = Array.from(groupMap.values()).sort((a, b) => {
         const mCmp = a.model_number.localeCompare(b.model_number);
         if (mCmp !== 0) return mCmp;
@@ -402,26 +460,13 @@ function aggregateAging300Rows(records, { thresholdDays = 300, now = new Date() 
     for (const b of buckets) bucketTotals[b] = 0;
     for (const r of summaryRows) {
         grandTotal += r.grand_total;
-        for (const b of buckets) {
-            bucketTotals[b] += r.buckets[b] || 0;
-        }
+        for (const b of buckets) bucketTotals[b] += r.buckets[b] || 0;
     }
 
     detailRows.sort((a, b) => b.birth_age_days - a.birth_age_days);
-
-    return {
-        thresholdDays,
-        buckets,
-        summaryRows,
-        bucketTotals,
-        grandTotal,
-        detailRows
-    };
+    return { thresholdDays, buckets, summaryRows, bucketTotals, grandTotal, detailRows };
 }
 
-/**
- * Pure aggregation helper for Report 2: all AVAILABLE serial numbers grouped by FAMILY & MODEL NUMBER.
- */
 function aggregateWipDumpRows(records, { now = new Date() } = {}) {
     const groupMap = new Map();
     const detailRows = [];
@@ -432,11 +477,7 @@ function aggregateWipDumpRows(records, { now = new Date() } = {}) {
         const key = `${family}||${modelNumber}`;
 
         if (!groupMap.has(key)) {
-            groupMap.set(key, {
-                family,
-                model_number: modelNumber,
-                serial_count: 0
-            });
+            groupMap.set(key, { family, model_number: modelNumber, serial_count: 0 });
         }
         groupMap.get(key).serial_count += 1;
 
@@ -452,8 +493,8 @@ function aggregateWipDumpRows(records, { now = new Date() } = {}) {
             birth_date: row.birth_date || null,
             birth_age_days: birthDays !== null ? birthDays : '',
             scanned_at: row.scanned_at || null,
-            hu_id: row.handling_unit?.hu_id || row.hu_id || '',
-            compartment_number: row.compartment?.compartment_number ?? row.compartment_number ?? ''
+            hu_id: row['handling_unit.hu_id'] || row.handling_unit?.hu_id || row.hu_id || '',
+            compartment_number: row['compartment.compartment_number'] ?? row.compartment?.compartment_number ?? row.compartment_number ?? ''
         });
     }
 
@@ -462,57 +503,377 @@ function aggregateWipDumpRows(records, { now = new Date() } = {}) {
         if (fCmp !== 0) return fCmp;
         return a.model_number.localeCompare(b.model_number);
     });
-
     const grandTotal = summaryRows.reduce((acc, r) => acc + r.serial_count, 0);
-
-    return {
-        summaryRows,
-        grandTotal,
-        detailRows
-    };
+    return { summaryRows, grandTotal, detailRows };
 }
 
-async function fetchAvailablePutRecords({ requireBirthDate = false, birthCutoffDate = null } = {}) {
-    const whereClause = {
-        pick_status: 'AVAILABLE'
-    };
+/**
+ * Fast SQL GROUP BY summary for Report 1 — handles 10 lakh+ rows in milliseconds
+ */
+async function fetchAging300Summary(thresholdDays = 300, now = new Date()) {
+    const dialect = db.sequelize.getDialect();
+    let rows;
 
-    if (requireBirthDate) {
-        whereClause.birth_date = birthCutoffDate
-            ? { [Op.ne]: null, [Op.lt]: birthCutoffDate }
-            : { [Op.ne]: null };
+    if (dialect === 'postgres') {
+        const sql = `
+            SELECT
+                COALESCE(NULLIF(TRIM("model_number"), ''), 'UNKNOWN') AS model_number,
+                COALESCE(NULLIF(TRIM("family_text"), ''), 'UNASSIGNED') AS family,
+                (FLOOR(FLOOR(EXTRACT(EPOCH FROM (:now::timestamptz - "birth_date")) / 86400) / 100) * 100)::int AS bucket_start,
+                COUNT(*)::int AS cnt
+            FROM "put"
+            WHERE "pick_status" = 'AVAILABLE'
+              AND "birth_date" IS NOT NULL
+              AND FLOOR(EXTRACT(EPOCH FROM (:now::timestamptz - "birth_date")) / 86400) > :thresholdDays
+            GROUP BY 1, 2, 3
+            ORDER BY 1 ASC, 2 ASC, 3 ASC
+        `;
+        rows = await db.sequelize.query(sql, {
+            replacements: { now: now.toISOString(), thresholdDays },
+            type: db.Sequelize.QueryTypes.SELECT
+        });
+    } else {
+        const cutoff = new Date(now.getTime() - thresholdDays * 86400000);
+        const recs = await db.put.findAll({
+            where: { pick_status: 'AVAILABLE', birth_date: { [Op.ne]: null, [Op.lt]: cutoff } },
+            attributes: ['model_number', 'family_text', 'birth_date'],
+            raw: true
+        });
+        return aggregateAging300Rows(recs, { thresholdDays, now });
     }
 
-    return db.put.findAll({
-        where: whereClause,
-        attributes: [
-            'serial_number',
-            'model_number',
-            'family_text',
-            'revision',
-            'batch_id',
-            'process_status',
-            'pick_status',
-            'birth_date',
-            'scanned_at'
-        ],
-        include: [
-            {
-                model: db.handling_unit,
-                attributes: ['hu_id'],
-                required: false
-            },
-            {
-                model: db.compartment,
-                attributes: ['compartment_number'],
-                required: false
-            }
-        ],
-        order: [['model_number', 'ASC'], ['serial_number', 'ASC']]
+    const bucketSet = new Set();
+    const bucketStarts = new Map();
+    const groupMap = new Map();
+
+    for (const r of rows) {
+        const bStart = Number(r.bucket_start);
+        const bLabel = `${bStart}-${bStart + 99}`;
+        const cnt = Number(r.cnt) || 0;
+        bucketSet.add(bLabel);
+        bucketStarts.set(bLabel, bStart);
+
+        const key = `${r.model_number}||${r.family}`;
+        if (!groupMap.has(key)) {
+            groupMap.set(key, {
+                model_number: r.model_number,
+                family: r.family,
+                buckets: {},
+                grand_total: 0
+            });
+        }
+        const entry = groupMap.get(key);
+        entry.buckets[bLabel] = (entry.buckets[bLabel] || 0) + cnt;
+        entry.grand_total += cnt;
+    }
+
+    const buckets = Array.from(bucketSet).sort((a, b) => (bucketStarts.get(a) || 0) - (bucketStarts.get(b) || 0));
+    const summaryRows = Array.from(groupMap.values()).sort((a, b) => {
+        const mCmp = a.model_number.localeCompare(b.model_number);
+        if (mCmp !== 0) return mCmp;
+        return a.family.localeCompare(b.family);
     });
+
+    const bucketTotals = {};
+    let grandTotal = 0;
+    for (const b of buckets) bucketTotals[b] = 0;
+    for (const r of summaryRows) {
+        grandTotal += r.grand_total;
+        for (const b of buckets) bucketTotals[b] += r.buckets[b] || 0;
+    }
+
+    return { thresholdDays, buckets, summaryRows, bucketTotals, grandTotal };
 }
 
-function buildAging300Html(agg) {
+/**
+ * Fast SQL GROUP BY summary for Report 2 — handles 10 lakh+ rows in milliseconds
+ */
+async function fetchWipDumpSummary() {
+    const dialect = db.sequelize.getDialect();
+    if (dialect === 'postgres') {
+        const sql = `
+            SELECT
+                COALESCE(NULLIF(TRIM("family_text"), ''), 'UNASSIGNED') AS family,
+                COALESCE(NULLIF(TRIM("model_number"), ''), 'UNKNOWN') AS model_number,
+                COUNT(*)::int AS serial_count
+            FROM "put"
+            WHERE "pick_status" = 'AVAILABLE'
+            GROUP BY 1, 2
+            ORDER BY 1 ASC, 2 ASC
+        `;
+        const rows = await db.sequelize.query(sql, { type: db.Sequelize.QueryTypes.SELECT });
+        const summaryRows = rows.map((r) => ({
+            family: r.family,
+            model_number: r.model_number,
+            serial_count: Number(r.serial_count) || 0
+        }));
+        const grandTotal = summaryRows.reduce((acc, r) => acc + r.serial_count, 0);
+        return { summaryRows, grandTotal };
+    }
+
+    const recs = await db.put.findAll({
+        where: { pick_status: 'AVAILABLE' },
+        attributes: ['model_number', 'family_text'],
+        raw: true
+    });
+    return aggregateWipDumpRows(recs);
+}
+
+/**
+ * Stream rows to an Excel .xlsx file on disk using WorkbookWriter + keyset pagination.
+ * Auto-splits Serial Details into multiple sheets at 1,000,000 rows per sheet.
+ * Constant low RAM even for 10 lakh+ rows.
+ */
+async function streamReportWorkbookToFile({ reportId, agg, filePath, thresholdDays = 300, now = new Date() }) {
+    fs.mkdirSync(path.dirname(filePath), { recursive: true });
+    const workbook = new ExcelJS.stream.xlsx.WorkbookWriter({
+        filename: filePath,
+        useStyles: true,
+        useSharedStrings: false
+    });
+
+    const isAging = reportId === 'aging_300_plus';
+    const headerFill = { type: 'pattern', pattern: 'solid', fgColor: { argb: 'FFCFE2F3' } };
+    const totalFill = { type: 'pattern', pattern: 'solid', fgColor: { argb: 'FFE8F1FA' } };
+    const thinBorder = {
+        top: { style: 'thin' }, left: { style: 'thin' },
+        bottom: { style: 'thin' }, right: { style: 'thin' }
+    };
+
+    // Sheet 1: Summary pivot
+    const summarySheet = workbook.addWorksheet(isAging ? 'Aging Summary' : 'WIP Summary');
+    if (isAging) {
+        const headers = ['MODEL NUMBER', 'FAMILY', ...agg.buckets, 'Grand Total'];
+        summarySheet.columns = headers.map((_, i) => ({ width: i === 0 ? 24 : i === 1 ? 18 : 13 }));
+        const hRow = summarySheet.addRow(headers);
+        hRow.eachCell((cell) => {
+            cell.font = { bold: true };
+            cell.fill = headerFill;
+            cell.alignment = { horizontal: 'center', vertical: 'middle' };
+            cell.border = thinBorder;
+        });
+        hRow.commit();
+
+        for (const r of agg.summaryRows) {
+            const row = summarySheet.addRow([
+                r.model_number,
+                r.family,
+                ...agg.buckets.map((b) => r.buckets[b] || ''),
+                r.grand_total
+            ]);
+            row.eachCell((cell, colNum) => {
+                cell.alignment = { horizontal: 'center' };
+                if (colNum <= 2 || colNum === headers.length) cell.font = { bold: true };
+                cell.border = thinBorder;
+            });
+            row.commit();
+        }
+
+        if (agg.summaryRows.length > 0) {
+            const totalRow = summarySheet.addRow([
+                'Grand Total',
+                '',
+                ...agg.buckets.map((b) => agg.bucketTotals[b] || 0),
+                agg.grandTotal
+            ]);
+            totalRow.eachCell((cell) => {
+                cell.font = { bold: true };
+                cell.fill = totalFill;
+                cell.alignment = { horizontal: 'center' };
+                cell.border = thinBorder;
+            });
+            totalRow.commit();
+        }
+    } else {
+        summarySheet.columns = [{ width: 20 }, { width: 24 }, { width: 22 }];
+        const hRow = summarySheet.addRow(['FAMILY', 'MODEL NUMBER', 'Count of SERIAL NUMBER']);
+        hRow.eachCell((cell) => {
+            cell.font = { bold: true };
+            cell.fill = headerFill;
+            cell.alignment = { horizontal: 'center', vertical: 'middle' };
+            cell.border = thinBorder;
+        });
+        hRow.commit();
+
+        for (const r of agg.summaryRows) {
+            const row = summarySheet.addRow([r.family, r.model_number, r.serial_count]);
+            row.eachCell((cell, colNum) => {
+                cell.alignment = { horizontal: 'center' };
+                if (colNum === 1) cell.font = { bold: true };
+                cell.border = thinBorder;
+            });
+            row.commit();
+        }
+
+        if (agg.summaryRows.length > 0) {
+            const totalRow = summarySheet.addRow(['Grand Total', '', agg.grandTotal]);
+            totalRow.eachCell((cell) => {
+                cell.font = { bold: true };
+                cell.fill = totalFill;
+                cell.alignment = { horizontal: 'center' };
+                cell.border = thinBorder;
+            });
+            totalRow.commit();
+        }
+    }
+    summarySheet.commit();
+
+    // Sheet 2+: Serial Details (auto-split at 1,000,000 rows per sheet)
+    const createDetailSheet = (sheetIndex) => {
+        const name = sheetIndex === 1 ? 'Serial Details' : `Serial Details ${sheetIndex}`;
+        const ws = workbook.addWorksheet(name);
+        ws.columns = isAging
+            ? [
+                { header: 'Serial Number', key: 'serial_number', width: 22 },
+                { header: 'Model Number', key: 'model_number', width: 22 },
+                { header: 'Family', key: 'family', width: 16 },
+                { header: 'Revision', key: 'revision', width: 12 },
+                { header: 'Batch ID', key: 'batch_id', width: 16 },
+                { header: 'Process Status', key: 'process_status', width: 15 },
+                { header: 'Pick Status', key: 'pick_status', width: 13 },
+                { header: 'Birth Date', key: 'birth_date', width: 20 },
+                { header: 'Birth Age (Days)', key: 'birth_age_days', width: 16 },
+                { header: 'Aging Bucket', key: 'aging_bucket', width: 14 },
+                { header: 'HU / Bin ID', key: 'hu_id', width: 16 },
+                { header: 'Compartment', key: 'compartment_number', width: 13 },
+                { header: 'PUT Scanned At', key: 'scanned_at', width: 20 }
+            ]
+            : [
+                { header: 'Serial Number', key: 'serial_number', width: 22 },
+                { header: 'Family', key: 'family', width: 16 },
+                { header: 'Model Number', key: 'model_number', width: 22 },
+                { header: 'Revision', key: 'revision', width: 12 },
+                { header: 'Batch ID', key: 'batch_id', width: 16 },
+                { header: 'Process Status', key: 'process_status', width: 15 },
+                { header: 'Pick Status', key: 'pick_status', width: 13 },
+                { header: 'Birth Date', key: 'birth_date', width: 20 },
+                { header: 'Birth Age (Days)', key: 'birth_age_days', width: 16 },
+                { header: 'HU / Bin ID', key: 'hu_id', width: 16 },
+                { header: 'Compartment', key: 'compartment_number', width: 13 },
+                { header: 'PUT Scanned At', key: 'scanned_at', width: 20 }
+            ];
+        ws.getRow(1).eachCell((cell) => {
+            cell.font = { bold: true };
+            cell.fill = headerFill;
+        });
+        ws.getRow(1).commit();
+        return ws;
+    };
+
+    let sheetIndex = 1;
+    let rowsInCurrentSheet = 0;
+    let detailSheet = createDetailSheet(sheetIndex);
+    let lastId = 0;
+    let totalWritten = 0;
+
+    const cutoffDate = isAging ? new Date(now.getTime() - thresholdDays * 86400000) : null;
+
+    while (true) {
+        const whereClause = {
+            pick_status: 'AVAILABLE',
+            id: { [Op.gt]: lastId }
+        };
+        if (isAging) {
+            whereClause.birth_date = { [Op.ne]: null, [Op.lt]: cutoffDate };
+        }
+
+        const batch = await db.put.findAll({
+            where: whereClause,
+            attributes: [
+                'id',
+                'serial_number',
+                'model_number',
+                'family_text',
+                'revision',
+                'batch_id',
+                'process_status',
+                'pick_status',
+                'birth_date',
+                'scanned_at'
+            ],
+            include: [
+                { model: db.handling_unit, attributes: ['hu_id'], required: false },
+                { model: db.compartment, attributes: ['compartment_number'], required: false }
+            ],
+            order: [['id', 'ASC']],
+            limit: STREAM_BATCH_SIZE,
+            raw: true,
+            nest: false
+        });
+
+        if (!batch || batch.length === 0) break;
+
+        for (const r of batch) {
+            lastId = r.id;
+            const birthDays = calculateDaysSince(r.birth_date, now);
+            if (isAging && (birthDays === null || birthDays <= thresholdDays)) continue;
+
+            if (rowsInCurrentSheet >= MAX_ROWS_PER_SHEET) {
+                detailSheet.commit();
+                sheetIndex += 1;
+                rowsInCurrentSheet = 0;
+                detailSheet = createDetailSheet(sheetIndex);
+            }
+
+            const rowObj = {
+                serial_number: r.serial_number || '',
+                model_number: normalizeText(r.model_number, 'UNKNOWN'),
+                family: normalizeText(r.family_text, 'UNASSIGNED'),
+                revision: r.revision || '',
+                batch_id: r.batch_id || '',
+                process_status: r.process_status || '',
+                pick_status: r.pick_status || 'AVAILABLE',
+                birth_date: formatDateTimeDisplay(r.birth_date),
+                birth_age_days: birthDays !== null ? birthDays : '',
+                hu_id: r['handling_unit.hu_id'] || '',
+                compartment_number: r['compartment.compartment_number'] ?? '',
+                scanned_at: formatDateTimeDisplay(r.scanned_at)
+            };
+            if (isAging) {
+                rowObj.aging_bucket = getAgingHundredBucket(birthDays);
+            }
+
+            detailSheet.addRow(rowObj).commit();
+            rowsInCurrentSheet += 1;
+            totalWritten += 1;
+        }
+
+        if (batch.length < STREAM_BATCH_SIZE) break;
+    }
+
+    detailSheet.commit();
+    await workbook.commit();
+
+    const stat = fs.statSync(filePath);
+    return {
+        filePath,
+        fileSizeBytes: stat.size,
+        fileSizeMb: stat.size / (1024 * 1024),
+        sheetCount: sheetIndex,
+        rowsWritten: totalWritten
+    };
+}
+
+function buildLargeFileNoticeHtml({ fileName, fileSizeMb, downloadUrl, filePath, sheetCount }) {
+    const sheetNote = sheetCount > 1
+        ? ` (split across ${sheetCount} sheets due to Excel's 1M row-per-sheet limit)`
+        : '';
+    return `<div style="margin-top:14px;padding:12px 14px;border:1px solid #f59e0b;background-color:#fffbeb;border-radius:6px;font-size:12.5px;color:#78350f;">
+  <strong>Large Excel Report (${fileSizeMb.toFixed(2)} MB)</strong>${escapeHtml(sheetNote)}<br/>
+  The Excel file exceeds the ${MAX_ATTACHMENT_MB} MB email attachment limit, so it was saved on the server instead of attached directly.<br/>
+  ${downloadUrl ? `<div style="margin-top:8px;"><a href="${escapeHtml(downloadUrl)}" style="display:inline-block;padding:6px 14px;background-color:#2563eb;color:#ffffff;text-decoration:none;border-radius:4px;font-weight:bold;">Download ${escapeHtml(fileName)}</a></div>` : ''}
+  <div style="margin-top:6px;font-size:11px;color:#92400e;">Server path: <code>${escapeHtml(filePath)}</code> (available for ${FILE_RETENTION_DAYS} days)</div>
+</div>`;
+}
+
+function buildFooterHtml(attached = true) {
+    const note = attached
+        ? 'Note: Complete serial number details are attached in the Excel report.'
+        : 'Note: Complete serial number details are available via the download link above.';
+    return `<p style="margin-top:14px;font-size:11px;color:#666666;">${note}<br/><strong>This is a system-generated email. Please do not reply to this email.</strong></p>`;
+}
+
+function buildAging300Html(agg, extraNoticeHtml = '', attached = true) {
     const headerCols = ['MODEL NUMBER', 'FAMILY', ...agg.buckets, 'Grand Total'];
     const thStyle = 'background-color:#cfe2f3;color:#000000;font-weight:bold;border:1px solid #999999;padding:5px 10px;text-align:center;font-size:12px;white-space:nowrap;';
     const tdTextStyle = 'border:1px solid #999999;padding:4px 10px;text-align:center;font-size:12px;font-weight:bold;color:#000000;';
@@ -557,12 +918,13 @@ function buildAging300Html(agg) {
       ${tableBody}
     </tbody>
   </table>
-  <p style="margin-top:14px;font-size:11px;color:#666666;">Note: Complete serial number details are attached in the Excel report.<br/><strong>This is a system-generated email. Please do not reply to this email.</strong></p>
+  ${extraNoticeHtml}
+  ${buildFooterHtml(attached)}
 </body>
 </html>`;
 }
 
-function buildWipDumpHtml(agg, reportDate = new Date()) {
+function buildWipDumpHtml(agg, reportDate = new Date(), extraNoticeHtml = '', attached = true) {
     const longDate = formatLongDate(reportDate);
     const thStyle = 'background-color:#cfe2f3;color:#000000;font-weight:bold;border:1px solid #999999;padding:5px 12px;text-align:center;font-size:12px;white-space:nowrap;';
     const tdFamilyStyle = 'border:1px solid #999999;padding:4px 12px;text-align:center;font-size:12px;font-weight:bold;color:#000000;';
@@ -606,196 +968,68 @@ function buildWipDumpHtml(agg, reportDate = new Date()) {
       ${tableBody}
     </tbody>
   </table>
-  <p style="margin-top:14px;font-size:11px;color:#666666;">Note: Complete serial number details are attached in the Excel report.<br/><strong>This is a system-generated email. Please do not reply to this email.</strong></p>
+  ${extraNoticeHtml}
+  ${buildFooterHtml(attached)}
 </body>
 </html>`;
 }
 
-async function buildAging300WorkbookBuffer(agg) {
-    const workbook = new ExcelJS.Workbook();
-    workbook.creator = 'Jabil Kardex Adapter Validation';
-    workbook.created = new Date();
-
-    // Sheet 1: Summary Pivot
-    const summarySheet = workbook.addWorksheet('Aging Summary');
-    const summaryHeaders = ['MODEL NUMBER', 'FAMILY', ...agg.buckets, 'Grand Total'];
-    const headerRow = summarySheet.addRow(summaryHeaders);
-    headerRow.eachCell((cell) => {
-        cell.font = { bold: true };
-        cell.fill = { type: 'pattern', pattern: 'solid', fgColor: { argb: 'FFCFE2F3' } };
-        cell.alignment = { horizontal: 'center', vertical: 'middle' };
-        cell.border = {
-            top: { style: 'thin' }, left: { style: 'thin' },
-            bottom: { style: 'thin' }, right: { style: 'thin' }
-        };
-    });
-
-    for (const row of agg.summaryRows) {
-        const values = [row.model_number, row.family, ...agg.buckets.map((b) => row.buckets[b] || ''), row.grand_total];
-        const r = summarySheet.addRow(values);
-        r.eachCell((cell, colNumber) => {
-            cell.alignment = { horizontal: 'center' };
-            if (colNumber <= 2 || colNumber === summaryHeaders.length) {
-                cell.font = { bold: true };
-            }
-            cell.border = {
-                top: { style: 'thin' }, left: { style: 'thin' },
-                bottom: { style: 'thin' }, right: { style: 'thin' }
-            };
-        });
-    }
-
-    if (agg.summaryRows.length > 0) {
-        const totalRow = summarySheet.addRow([
-            'Grand Total',
-            '',
-            ...agg.buckets.map((b) => agg.bucketTotals[b] || 0),
-            agg.grandTotal
-        ]);
-        totalRow.eachCell((cell) => {
-            cell.font = { bold: true };
-            cell.fill = { type: 'pattern', pattern: 'solid', fgColor: { argb: 'FFE8F1FA' } };
-            cell.alignment = { horizontal: 'center' };
-            cell.border = {
-                top: { style: 'thin' }, left: { style: 'thin' },
-                bottom: { style: 'thin' }, right: { style: 'thin' }
-            };
-        });
-    }
-
-    summarySheet.columns = summaryHeaders.map((h, i) => ({ width: i === 0 ? 24 : i === 1 ? 18 : 13 }));
-
-    // Sheet 2: Serial Details
-    const detailSheet = workbook.addWorksheet('Serial Details');
-    detailSheet.columns = [
-        { header: 'Serial Number', key: 'serial_number', width: 22 },
-        { header: 'Model Number', key: 'model_number', width: 22 },
-        { header: 'Family', key: 'family', width: 16 },
-        { header: 'Revision', key: 'revision', width: 12 },
-        { header: 'Batch ID', key: 'batch_id', width: 16 },
-        { header: 'Process Status', key: 'process_status', width: 15 },
-        { header: 'Pick Status', key: 'pick_status', width: 13 },
-        { header: 'Birth Date', key: 'birth_date', width: 20 },
-        { header: 'Birth Age (Days)', key: 'birth_age_days', width: 16 },
-        { header: 'Aging Bucket', key: 'aging_bucket', width: 14 },
-        { header: 'HU / Bin ID', key: 'hu_id', width: 16 },
-        { header: 'Compartment', key: 'compartment_number', width: 13 },
-        { header: 'PUT Scanned At', key: 'scanned_at', width: 20 }
-    ];
-    detailSheet.getRow(1).eachCell((cell) => {
-        cell.font = { bold: true };
-        cell.fill = { type: 'pattern', pattern: 'solid', fgColor: { argb: 'FFCFE2F3' } };
-    });
-
-    for (const d of agg.detailRows) {
-        detailSheet.addRow({
-            ...d,
-            birth_date: formatDateTimeDisplay(d.birth_date),
-            scanned_at: formatDateTimeDisplay(d.scanned_at)
-        });
-    }
-
-    return workbook.xlsx.writeBuffer();
+function buildDownloadUrl(fileName, config) {
+    const expiresAtMs = Date.now() + FILE_RETENTION_DAYS * 24 * 60 * 60 * 1000;
+    const token = signDownloadToken(fileName, expiresAtMs);
+    const base = config.publicBaseUrl
+        ? config.publicBaseUrl.replace(/\/+$/, '')
+        : `http://${process.env.SERVER_IP || 'localhost'}:${process.env.PORT || 5005}`;
+    return `${base}/api/email-scheduler/download/${encodeURIComponent(fileName)}?token=${encodeURIComponent(token)}`;
 }
 
-async function buildWipDumpWorkbookBuffer(agg) {
-    const workbook = new ExcelJS.Workbook();
-    workbook.creator = 'Jabil Kardex Adapter Validation';
-    workbook.created = new Date();
-
-    // Sheet 1: Summary
-    const summarySheet = workbook.addWorksheet('WIP Summary');
-    const headerRow = summarySheet.addRow(['FAMILY', 'MODEL NUMBER', 'Count of SERIAL NUMBER']);
-    headerRow.eachCell((cell) => {
-        cell.font = { bold: true };
-        cell.fill = { type: 'pattern', pattern: 'solid', fgColor: { argb: 'FFCFE2F3' } };
-        cell.alignment = { horizontal: 'center', vertical: 'middle' };
-        cell.border = {
-            top: { style: 'thin' }, left: { style: 'thin' },
-            bottom: { style: 'thin' }, right: { style: 'thin' }
-        };
-    });
-
-    for (const row of agg.summaryRows) {
-        const r = summarySheet.addRow([row.family, row.model_number, row.serial_count]);
-        r.eachCell((cell, colNumber) => {
-            cell.alignment = { horizontal: 'center' };
-            if (colNumber === 1) cell.font = { bold: true };
-            cell.border = {
-                top: { style: 'thin' }, left: { style: 'thin' },
-                bottom: { style: 'thin' }, right: { style: 'thin' }
-            };
-        });
-    }
-
-    if (agg.summaryRows.length > 0) {
-        const totalRow = summarySheet.addRow(['Grand Total', '', agg.grandTotal]);
-        totalRow.eachCell((cell) => {
-            cell.font = { bold: true };
-            cell.fill = { type: 'pattern', pattern: 'solid', fgColor: { argb: 'FFE8F1FA' } };
-            cell.alignment = { horizontal: 'center' };
-            cell.border = {
-                top: { style: 'thin' }, left: { style: 'thin' },
-                bottom: { style: 'thin' }, right: { style: 'thin' }
-            };
-        });
-    }
-
-    summarySheet.columns = [{ width: 20 }, { width: 24 }, { width: 22 }];
-
-    // Sheet 2: Serial Details
-    const detailSheet = workbook.addWorksheet('Serial Details');
-    detailSheet.columns = [
-        { header: 'Serial Number', key: 'serial_number', width: 22 },
-        { header: 'Family', key: 'family', width: 16 },
-        { header: 'Model Number', key: 'model_number', width: 22 },
-        { header: 'Revision', key: 'revision', width: 12 },
-        { header: 'Batch ID', key: 'batch_id', width: 16 },
-        { header: 'Process Status', key: 'process_status', width: 15 },
-        { header: 'Pick Status', key: 'pick_status', width: 13 },
-        { header: 'Birth Date', key: 'birth_date', width: 20 },
-        { header: 'Birth Age (Days)', key: 'birth_age_days', width: 16 },
-        { header: 'HU / Bin ID', key: 'hu_id', width: 16 },
-        { header: 'Compartment', key: 'compartment_number', width: 13 },
-        { header: 'PUT Scanned At', key: 'scanned_at', width: 20 }
-    ];
-    detailSheet.getRow(1).eachCell((cell) => {
-        cell.font = { bold: true };
-        cell.fill = { type: 'pattern', pattern: 'solid', fgColor: { argb: 'FFCFE2F3' } };
-    });
-
-    for (const d of agg.detailRows) {
-        detailSheet.addRow({
-            ...d,
-            birth_date: formatDateTimeDisplay(d.birth_date),
-            scanned_at: formatDateTimeDisplay(d.scanned_at)
-        });
-    }
-
-    return workbook.xlsx.writeBuffer();
-}
-
-async function generateReportPayload(reportConfig, { includeAttachment = true } = {}) {
+async function generateReportPayload(reportConfig, { includeAttachment = true, config = null } = {}) {
     const now = new Date();
+    const effectiveConfig = config || loadEmailConfig();
 
     if (reportConfig.id === 'aging_300_plus') {
         const thresholdDays = Math.max(1, parseInt(reportConfig.thresholdDays, 10) || 300);
-        // Cutoff slightly looser so DB filters fast, exact day filter runs in aggregateAging300Rows
-        const cutoff = new Date(now.getTime() - (thresholdDays * 24 * 60 * 60 * 1000));
-        const records = await fetchAvailablePutRecords({ requireBirthDate: true, birthCutoffDate: cutoff });
-        const agg = aggregateAging300Rows(records, { thresholdDays, now });
-        const html = buildAging300Html(agg);
+        const agg = await fetchAging300Summary(thresholdDays, now);
         const baseSubject = (reportConfig.subject || `Adapter_Kanban Above ${thresholdDays} Days Aging Report`).trim();
         const subject = `${baseSubject} ${formatShortDate(now)}`;
         const fileName = `Adapter_Kanban_Above_${thresholdDays}_Days_Aging_Report_${formatFileDate(now)}.xlsx`;
-        const attachmentBuffer = includeAttachment ? await buildAging300WorkbookBuffer(agg) : null;
 
+        let fileInfo = null;
+        let extraNoticeHtml = '';
+        let attachFile = true;
+
+        if (includeAttachment) {
+            cleanupOldExportFiles();
+            const filePath = path.join(EXPORT_DIR, fileName);
+            fileInfo = await streamReportWorkbookToFile({
+                reportId: reportConfig.id,
+                agg,
+                filePath,
+                thresholdDays,
+                now
+            });
+            if (fileInfo.fileSizeMb > MAX_ATTACHMENT_MB) {
+                attachFile = false;
+                extraNoticeHtml = buildLargeFileNoticeHtml({
+                    fileName,
+                    fileSizeMb: fileInfo.fileSizeMb,
+                    downloadUrl: buildDownloadUrl(fileName, effectiveConfig),
+                    filePath: fileInfo.filePath,
+                    sheetCount: fileInfo.sheetCount
+                });
+            }
+        }
+
+        const html = buildAging300Html(agg, extraNoticeHtml, attachFile);
         return {
             reportId: reportConfig.id,
             subject,
             html,
             fileName,
-            attachmentBuffer,
+            filePath: fileInfo?.filePath || null,
+            fileSizeMb: fileInfo?.fileSizeMb || 0,
+            sheetCount: fileInfo?.sheetCount || 1,
+            attached: attachFile && Boolean(fileInfo),
             rowCount: agg.grandTotal,
             summaryGroupCount: agg.summaryRows.length,
             generatedAt: now.toISOString()
@@ -803,20 +1037,46 @@ async function generateReportPayload(reportConfig, { includeAttachment = true } 
     }
 
     if (reportConfig.id === 'wip_dump_all') {
-        const records = await fetchAvailablePutRecords({ requireBirthDate: false });
-        const agg = aggregateWipDumpRows(records, { now });
-        const html = buildWipDumpHtml(agg, now);
+        const agg = await fetchWipDumpSummary();
         const baseSubject = (reportConfig.subject || 'Adapter_SFG_Kanban_WIP_Dump').trim();
         const subject = `${baseSubject} ${formatShortDate(now)}`;
         const fileName = `Adapter_SFG_Kanban_WIP_Dump_${formatFileDate(now)}.xlsx`;
-        const attachmentBuffer = includeAttachment ? await buildWipDumpWorkbookBuffer(agg) : null;
 
+        let fileInfo = null;
+        let extraNoticeHtml = '';
+        let attachFile = true;
+
+        if (includeAttachment) {
+            cleanupOldExportFiles();
+            const filePath = path.join(EXPORT_DIR, fileName);
+            fileInfo = await streamReportWorkbookToFile({
+                reportId: reportConfig.id,
+                agg,
+                filePath,
+                now
+            });
+            if (fileInfo.fileSizeMb > MAX_ATTACHMENT_MB) {
+                attachFile = false;
+                extraNoticeHtml = buildLargeFileNoticeHtml({
+                    fileName,
+                    fileSizeMb: fileInfo.fileSizeMb,
+                    downloadUrl: buildDownloadUrl(fileName, effectiveConfig),
+                    filePath: fileInfo.filePath,
+                    sheetCount: fileInfo.sheetCount
+                });
+            }
+        }
+
+        const html = buildWipDumpHtml(agg, now, extraNoticeHtml, attachFile);
         return {
             reportId: reportConfig.id,
             subject,
             html,
             fileName,
-            attachmentBuffer,
+            filePath: fileInfo?.filePath || null,
+            fileSizeMb: fileInfo?.fileSizeMb || 0,
+            sheetCount: fileInfo?.sheetCount || 1,
+            attached: attachFile && Boolean(fileInfo),
             rowCount: agg.grandTotal,
             summaryGroupCount: agg.summaryRows.length,
             generatedAt: now.toISOString()
@@ -832,7 +1092,7 @@ async function previewScheduledReport(reportId) {
     if (!reportConfig) {
         throw new Error(`Report "${reportId}" not found.`);
     }
-    return generateReportPayload(reportConfig, { includeAttachment: false });
+    return generateReportPayload(reportConfig, { includeAttachment: false, config });
 }
 
 async function sendScheduledReport(reportId, { triggeredBy = 'CRON', ignoreDisabled = false } = {}) {
@@ -859,28 +1119,38 @@ async function sendScheduledReport(reportId, { triggeredBy = 'CRON', ignoreDisab
         throw new Error(errMsg);
     }
 
+    if (inFlightReports.has(reportId)) {
+        throw new Error(`Report "${reportConfig.name}" is already being generated and sent. Please wait a moment.`);
+    }
+
+    inFlightReports.add(reportId);
     try {
-        const payload = await generateReportPayload(reportConfig, { includeAttachment: true });
+        const payload = await generateReportPayload(reportConfig, { includeAttachment: true, config });
         const transporter = createTransporter(config.smtp);
 
         const fromHeader = config.from.name
             ? `"${config.from.name.replace(/"/g, '')}" <${config.from.address}>`
             : config.from.address;
 
-        const info = await transporter.sendMail({
+        const mailOptions = {
             from: fromHeader,
             to: toList.join(', '),
             cc: ccList.length > 0 ? ccList.join(', ') : undefined,
             subject: payload.subject,
-            html: payload.html,
-            attachments: [
+            html: payload.html
+        };
+
+        if (payload.attached && payload.filePath) {
+            mailOptions.attachments = [
                 {
                     filename: payload.fileName,
-                    content: payload.attachmentBuffer,
+                    path: payload.filePath,
                     contentType: 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet'
                 }
-            ]
-        });
+            ];
+        }
+
+        const info = await transporter.sendMail(mailOptions);
 
         updateReportRunStatus(reportId, {
             lastRunAt: new Date().toISOString(),
@@ -890,8 +1160,11 @@ async function sendScheduledReport(reportId, { triggeredBy = 'CRON', ignoreDisab
             lastTriggeredBy: triggeredBy
         });
 
+        const deliveryNote = payload.attached
+            ? `attached (${payload.fileSizeMb.toFixed(2)} MB)`
+            : `download link (${payload.fileSizeMb.toFixed(2)} MB, ${payload.sheetCount} sheet(s))`;
         console.log(
-            `[EMAIL SCHEDULER] Sent "${reportConfig.name}" (${payload.rowCount} serials) to ${toList.length} recipient(s) [msgId: ${info.messageId}].`
+            `[EMAIL SCHEDULER] Sent "${reportConfig.name}" (${payload.rowCount} serials, ${deliveryNote}) to ${toList.length} recipient(s) [msgId: ${info.messageId}].`
         );
 
         return {
@@ -900,6 +1173,9 @@ async function sendScheduledReport(reportId, { triggeredBy = 'CRON', ignoreDisab
             subject: payload.subject,
             rowCount: payload.rowCount,
             fileName: payload.fileName,
+            fileSizeMb: Number(payload.fileSizeMb.toFixed(2)),
+            attached: payload.attached,
+            sheetCount: payload.sheetCount,
             to: toList,
             cc: ccList,
             messageId: info.messageId
@@ -913,6 +1189,8 @@ async function sendScheduledReport(reportId, { triggeredBy = 'CRON', ignoreDisab
         });
         console.error(`[EMAIL SCHEDULER] Failed to send "${reportConfig.name}":`, err.message);
         throw err;
+    } finally {
+        inFlightReports.delete(reportId);
     }
 }
 
@@ -930,6 +1208,9 @@ async function verifySmtpConnection() {
 
 module.exports = {
     CONFIG_PATH,
+    EXPORT_DIR,
+    MAX_ATTACHMENT_MB,
+    MAX_ROWS_PER_SHEET,
     loadEmailConfig,
     saveEmailConfig,
     getPublicEmailConfig,
@@ -937,6 +1218,8 @@ module.exports = {
     previewScheduledReport,
     sendScheduledReport,
     verifySmtpConnection,
+    verifyDownloadToken,
+    signDownloadToken,
     _internals: {
         aggregateAging300Rows,
         aggregateWipDumpRows,
@@ -944,6 +1227,7 @@ module.exports = {
         normalizeSendTime,
         getAgingHundredBucket,
         formatShortDate,
-        formatLongDate
+        formatLongDate,
+        buildLargeFileNoticeHtml
     }
 };

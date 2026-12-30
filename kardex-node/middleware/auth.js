@@ -55,6 +55,11 @@ exports.authMiddleware = asyncHandler(async (req, res, next) => {
         return next();
     }
 
+    // Signed Excel download links for large email reports verify HMAC token in controller
+    if (rawPath.startsWith('/api/email-scheduler/download/')) {
+        return next();
+    }
+
     const token = extractRequestToken(req);
 
     // Allow logout to revoke any valid/expired session and always clear the HttpOnly cookie

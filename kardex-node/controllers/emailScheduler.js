@@ -1,10 +1,14 @@
+const fs = require('fs');
+const path = require('path');
 const asyncHandler = require('express-async-handler');
 const {
+    EXPORT_DIR,
     getPublicEmailConfig,
     saveEmailConfig,
     previewScheduledReport,
     sendScheduledReport,
-    verifySmtpConnection
+    verifySmtpConnection,
+    verifyDownloadToken
 } = require('../utils/emailReportService');
 const {
     reloadEmailReportScheduler,
@@ -120,4 +124,29 @@ exports.testConnection = asyncHandler(async (req, res) => {
             error: `SMTP connection failed: ${err.message || err}`
         });
     }
+});
+
+/**
+ * GET /api/email-scheduler/download/:fileName?token=...
+ * Streams a saved large Excel report using a signed HMAC link (no traversal allowed)
+ */
+exports.downloadExportFile = asyncHandler(async (req, res) => {
+    const safeName = path.basename(String(req.params.fileName || ''));
+    const token = String(req.query.token || '');
+
+    if (!safeName || !safeName.toLowerCase().endsWith('.xlsx')) {
+        return res.status(400).json({ success: false, error: 'Invalid file name.' });
+    }
+
+    if (!verifyDownloadToken(safeName, token)) {
+        return res.status(403).json({ success: false, error: 'Download link is invalid or has expired.' });
+    }
+
+    const fullPath = path.resolve(EXPORT_DIR, safeName);
+    const resolvedBase = path.resolve(EXPORT_DIR);
+    if (!fullPath.startsWith(resolvedBase + path.sep) || !fs.existsSync(fullPath)) {
+        return res.status(404).json({ success: false, error: 'Report file not found (may have expired).' });
+    }
+
+    return res.download(fullPath, safeName);
 });

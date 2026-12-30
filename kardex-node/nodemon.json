@@ -11,6 +11,8 @@
   ],
   "ignore": [
     "config/email.config.json",
+    "exports/*",
+    "exports/**/*",
     "uploads/*",
     "uploads/**/*",
     "text-file/*",

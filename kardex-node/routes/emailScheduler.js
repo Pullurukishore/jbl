@@ -6,8 +6,12 @@ const {
     updateConfig,
     previewReport,
     sendNow,
-    testConnection
+    testConnection,
+    downloadExportFile
 } = require('../controllers/emailScheduler');
+
+// Public HMAC-signed download route for large Excel reports (>15 MB)
+router.get('/download/:fileName', downloadExportFile);
 
 router.use(authorize('ADMIN'));
 

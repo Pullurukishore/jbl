@@ -20,6 +20,8 @@ import {
   FileSpreadsheet,
   Users,
   ShieldCheck,
+  Pencil,
+  Lock,
 } from 'lucide-react';
 
 interface SmtpConfig {
@@ -83,16 +85,19 @@ function EmailChipInput({
   label,
   values,
   placeholder,
+  disabled = false,
   onChange,
 }: {
   label: string;
   values: string[];
   placeholder: string;
+  disabled?: boolean;
   onChange: (next: string[]) => void;
 }) {
   const [draft, setDraft] = useState('');
 
   const commitDraft = () => {
+    if (disabled) return;
     const raw = draft.trim();
     if (!raw) return;
     const parts = raw
@@ -110,6 +115,7 @@ function EmailChipInput({
   };
 
   const handleKeyDown = (e: React.KeyboardEvent<HTMLInputElement>) => {
+    if (disabled) return;
     if (e.key === 'Enter' || e.key === ',' || e.key === ';') {
       e.preventDefault();
       commitDraft();
@@ -119,6 +125,7 @@ function EmailChipInput({
   };
 
   const removeEmail = (email: string) => {
+    if (disabled) return;
     onChange(values.filter((v) => v !== email));
   };
 
@@ -129,9 +136,12 @@ function EmailChipInput({
         <span className="text-muted fw-normal">({values.length})</span>
       </label>
       <div
-        className="d-flex flex-wrap align-items-center gap-1 p-2 rounded border bg-white"
+        className={`d-flex flex-wrap align-items-center gap-1 p-2 rounded border ${disabled ? 'bg-light' : 'bg-white'}`}
         style={{ minHeight: '42px', borderColor: '#cbd5e1' }}
       >
+        {values.length === 0 && disabled && (
+          <span className="text-muted small fst-italic px-1">None configured</span>
+        )}
         {values.map((email) => (
           <span
             key={email}
@@ -146,42 +156,48 @@ function EmailChipInput({
             }}
           >
             {email}
-            <button
-              type="button"
-              onClick={() => removeEmail(email)}
-              className="btn p-0 border-0 bg-transparent text-primary d-inline-flex align-items-center"
-              title={`Remove ${email}`}
-              aria-label={`Remove ${email}`}
-            >
-              <X size={12} />
-            </button>
+            {!disabled && (
+              <button
+                type="button"
+                onClick={() => removeEmail(email)}
+                className="btn p-0 border-0 bg-transparent text-primary d-inline-flex align-items-center"
+                title={`Remove ${email}`}
+                aria-label={`Remove ${email}`}
+              >
+                <X size={12} />
+              </button>
+            )}
           </span>
         ))}
-        <div className="d-flex align-items-center flex-grow-1 gap-1" style={{ minWidth: '180px' }}>
-          <input
-            type="text"
-            className="form-control form-control-sm border-0 shadow-none p-1"
-            value={draft}
-            placeholder={values.length === 0 ? placeholder : 'Add another email...'}
-            onChange={(e) => setDraft(e.target.value)}
-            onKeyDown={handleKeyDown}
-            onBlur={commitDraft}
-          />
-          {draft.trim() && (
-            <button
-              type="button"
-              className="btn btn-sm btn-outline-primary py-0 px-2"
-              onClick={commitDraft}
-              title="Add email"
-            >
-              <Plus size={13} />
-            </button>
-          )}
+        {!disabled && (
+          <div className="d-flex align-items-center flex-grow-1 gap-1" style={{ minWidth: '180px' }}>
+            <input
+              type="text"
+              className="form-control form-control-sm border-0 shadow-none p-1"
+              value={draft}
+              placeholder={values.length === 0 ? placeholder : 'Add another email...'}
+              onChange={(e) => setDraft(e.target.value)}
+              onKeyDown={handleKeyDown}
+              onBlur={commitDraft}
+            />
+            {draft.trim() && (
+              <button
+                type="button"
+                className="btn btn-sm btn-outline-primary py-0 px-2"
+                onClick={commitDraft}
+                title="Add email"
+              >
+                <Plus size={13} />
+              </button>
+            )}
+          </div>
+        )}
+      </div>
+      {!disabled && (
+        <div className="form-text" style={{ fontSize: '11px' }}>
+          Press Enter, comma, or semicolon to add multiple email addresses (one email is sent to all recipients).
         </div>
-      </div>
-      <div className="form-text" style={{ fontSize: '11px' }}>
-        Press Enter, comma, or semicolon to add multiple email addresses (one email is sent to all recipients).
-      </div>
+      )}
     </div>
   );
 }
@@ -192,11 +208,13 @@ export default function EmailSchedulerPage() {
 
   const [loading, setLoading] = useState(true);
   const [saving, setSaving] = useState(false);
+  const [isEditing, setIsEditing] = useState(false);
   const [testingSmtp, setTestingSmtp] = useState(false);
   const [sendingId, setSendingId] = useState<string | null>(null);
   const [previewingId, setPreviewingId] = useState<string | null>(null);
 
   const [config, setConfig] = useState<EmailSchedulerConfig | null>(null);
+  const [savedConfig, setSavedConfig] = useState<EmailSchedulerConfig | null>(null);
   const [activeSchedules, setActiveSchedules] = useState<Record<string, ActiveScheduleInfo>>({});
   const [showSmtpPanel, setShowSmtpPanel] = useState(false);
   const [banner, setBanner] = useState<{ type: 'success' | 'danger' | 'info'; text: string } | null>(null);
@@ -217,6 +235,7 @@ export default function EmailSchedulerPage() {
         activeSchedules: Record<string, ActiveScheduleInfo>;
       }>('/email-scheduler/config');
       setConfig(res.config);
+      setSavedConfig(res.config);
       setActiveSchedules(res.activeSchedules || {});
     } catch (err) {
       setBanner({
@@ -259,7 +278,9 @@ export default function EmailSchedulerPage() {
         body: JSON.stringify(config),
       });
       setConfig(res.config);
+      setSavedConfig(res.config);
       setActiveSchedules(res.activeSchedules || {});
+      setIsEditing(false);
       setBanner({ type: 'success', text: res.message || 'Settings saved and schedules reloaded.' });
     } catch (err) {
       setBanner({
@@ -330,7 +351,10 @@ export default function EmailSchedulerPage() {
         message: string;
         config: EmailSchedulerConfig;
       }>(`/email-scheduler/send/${report.id}`, { method: 'POST' });
-      if (res.config) setConfig(res.config);
+      if (res.config) {
+        setConfig(res.config);
+        setSavedConfig(res.config);
+      }
       setBanner({ type: 'success', text: res.message });
     } catch (err) {
       setBanner({
@@ -364,7 +388,7 @@ export default function EmailSchedulerPage() {
             Email Scheduler
           </h4>
           <p className="text-muted small mb-0">
-            Configure daily automated report emails (saved to <code>config/email.config.json</code> without modifying <code>config.env</code>).
+            Configure daily automated report emails.
           </p>
         </div>
         <div className="d-flex align-items-center gap-2 flex-wrap">
@@ -380,20 +404,50 @@ export default function EmailSchedulerPage() {
             type="button"
             className="btn btn-outline-primary btn-sm d-inline-flex align-items-center gap-1"
             onClick={handleTestSmtp}
-            disabled={testingSmtp}
+            disabled={testingSmtp || isEditing}
           >
             <RefreshCw size={14} className={testingSmtp ? 'spin' : ''} />
             {testingSmtp ? 'Testing...' : 'Test SMTP'}
           </button>
-          <button
-            type="button"
-            className="btn btn-primary btn-sm d-inline-flex align-items-center gap-1 px-3"
-            onClick={handleSave}
-            disabled={saving || !config}
-          >
-            <Save size={14} />
-            {saving ? 'Saving...' : 'Save All Changes'}
-          </button>
+          {!isEditing ? (
+            <button
+              type="button"
+              className="btn btn-primary btn-sm d-inline-flex align-items-center gap-1 px-3"
+              onClick={() => {
+                setBanner(null);
+                setIsEditing(true);
+              }}
+              disabled={!config}
+            >
+              <Pencil size={14} />
+              Edit Settings
+            </button>
+          ) : (
+            <>
+              <button
+                type="button"
+                className="btn btn-outline-secondary btn-sm d-inline-flex align-items-center gap-1 px-3"
+                onClick={() => {
+                  if (savedConfig) setConfig(JSON.parse(JSON.stringify(savedConfig)));
+                  setIsEditing(false);
+                  setBanner(null);
+                }}
+                disabled={saving}
+              >
+                <X size={14} />
+                Cancel
+              </button>
+              <button
+                type="button"
+                className="btn btn-success btn-sm d-inline-flex align-items-center gap-1 px-3"
+                onClick={handleSave}
+                disabled={saving || !config}
+              >
+                <Save size={14} />
+                {saving ? 'Saving...' : 'Save Changes'}
+              </button>
+            </>
+          )}
         </div>
       </div>
 
@@ -436,8 +490,9 @@ export default function EmailSchedulerPage() {
                     type="checkbox"
                     id="masterEmailToggle"
                     checked={config.enabled}
+                    disabled={!isEditing}
                     onChange={(e) => setConfig({ ...config, enabled: e.target.checked })}
-                    style={{ width: '2.75rem', height: '1.4rem', cursor: 'pointer' }}
+                    style={{ width: '2.75rem', height: '1.4rem', cursor: isEditing ? 'pointer' : 'not-allowed' }}
                   />
                 </div>
                 <div>
@@ -453,14 +508,25 @@ export default function EmailSchedulerPage() {
                   </div>
                 </div>
               </div>
-              <span
-                className={`badge d-inline-flex align-items-center gap-1 px-2 py-1 ${
-                  config.enabled ? 'bg-success-subtle text-success border border-success-subtle' : 'bg-secondary-subtle text-secondary'
-                }`}
-              >
-                <ShieldCheck size={13} />
-                {Object.keys(activeSchedules).length} Active Cron Job(s)
-              </span>
+              <div className="d-flex align-items-center gap-2">
+                {!isEditing ? (
+                  <span className="badge bg-light text-secondary border d-inline-flex align-items-center gap-1 px-2 py-1">
+                    <Lock size={12} /> Read-Only
+                  </span>
+                ) : (
+                  <span className="badge bg-warning-subtle text-warning-emphasis border border-warning-subtle d-inline-flex align-items-center gap-1 px-2 py-1">
+                    <Pencil size={12} /> Editing Mode
+                  </span>
+                )}
+                <span
+                  className={`badge d-inline-flex align-items-center gap-1 px-2 py-1 ${
+                    config.enabled ? 'bg-success-subtle text-success border border-success-subtle' : 'bg-secondary-subtle text-secondary'
+                  }`}
+                >
+                  <ShieldCheck size={13} />
+                  {Object.keys(activeSchedules).length} Active Cron Job(s)
+                </span>
+              </div>
             </div>
           </div>
 
@@ -472,6 +538,7 @@ export default function EmailSchedulerPage() {
                 SMTP Relay Configuration (Unauthenticated Internal Relay)
               </div>
               <div className="card-body">
+                <fieldset disabled={!isEditing} className="border-0 p-0 m-0">
                 <div className="row g-3">
                   <div className="col-md-4">
                     <label className="form-label small fw-semibold mb-1">SMTP Host</label>
@@ -570,6 +637,7 @@ export default function EmailSchedulerPage() {
                     </div>
                   </div>
                 </div>
+                </fieldset>
               </div>
             </div>
           )}
@@ -611,8 +679,9 @@ export default function EmailSchedulerPage() {
                           type="checkbox"
                           id={`toggle-${report.id}`}
                           checked={report.enabled}
+                          disabled={!isEditing}
                           onChange={(e) => updateReport(report.id, { enabled: e.target.checked })}
-                          style={{ cursor: 'pointer' }}
+                          style={{ cursor: isEditing ? 'pointer' : 'not-allowed' }}
                           title="Enable or disable daily email"
                         />
                       </div>
@@ -628,6 +697,7 @@ export default function EmailSchedulerPage() {
                             type="time"
                             className="form-control form-control-sm"
                             value={report.sendTime}
+                            disabled={!isEditing}
                             onChange={(e) => updateReport(report.id, { sendTime: e.target.value })}
                           />
                         </div>
@@ -641,6 +711,7 @@ export default function EmailSchedulerPage() {
                               min={1}
                               className="form-control form-control-sm"
                               value={report.thresholdDays ?? 300}
+                              disabled={!isEditing}
                               onChange={(e) =>
                                 updateReport(report.id, {
                                   thresholdDays: Math.max(1, parseInt(e.target.value, 10) || 300),
@@ -657,6 +728,7 @@ export default function EmailSchedulerPage() {
                             type="text"
                             className="form-control form-control-sm"
                             value={report.subject}
+                            disabled={!isEditing}
                             onChange={(e) => updateReport(report.id, { subject: e.target.value })}
                           />
                         </div>
@@ -665,6 +737,7 @@ export default function EmailSchedulerPage() {
                       <EmailChipInput
                         label="To Recipients"
                         values={report.to}
+                        disabled={!isEditing}
                         placeholder="e.g. user1@jabil.com, team@jabil.com"
                         onChange={(next) => updateReport(report.id, { to: next })}
                       />
@@ -672,6 +745,7 @@ export default function EmailSchedulerPage() {
                       <EmailChipInput
                         label="CC Recipients"
                         values={report.cc}
+                        disabled={!isEditing}
                         placeholder="e.g. manager@jabil.com"
                         onChange={(next) => updateReport(report.id, { cc: next })}
                       />
@@ -725,7 +799,8 @@ export default function EmailSchedulerPage() {
                         type="button"
                         className="btn btn-success btn-sm d-inline-flex align-items-center gap-1"
                         onClick={() => handleSendNow(report)}
-                        disabled={sendingId === report.id}
+                        disabled={sendingId === report.id || isEditing}
+                        title={isEditing ? 'Save or cancel your edits before sending' : 'Send report email now'}
                       >
                         <Send size={14} />
                         {sendingId === report.id ? 'Sending...' : 'Send Now'}
