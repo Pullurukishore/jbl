@@ -338,11 +338,6 @@ export default function EmailSchedulerPage() {
       });
       return;
     }
-    const confirmed = window.confirm(
-      `Send "${report.name}" now to:\nTo: ${report.to.join(', ')}${report.cc.length ? `\nCC: ${report.cc.join(', ')}` : ''}\n\nNote: Save any unsaved changes before sending.`
-    );
-    if (!confirmed) return;
-
     setSendingId(report.id);
     setBanner(null);
     try {
