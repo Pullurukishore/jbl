@@ -1,6 +1,7 @@
 {
   "enabled": true,
   "timezone": "Asia/Kolkata",
+  "publicBaseUrl": "",
   "smtp": {
     "host": "smtp.gmail.com",
     "port": 465,
