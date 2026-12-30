@@ -15,6 +15,8 @@ yarn-error.log*
 *.env.production.local
 config.env
 kardex-node/config/config.env
+kardex-node/config/email.config.json
+kardex-node/exports/
 !*.env.example
 
 # Angular
