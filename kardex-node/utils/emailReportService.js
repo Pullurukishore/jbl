@@ -1124,8 +1124,12 @@ async function sendScheduledReport(reportId, { triggeredBy = 'CRON', ignoreDisab
     }
 
     inFlightReports.add(reportId);
+    let tempAttachedFilePath = null;
     try {
         const payload = await generateReportPayload(reportConfig, { includeAttachment: true, config });
+        if (payload.attached && payload.filePath) {
+            tempAttachedFilePath = payload.filePath;
+        }
         const transporter = createTransporter(config.smtp);
 
         const fromHeader = config.from.name
@@ -1190,6 +1194,16 @@ async function sendScheduledReport(reportId, { triggeredBy = 'CRON', ignoreDisab
         console.error(`[EMAIL SCHEDULER] Failed to send "${reportConfig.name}":`, err.message);
         throw err;
     } finally {
+        // Delete temp .xlsx immediately once attached & sent (keep >15 MB files for download links)
+        if (tempAttachedFilePath) {
+            try {
+                if (fs.existsSync(tempAttachedFilePath)) {
+                    fs.unlinkSync(tempAttachedFilePath);
+                }
+            } catch {
+                // ignore cleanup errors
+            }
+        }
         inFlightReports.delete(reportId);
     }
 }
