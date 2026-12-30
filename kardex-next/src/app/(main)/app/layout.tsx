@@ -16,6 +16,7 @@ import {
   Boxes,
   FileBarChart,
   ShieldAlert,
+  Mail,
 } from 'lucide-react';
 
 export default function MainLayout({ children }: { children: React.ReactNode }) {
@@ -207,6 +208,14 @@ export default function MainLayout({ children }: { children: React.ReactNode }) 
           user-select: none !important;
           white-space: nowrap !important;
           flex-shrink: 0 !important;
+        }
+
+        @media (max-width: 1440px) {
+          :global(a.dock-nav-link) {
+            padding: 5px 9px !important;
+            font-size: 12px !important;
+            gap: 5px !important;
+          }
         }
 
         @media (max-width: 992px) {
@@ -491,6 +500,15 @@ export default function MainLayout({ children }: { children: React.ReactNode }) 
 
               {isAdmin && (
                 <Link
+                  href="/app/email-scheduler"
+                  className={`dock-nav-link ${pathname.startsWith('/app/email-scheduler') ? 'active' : ''}`}
+                >
+                  <Mail size={14} /> Email Scheduler
+                </Link>
+              )}
+
+              {isAdmin && (
+                <Link
                   href="/app/users"
                   className={`dock-nav-link ${pathname === '/app/users' ? 'active' : ''}`}
                 >
@@ -598,6 +616,15 @@ export default function MainLayout({ children }: { children: React.ReactNode }) 
             >
               <ShieldAlert size={16} /> Invalid Scans
             </Link>
+
+            {isAdmin && (
+              <Link
+                href="/app/email-scheduler"
+                className={`mobile-nav-item ${pathname.startsWith('/app/email-scheduler') ? 'active' : ''}`}
+              >
+                <Mail size={16} /> Email Scheduler
+              </Link>
+            )}
 
             {isAdmin && (
               <Link

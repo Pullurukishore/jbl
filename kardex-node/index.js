@@ -45,6 +45,7 @@ const authRoutes = require('./routes/auth');
 const huRoutes = require('./routes/hu');
 const materialRoutes = require('./routes/material');
 const reportRoutes = require('./routes/report');
+const emailSchedulerRoutes = require('./routes/emailScheduler');
 
 // Automated Daily Database Backup Scheduler (20-day retention)
 require('./scheduler/db_backup');
@@ -161,6 +162,7 @@ app.use('/api/auth', authRoutes);
 app.use('/api/hu', huRoutes);
 app.use('/api/material', materialRoutes);
 app.use('/api/report', reportRoutes);
+app.use('/api/email-scheduler', emailSchedulerRoutes);
 
 
 
@@ -171,6 +173,7 @@ app.use(errorHandler);
 const db = require('./models');
 const { seedDefaultAppSettings } = require('./utils/appSettings');
 const { startHoldExcelSyncScheduler } = require('./scheduler/hold_excel_sync');
+const { startEmailReportScheduler } = require('./scheduler/email_report');
 const { ensureKanbanTransactionsBackfilled } = require('./utils/kanbanTransaction');
 
 /**
@@ -414,6 +417,7 @@ async function startServerWithDbRetry() {
     await ensurePostgresIndexes();
     await seedDefaultAppSettings();
     startHoldExcelSyncScheduler();
+    startEmailReportScheduler();
   } catch (e) {
     console.warn('Auto column/index sync warning:', e.message);
   }
