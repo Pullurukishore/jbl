@@ -13,7 +13,9 @@
         "seed-admin": "node scripts/seed-admin.js",
         "backup:db": "node -e \"require('./scheduler/db_backup').executeBackup()\"",
         "archive:logs": "node scripts/archive-logs.js",
-        "archive:logs:dry-run": "node scripts/archive-logs.js --dry-run"
+        "archive:logs:dry-run": "node scripts/archive-logs.js --dry-run",
+        "cleanup:files": "node scripts/cleanup-old-files.js",
+        "cleanup:files:dry-run": "node scripts/cleanup-old-files.js --dry-run"
     },
     "author": "Mayur Parve (mayur.parve@autoflowtech.com)",
     "license": "ISC",

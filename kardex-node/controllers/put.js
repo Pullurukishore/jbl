@@ -13,6 +13,7 @@ const { getLockedHandlingUnitPksForOtherUsers } = require('../utils/binLock');
 const { lookupHoldSerial, getHoldSerialMetadataMap } = require('../utils/holdExcelSync');
 const { recordKanbanTransaction } = require('../utils/kanbanTransaction');
 const { parseDayBoundaryDate } = require('../utils/dateFilter');
+const { attachUserFields } = require('../utils/userLookup');
 const {
     importSerialMetadataBatch,
     getSerialMetadataImportSummary,
@@ -1735,28 +1736,6 @@ exports.searchAll = asyncHandler(async (req, res) => {
                 { model: db.handling_unit, required: false, include: [{ model: db.bin_type, required: false }] },
                 { model: db.compartment, required: false }
             ],
-            attributes: {
-                include: [
-                    [
-                        db.sequelize.literal(
-                            `(SELECT first_name FROM ${uTable} u WHERE u.id${castText} = ${pTable}.scanned_by OR u.user_id = ${pTable}.scanned_by)`
-                        ),
-                        'user_first_name',
-                    ],
-                    [
-                        db.sequelize.literal(
-                            `(SELECT last_name FROM ${uTable} u WHERE u.id${castText} = ${pTable}.scanned_by OR u.user_id = ${pTable}.scanned_by)`
-                        ),
-                        'user_last_name',
-                    ],
-                    [
-                        db.sequelize.literal(
-                            `(SELECT user_id FROM ${uTable} u WHERE u.id${castText} = ${pTable}.scanned_by OR u.user_id = ${pTable}.scanned_by)`
-                        ),
-                        'user_id',
-                    ],
-                ],
-            }
         }
 
         if (!isExport) {
@@ -1768,6 +1747,7 @@ exports.searchAll = asyncHandler(async (req, res) => {
 
         // Query the database with search, pagination, and sorting
         const results = await db.put.findAndCountAll(query);
+        const enrichedRows = await attachUserFields(results.rows, 'scanned_by');
 
         if (isExport && (req.headers['accept']?.includes('spreadsheetml') || req.body?.format === 'excel')) {
             // Generate Excel File for direct binary download if specifically requested
@@ -1826,7 +1806,7 @@ exports.searchAll = asyncHandler(async (req, res) => {
             totalItems: results.count,
             totalPages: Math.ceil(results.count / (pageSize || 10)),
             page: parseInt(page, 10),
-            data: results.rows,
+            data: enrichedRows,
         });
     } catch (error) {
         console.error('Error in search API:', error);

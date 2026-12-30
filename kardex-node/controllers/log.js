@@ -6,6 +6,7 @@ const db = require('../models');
 const { Op } = require('sequelize');
 const { safeOrder } = require('../utils/sqlSecurity');
 const { getStepMeta, parseFailureMessage } = require('../utils/failureReason');
+const { attachUserFields } = require('../utils/userLookup');
 
 
 exports.createLog = asyncHandler(async (req, res) => {
@@ -18,71 +19,23 @@ exports.createLog = asyncHandler(async (req, res) => {
 });
 
 exports.getByPutId = asyncHandler(async (req, res) => {
-    const dialect = db.sequelize.getDialect();
-    const uTable = dialect === 'postgres' ? '"user"' : 'user';
-    const castText = dialect === 'postgres' ? '::TEXT' : '';
-
     const { putId } = req.body;
     const logs = await db.log.findAll({
-        where: { put_id: putId, log_type: 'PUT_PROCESS' }, order: [['id', 'ASC']],
-        attributes: {
-            include: [
-                [
-                    db.sequelize.literal(
-                        `(SELECT first_name FROM ${uTable} AS creator WHERE creator.id${castText} = log.logged_by)`
-                    ),
-                    'user_first_name',
-                ],
-                [
-                    db.sequelize.literal(
-                        `(SELECT last_name FROM ${uTable} AS creator WHERE creator.id${castText} = log.logged_by)`
-                    ),
-                    'user_last_name',
-                ],
-                [
-                    db.sequelize.literal(
-                        `(SELECT user_id FROM ${uTable} AS creator WHERE creator.id${castText} = log.logged_by)`
-                    ),
-                    'user_id',
-                ],
-            ],
-        }
+        where: { put_id: putId, log_type: 'PUT_PROCESS' },
+        order: [['id', 'ASC']],
     });
-    res.status(201).json(logs);
+    const formattedLogs = await attachUserFields(logs, 'logged_by');
+    res.status(201).json(formattedLogs);
 });
 
 exports.getByPickId = asyncHandler(async (req, res) => {
-    const dialect = db.sequelize.getDialect();
-    const uTable = dialect === 'postgres' ? '"user"' : 'user';
-    const castText = dialect === 'postgres' ? '::TEXT' : '';
-
     const { pickId } = req.body;
     const logs = await db.log.findAll({
-        where: { pick_id: pickId, log_type: 'PICK_PROCESS' }, order: [['id', 'ASC']],
-        attributes: {
-            include: [
-                [
-                    db.sequelize.literal(
-                        `(SELECT first_name FROM ${uTable} AS creator WHERE creator.id${castText} = log.logged_by)`
-                    ),
-                    'user_first_name',
-                ],
-                [
-                    db.sequelize.literal(
-                        `(SELECT last_name FROM ${uTable} AS creator WHERE creator.id${castText} = log.logged_by)`
-                    ),
-                    'user_last_name',
-                ],
-                [
-                    db.sequelize.literal(
-                        `(SELECT user_id FROM ${uTable} AS creator WHERE creator.id${castText} = log.logged_by)`
-                    ),
-                    'user_id',
-                ],
-            ],
-        }
+        where: { pick_id: pickId, log_type: 'PICK_PROCESS' },
+        order: [['id', 'ASC']],
     });
-    res.status(201).json(logs);
+    const formattedLogs = await attachUserFields(logs, 'logged_by');
+    res.status(201).json(formattedLogs);
 });
 
 exports.getLastLogsByType = asyncHandler(async (req, res) => {
@@ -152,29 +105,8 @@ exports.getLogsByForPart = asyncHandler(async (req, res) => {
             order: safeOrder(sort, ['id', 'log_type', 'entity_number', 'status', 'createdAt', 'updatedAt'], 'id', 'DESC'),
             limit,
             offset,
-            attributes: {
-                include: [
-                    [
-                        db.sequelize.literal(
-                            `(SELECT first_name FROM ${uTable} AS creator WHERE creator.id${castText} = log.logged_by OR creator.user_id = log.logged_by)`
-                        ),
-                        'user_first_name',
-                    ],
-                    [
-                        db.sequelize.literal(
-                            `(SELECT last_name FROM ${uTable} AS creator WHERE creator.id${castText} = log.logged_by OR creator.user_id = log.logged_by)`
-                        ),
-                        'user_last_name',
-                    ],
-                    [
-                        db.sequelize.literal(
-                            `(SELECT user_id FROM ${uTable} AS creator WHERE creator.id${castText} = log.logged_by OR creator.user_id = log.logged_by)`
-                        ),
-                        'user_id',
-                    ],
-                ],
-            }
         });
+        const formattedRows = await attachUserFields(rows, 'logged_by');
 
         // Return paginated results
         res.status(200).json({
@@ -238,29 +170,8 @@ exports.getAll = asyncHandler(async (req, res) => {
             order: safeOrder(sort, ['id', 'log_type', 'entity_number', 'status', 'createdAt', 'updatedAt'], 'id', 'DESC'),
             limit,
             offset,
-            attributes: {
-                include: [
-                    [
-                        db.sequelize.literal(
-                            `(SELECT first_name FROM ${uTable} AS creator WHERE creator.id${castText} = log.logged_by OR creator.user_id = log.logged_by)`
-                        ),
-                        'user_first_name',
-                    ],
-                    [
-                        db.sequelize.literal(
-                            `(SELECT last_name FROM ${uTable} AS creator WHERE creator.id${castText} = log.logged_by OR creator.user_id = log.logged_by)`
-                        ),
-                        'user_last_name',
-                    ],
-                    [
-                        db.sequelize.literal(
-                            `(SELECT user_id FROM ${uTable} AS creator WHERE creator.id${castText} = log.logged_by OR creator.user_id = log.logged_by)`
-                        ),
-                        'user_id',
-                    ],
-                ],
-            }
         });
+        const formattedRows = await attachUserFields(rows, 'logged_by');
 
         // Return paginated results
         res.status(200).json({
@@ -304,29 +215,8 @@ exports.getChartData = asyncHandler(async (req, res) => {
             limit,
             offset,
             group: ['process_id'],
-            attributes: {
-                include: [
-                    [
-                        db.sequelize.literal(
-                            `(SELECT first_name FROM ${uTable} AS creator WHERE creator.id${castText} = log.logged_by OR creator.user_id = log.logged_by)`
-                        ),
-                        'user_first_name',
-                    ],
-                    [
-                        db.sequelize.literal(
-                            `(SELECT last_name FROM ${uTable} AS creator WHERE creator.id${castText} = log.logged_by OR creator.user_id = log.logged_by)`
-                        ),
-                        'user_last_name',
-                    ],
-                    [
-                        db.sequelize.literal(
-                            `(SELECT user_id FROM ${uTable} AS creator WHERE creator.id${castText} = log.logged_by OR creator.user_id = log.logged_by)`
-                        ),
-                        'user_id',
-                    ],
-                ],
-            }
         });
+        const formattedRows = await attachUserFields(rows, 'logged_by');
 
         // Return paginated results
         res.status(200).json({

@@ -51,6 +51,8 @@ const emailSchedulerRoutes = require('./routes/emailScheduler');
 require('./scheduler/db_backup');
 // Automated Monthly Log Archive Scheduler (keeps last 6 months hot in "log")
 require('./scheduler/log_archive');
+// Automated Daily Old File Cleanup Scheduler (removes physical PUT/PICK/old PO files > 30 days, preserves DB rows & latest PO)
+require('./scheduler/file_cleanup');
 
 //Request logger
 const morgan = require('morgan');
@@ -253,7 +255,9 @@ async function ensurePostgresColumns() {
         continue;
       }
     }
-    await db.sequelize.query(sql).catch(() => { });
+    await db.sequelize.query(sql).catch((err) => {
+      console.warn(`[DB COLUMN] Failed adding ${tableName}.${colName}: ${err?.message || err}`);
+    });
   }
 }
 
@@ -293,8 +297,9 @@ async function ensurePostgresIndexes() {
         { type: db.Sequelize.QueryTypes.SELECT }
       );
       hasPgTrgm = Array.isArray(extRows) && extRows.length > 0;
-    } catch {
+    } catch (err) {
       hasPgTrgm = false;
+      console.warn(`[DB INDEX] pg_trgm extension unavailable (trigram search indexes will be skipped): ${err?.message || err}`);
     }
   }
 
@@ -307,7 +312,9 @@ async function ensurePostgresIndexes() {
   ];
   for (const [idxName, sql] of legacyDrops) {
     if (existingIndexes && !existingIndexes.has(idxName)) continue;
-    await db.sequelize.query(sql).catch(() => { });
+    await db.sequelize.query(sql).catch((err) => {
+      console.warn(`[DB INDEX] Failed dropping legacy index ${idxName}: ${err?.message || err}`);
+    });
   }
 
   const indexStatements = [
@@ -375,11 +382,15 @@ async function ensurePostgresIndexes() {
 
   for (const [idxName, sql] of indexStatements) {
     if (existingIndexes && existingIndexes.has(idxName)) continue;
-    await db.sequelize.query(sql).catch(() => { });
+    await db.sequelize.query(sql).catch((err) => {
+      console.warn(`[DB INDEX] Failed creating index ${idxName}: ${err?.message || err}`);
+    });
   }
 
   if (!appSettingValType || appSettingValType !== 'text') {
-    await db.sequelize.query('ALTER TABLE "app_setting" ALTER COLUMN "value" TYPE TEXT;').catch(() => { });
+    await db.sequelize.query('ALTER TABLE "app_setting" ALTER COLUMN "value" TYPE TEXT;').catch((err) => {
+      console.warn(`[DB COLUMN] Failed altering app_setting.value to TEXT: ${err?.message || err}`);
+    });
   }
 }
 
