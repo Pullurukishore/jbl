@@ -1084,9 +1084,102 @@ function buildTransactionExportQueryOptions(body = {}) {
     return { whereClause, orderClause, now };
 }
 
+function buildTransactionExportInclude() {
+    return [
+        {
+            model: db.put,
+            attributes: [
+                'id',
+                'pv_status',
+                'pick_status',
+                'hold_reason',
+                'hold_source',
+                'hold_type',
+                'hold_excel_status',
+                'birth_date',
+                'scanned_at',
+                'scanned_by',
+                'pick_id'
+            ],
+            required: false,
+            include: [
+                {
+                    model: db.pick,
+                    attributes: ['id', 'scanned_at'],
+                    required: false
+                }
+            ]
+        },
+        {
+            model: db.pick,
+            attributes: ['id', 'scanned_at'],
+            required: false
+        }
+    ];
+}
+
+function buildTransactionExportItem(r, now = new Date(), excelMetaMap = null) {
+    const putData = r.put || null;
+    const birthDate = putData?.birth_date ?? r['put.birth_date'] ?? null;
+    const scannedAt = putData?.scanned_at ?? r['put.scanned_at'] ?? null;
+    const pickStatus = putData?.pick_status ?? r['put.pick_status'] ?? 'AVAILABLE';
+    const putPickId = putData?.pick_id ?? r['put.pick_id'] ?? null;
+    const directPickAt = r.pick?.scanned_at ?? r['pick.scanned_at'] ?? null;
+    const putPickAt = putData?.pick?.scanned_at ?? r['put.pick.scanned_at'] ?? null;
+    const eventTypeUpper = String(r.event_type || '').toUpperCase();
+    const isPicked = pickStatus === 'PICKED' || Boolean(putPickId) || Boolean(r.pick_id) || eventTypeUpper.includes('OUT');
+    const pickTimestamp = isPicked
+        ? (directPickAt || putPickAt || (eventTypeUpper.includes('OUT') ? r.event_at : null))
+        : null;
+    const outDate = isPicked ? (pickTimestamp ? new Date(pickTimestamp) : now) : now;
+    const inOutAge = scannedAt ? calculateAge(scannedAt, outDate) : { days: 0, hours: 0, minutes: 0, totalHours: 0 };
+    const birthAge = birthDate ? calculateAge(birthDate, now) : null;
+    const birthToInAge = (birthDate && scannedAt) ? calculateAge(birthDate, new Date(scannedAt)) : null;
+
+    const holdSourceRow = {
+        serial_number: r.serial_number,
+        pick_status: pickStatus,
+        hold_reason: putData?.hold_reason ?? r['put.hold_reason'] ?? null,
+        hold_source: putData?.hold_source ?? r['put.hold_source'] ?? null,
+        hold_type: putData?.hold_type ?? r['put.hold_type'] ?? null,
+        hold_excel_status: putData?.hold_excel_status ?? r['put.hold_excel_status'] ?? null
+    };
+    const holdFields = resolveHoldMetaFields(holdSourceRow, excelMetaMap);
+
+    return {
+        id: r.id,
+        event_type: r.event_type || 'N/A',
+        event_at: r.event_at || null,
+        serial_number: r.serial_number || 'N/A',
+        model_number: r.model_number || 'N/A',
+        revision: r.revision || 'N/A',
+        batch_id: r.batch_id || 'N/A',
+        family_text: r.family_text || 'N/A',
+        hu_id: r.hu_id || 'N/A',
+        compartment_number: r.compartment_number !== null && r.compartment_number !== undefined ? r.compartment_number : 'N/A',
+        pv_status: putData?.pv_status ?? r['put.pv_status'] ?? 'PASS',
+        birth_to_in_days: birthToInAge ? birthToInAge.days : 'N/A',
+        in_out_days: inOutAge.days,
+        in_out_duration: `${inOutAge.days}d ${inOutAge.hours}h ${inOutAge.minutes}m`,
+        dwell_status: isPicked ? 'PICKED' : 'IN KARDEX',
+        birth_age_days: birthAge ? birthAge.days : 'N/A',
+        birth_date: birthDate || 'N/A',
+        scanned_at: scannedAt || null,
+        is_picked: isPicked ? 'YES' : 'NO',
+        pick_date: pickTimestamp || null,
+        pick_status: pickStatus,
+        hold_reason: holdFields.hold_reason || 'N/A',
+        hold_excel_status: holdFields.hold_excel_status,
+        hold_excel_reason: holdFields.hold_excel_reason,
+        operator_id: r.operator_id || 'SYSTEM',
+        scanned_by: putData?.scanned_by ?? r['put.scanned_by'] ?? r.operator_id ?? 'SYSTEM',
+        source_flow: r.source_flow || 'N/A'
+    };
+}
+
 exports.getAgingExportData = asyncHandler(async (req, res) => {
     try {
-        const { whereClause, orderClause } = buildTransactionExportQueryOptions(req.body || {});
+        const { whereClause, orderClause, now } = buildTransactionExportQueryOptions(req.body || {});
 
         const rows = await db.kanban_transaction.findAll({
             attributes: [
@@ -1106,25 +1199,13 @@ exports.getAgingExportData = asyncHandler(async (req, res) => {
                 'pick_id'
             ],
             where: whereClause,
+            include: buildTransactionExportInclude(),
             order: orderClause,
-            limit: 15000,
-            raw: true
+            limit: 15000
         });
 
-        const items = rows.map(r => ({
-            id: r.id,
-            event_type: r.event_type || 'N/A',
-            event_at: r.event_at || null,
-            serial_number: r.serial_number || 'N/A',
-            model_number: r.model_number || 'N/A',
-            revision: r.revision || 'N/A',
-            batch_id: r.batch_id || 'N/A',
-            family_text: r.family_text || 'N/A',
-            hu_id: r.hu_id || 'N/A',
-            compartment_number: r.compartment_number !== null && r.compartment_number !== undefined ? r.compartment_number : 'N/A',
-            operator_id: r.operator_id || 'SYSTEM',
-            source_flow: r.source_flow || 'N/A'
-        }));
+        const excelMetaMap = await loadHoldMetaMapForRows(rows);
+        const items = rows.map(r => buildTransactionExportItem(r, now, excelMetaMap));
 
         return res.status(200).json({ data: items, count: items.length });
     } catch (err) {
@@ -1205,24 +1286,60 @@ const TRANSACTION_EXPORT_COLUMNS = [
     { header: 'FAMILY', key: 'family_text', width: 16 },
     { header: 'HU ID', key: 'hu_id', width: 14 },
     { header: 'COMPT', key: 'compartment_number', width: 8 },
+    { header: 'PV', key: 'pv', width: 8 },
+    { header: 'BIRTH → IN (DAYS)', key: 'birth_to_in_days', width: 16 },
+    { header: 'IN → OUT (DAYS)', key: 'in_out_days', width: 15 },
+    { header: 'IN → OUT DURATION', key: 'in_out_duration', width: 18 },
+    { header: 'DWELL STATUS', key: 'dwell_status', width: 13 },
+    { header: 'SMT AGE (DAYS)', key: 'smt_age_days', width: 14 },
+    { header: 'SMT BIRTH', key: 'smt_birth', width: 13 },
+    { header: 'INBOUND TIME', key: 'inbound_time', width: 20 },
+    { header: 'OUTBOUND PICK', key: 'outbound_pick', width: 20 },
+    { header: 'STATUS', key: 'status', width: 12 },
+    { header: 'HOLD REASON', key: 'hold_reason', width: 32 },
     { header: 'OPERATOR', key: 'operator_id', width: 16 },
+    { header: 'SCANNED BY', key: 'scanned_by', width: 16 },
     { header: 'SOURCE FLOW', key: 'source_flow', width: 16 }
 ];
 
-function formatTransactionExportRowValues(r, rowIndex) {
+function formatTransactionExportRowValues(r, rowIndex, now = new Date(), excelMetaMap = null) {
+    const item = buildTransactionExportItem(r, now, excelMetaMap);
+    let outboundPick = 'IN KARDEX';
+    if (item.is_picked === 'YES') {
+        outboundPick = item.pick_date ? formatExportDateTime(item.pick_date) : 'PICKED';
+    }
+    const holdReasonDisplay =
+        item.hold_reason && item.hold_reason !== 'N/A'
+            ? item.hold_reason
+            : (item.hold_excel_reason && item.hold_excel_reason !== 'N/A'
+                ? `${item.hold_excel_reason} (Excel: ${item.hold_excel_status || 'Release'})`
+                : 'N/A');
+
     return [
         rowIndex,
-        r.event_type || 'N/A',
-        formatExportDateTime(r.event_at),
-        r.serial_number || 'N/A',
-        r.model_number || 'N/A',
-        r.revision || 'N/A',
-        r.batch_id || 'N/A',
-        r.family_text || 'N/A',
-        r.hu_id || 'N/A',
-        r.compartment_number !== null && r.compartment_number !== undefined ? r.compartment_number : 'N/A',
-        r.operator_id || 'SYSTEM',
-        r.source_flow || 'N/A'
+        item.event_type,
+        formatExportDateTime(item.event_at),
+        item.serial_number,
+        item.model_number,
+        item.revision,
+        item.batch_id,
+        item.family_text,
+        item.hu_id,
+        item.compartment_number,
+        item.pv_status,
+        item.birth_to_in_days,
+        item.in_out_days,
+        item.in_out_duration,
+        item.dwell_status,
+        item.birth_age_days,
+        formatExportDate(item.birth_date),
+        formatExportDateTime(item.scanned_at),
+        outboundPick,
+        item.pick_status,
+        holdReasonDisplay,
+        item.operator_id,
+        item.scanned_by,
+        item.source_flow
     ];
 }
 
@@ -1396,15 +1513,19 @@ async function streamTransactionRows(queryOptions, isClientConnected, onBatch) {
             'hu_id',
             'compartment_number',
             'operator_id',
-            'source_flow'
+            'source_flow',
+            'put_id',
+            'pick_id'
         ],
         where: whereClause,
+        include: buildTransactionExportInclude(),
         order: orderClause
     };
 
     const dialect = db.sequelize.getDialect();
 
     if (dialect === 'postgres') {
+        db.kanban_transaction._validateIncludedElements(queryOpts);
         const selectSql = db.sequelize.dialect.queryGenerator
             .selectQuery('kanban_transaction', queryOpts, db.kanban_transaction)
             .replace(/;\s*$/, '');
@@ -1497,6 +1618,7 @@ async function executeAgingStreamResponse(req, res, filters = {}, format = 'csv'
         let activeSheet = createSheet(sheetIndex);
 
         await streamTransactionRows(queryOptions, () => isClientConnected, async (rows) => {
+            const excelMetaMap = await loadHoldMetaMapForRows(rows);
             for (const r of rows) {
                 if (!isClientConnected) return;
                 if (sheetRowCount >= XLSX_MAX_ROWS_PER_SHEET) {
@@ -1505,7 +1627,7 @@ async function executeAgingStreamResponse(req, res, filters = {}, format = 'csv'
                     sheetRowCount = 0;
                     activeSheet = createSheet(sheetIndex);
                 }
-                activeSheet.addRow(formatTransactionExportRowValues(r, rowIndex++)).commit();
+                activeSheet.addRow(formatTransactionExportRowValues(r, rowIndex++, now, excelMetaMap)).commit();
                 sheetRowCount += 1;
             }
             if (isClientConnected && res.writableNeedDrain) {
@@ -1544,10 +1666,11 @@ async function executeAgingStreamResponse(req, res, filters = {}, format = 'csv'
 
     let rowIndex = 1;
     await streamTransactionRows(queryOptions, () => isClientConnected, async (rows) => {
+        const excelMetaMap = await loadHoldMetaMapForRows(rows);
         let buffer = '';
         for (const r of rows) {
             if (!isClientConnected) return;
-            const vals = formatTransactionExportRowValues(r, rowIndex++);
+            const vals = formatTransactionExportRowValues(r, rowIndex++, now, excelMetaMap);
             buffer += vals.map(csvEscape).join(',') + '\r\n';
         }
         if (buffer && isClientConnected) {

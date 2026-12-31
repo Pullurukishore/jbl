@@ -773,15 +773,41 @@ export default function ReportsPage() {
             const strLen = val !== null && val !== undefined ? String(val).length : 0;
             return Math.max(max, strLen);
           }, key.length);
-          const minW = key === '#' ? 5 : key === 'COMPT' ? 6 : 10;
-          const maxW = 32;
+          const minW = key === '#' ? 5 : key === 'COMPT' || key === 'PV' ? 6 : 8;
+          const maxW = key === 'HOLD REASON' ? 40 : 32;
           return { wch: Math.min(Math.max(maxValLen + 2, minW), maxW) };
         });
       };
 
-      // Single-sheet transaction export: 1 separate row per IN, OUT, and RTN event
+      // Single-sheet transaction export: 1 separate row per IN, OUT, and RTN event with ALL inventory fields
       const tableRows = records.map((r, index) => {
         const eventDate = r.event_at ? new Date(r.event_at) : null;
+        const scannedDate = r.scanned_at ? new Date(r.scanned_at) : null;
+        const birthDate = r.birth_date && r.birth_date !== 'N/A' ? new Date(r.birth_date) : null;
+        const isPicked = r.is_picked === 'YES' || r.is_picked === true || r.dwell_status === 'PICKED';
+        const pickDateRaw = r.pick_date;
+        let outboundPickDisplay = 'IN KARDEX';
+        if (isPicked) {
+          if (pickDateRaw && pickDateRaw !== 'N/A' && pickDateRaw !== 'null' && pickDateRaw !== 'undefined') {
+            const formatted = formatIndianDateTime(pickDateRaw);
+            outboundPickDisplay = formatted !== 'N/A' ? formatted : 'PICKED';
+          } else {
+            outboundPickDisplay = 'PICKED';
+          }
+        }
+
+        const directHoldReason =
+          r.hold_reason && r.hold_reason !== 'N/A' ? String(r.hold_reason).trim() : '';
+        const excelHoldReason =
+          r.hold_excel_reason && r.hold_excel_reason !== 'N/A'
+            ? String(r.hold_excel_reason).trim()
+            : '';
+        const holdReasonDisplay =
+          directHoldReason ||
+          (excelHoldReason
+            ? `${excelHoldReason} (Excel: ${r.hold_excel_status || 'Release'})`
+            : 'N/A');
+
         return {
           '#': index + 1,
           'EVENT TYPE': r.event_type || 'N/A',
@@ -793,7 +819,19 @@ export default function ReportsPage() {
           'FAMILY': r.family_text || 'N/A',
           'HU ID': r.hu_id || 'N/A',
           'COMPT': r.compartment_number !== null && r.compartment_number !== undefined ? r.compartment_number : 'N/A',
+          'PV': r.pv_status || 'PASS',
+          'BIRTH → IN (DAYS)': r.birth_to_in_days ?? 'N/A',
+          'IN → OUT (DAYS)': r.in_out_days ?? 0,
+          'IN → OUT DURATION': r.in_out_duration || '0d 0h 0m',
+          'DWELL STATUS': r.dwell_status || (isPicked ? 'PICKED' : 'IN KARDEX'),
+          'SMT AGE (DAYS)': r.birth_age_days ?? 'N/A',
+          'SMT BIRTH': birthDate ? formatIndianDate(birthDate) : 'N/A',
+          'INBOUND TIME': scannedDate ? formatIndianDateTime(scannedDate) : 'N/A',
+          'OUTBOUND PICK': outboundPickDisplay,
+          'STATUS': r.pick_status || 'AVAILABLE',
+          'HOLD REASON': holdReasonDisplay,
           'OPERATOR': r.operator_id || 'SYSTEM',
+          'SCANNED BY': r.scanned_by || r.operator_id || 'SYSTEM',
           'SOURCE FLOW': r.source_flow || 'N/A',
         };
       });
@@ -832,7 +870,18 @@ export default function ReportsPage() {
         'FAMILY',
         'HU ID',
         'COMPT',
+        'PV',
+        'BIRTH → IN (DAYS)',
+        'IN → OUT (DAYS)',
+        'IN → OUT DURATION',
+        'DWELL STATUS',
+        'SMT AGE (DAYS)',
+        'SMT BIRTH',
+        'INBOUND TIME',
+        'OUTBOUND PICK',
+        'STATUS',
         'OPERATOR',
+        'SCANNED BY',
         'SOURCE FLOW',
       ];
 
@@ -877,16 +926,77 @@ export default function ReportsPage() {
 
             if (colName === 'EVENT TYPE') {
               if (cellValue.includes('RTN')) {
-                bgColor = 'F3E8FF'; // Soft Violet for Return
+                bgColor = 'F3E8FF';
                 fontColor = '7E22CE';
                 isBold = true;
               } else if (cellValue.includes('OUT')) {
-                bgColor = 'FFEDD5'; // Warm Orange for Kanban Out
+                bgColor = 'FFEDD5';
                 fontColor = 'C2410C';
                 isBold = true;
               } else if (cellValue.includes('IN')) {
-                bgColor = 'DCFCE7'; // Fresh Mint Green for Kanban In
+                bgColor = 'DCFCE7';
                 fontColor = '15803D';
+                isBold = true;
+              }
+            } else if (colName === 'STATUS') {
+              if (cellValue === 'AVAILABLE') {
+                bgColor = 'DCFCE7';
+                fontColor = '166534';
+                isBold = true;
+              } else if (cellValue === 'HOLD') {
+                bgColor = 'FEF3C7';
+                fontColor = '92400E';
+                isBold = true;
+              } else if (cellValue === 'PICKED') {
+                bgColor = 'F1F5F9';
+                fontColor = '475569';
+                isBold = true;
+              }
+            } else if (colName === 'HOLD REASON') {
+              if (cellValue !== 'N/A' && cellValue !== '') {
+                const rowStatus = String(tableRows[rowIndex]?.['STATUS'] ?? '');
+                if (rowStatus === 'HOLD') {
+                  bgColor = 'FEF3C7';
+                  fontColor = '92400E';
+                  isBold = true;
+                } else {
+                  bgColor = 'F8FAFC';
+                  fontColor = '475569';
+                }
+              }
+            } else if (colName === 'DWELL STATUS') {
+              if (cellValue === 'IN KARDEX') {
+                bgColor = 'DCFCE7';
+                fontColor = '166534';
+                isBold = true;
+              } else {
+                bgColor = 'F1F5F9';
+                fontColor = '475569';
+              }
+            } else if (colName === 'PV') {
+              if (cellValue === 'PASS') {
+                bgColor = 'DCFCE7';
+                fontColor = '166534';
+                isBold = true;
+              } else if (cellValue === 'FAIL') {
+                bgColor = 'FEE2E2';
+                fontColor = '991B1B';
+                isBold = true;
+              }
+            } else if (colName === 'BIRTH → IN (DAYS)') {
+              if (cellValue !== 'N/A' && cellValue !== '') {
+                bgColor = 'F0FDF4';
+                fontColor = '15803D';
+                isBold = true;
+              }
+            } else if (colName === 'IN → OUT (DAYS)' || colName === 'IN → OUT DURATION') {
+              bgColor = 'FAF5FF';
+              fontColor = '7E22CE';
+              isBold = true;
+            } else if (colName === 'SMT AGE (DAYS)') {
+              if (cellValue !== 'N/A' && cellValue !== '' && !isNaN(Number(cellValue))) {
+                bgColor = 'EFF6FF';
+                fontColor = '1D4ED8';
                 isBold = true;
               }
             } else if (colName === 'HU ID') {
