@@ -933,124 +933,203 @@ exports.getKanbanAgingList = asyncHandler(async (req, res) => {
     }
 });
 
+/**
+ * Builds Sequelize filter/sort options on kanban_transaction so every IN, RTN, and OUT event
+ * exports as its own separate row in a single sheet.
+ */
+function buildTransactionExportQueryOptions(body = {}) {
+    const {
+        search = '',
+        processStatus = 'ALL',
+        modelNumber = '',
+        scannedBy = '',
+        binId = '',
+        binMatchMode = 'partial',
+        startDate = null,
+        endDate = null,
+        endExclusive = false,
+        shift = 'ALL',
+        timeZone = 'Asia/Kolkata',
+        sortField = 'scanned_at',
+        sortDirection = 'ASC'
+    } = body || {};
+
+    const now = new Date();
+    const dialect = db.sequelize.getDialect();
+    const likeOp = dialect === 'postgres' ? Op.iLike : Op.like;
+    const whereClause = {};
+    const andClauses = [];
+
+    // 1. Event Type filter (KANBAN-IN / KANBAN-RTN / KANBAN-OUT)
+    if (processStatus === 'KANBAN-IN') {
+        whereClause.event_type = 'KANBAN-IN';
+    } else if (processStatus === 'KANBAN-RTN') {
+        whereClause.event_type = 'KANBAN-RTN';
+    } else if (processStatus === 'KANBAN-OUT') {
+        whereClause.event_type = 'KANBAN-OUT';
+    } else {
+        whereClause.event_type = { [Op.in]: ['KANBAN-IN', 'KANBAN-RTN', 'KANBAN-OUT'] };
+    }
+
+    // 2. Model Number filter
+    if (modelNumber && String(modelNumber).trim() !== '') {
+        whereClause.model_number = { [likeOp]: `%${String(modelNumber).trim()}%` };
+    }
+
+    // 3. Operator filter
+    if (scannedBy && String(scannedBy).trim() !== '') {
+        whereClause.operator_id = { [likeOp]: `%${String(scannedBy).trim()}%` };
+    }
+
+    // 4. Bin / Handling Unit filter (supports exact, partial, __UNASSIGNED__, and optional #slot)
+    if (binId && String(binId).trim() !== '' && String(binId).trim().toUpperCase() !== 'ALL') {
+        const rawBin = String(binId).trim();
+        const upperBin = rawBin.toUpperCase();
+
+        if (
+            upperBin === '__UNASSIGNED__' ||
+            upperBin === 'UNASSIGNED' ||
+            upperBin === 'UNASSIGNED (NO BIN)' ||
+            upperBin === 'NO BIN'
+        ) {
+            whereClause.hu_id = { [Op.is]: null };
+        } else {
+            const slotMatch = rawBin.match(/^(.*?)(?:\s*[#:]\s*(\d+))$/);
+            const huPart = slotMatch ? slotMatch[1].trim() : rawBin;
+            const slotNum = slotMatch ? parseInt(slotMatch[2], 10) : null;
+
+            if (huPart) {
+                if (binMatchMode === 'exact') {
+                    andClauses.push(
+                        db.sequelize.where(
+                            db.sequelize.fn('UPPER', db.sequelize.col('kanban_transaction.hu_id')),
+                            huPart.toUpperCase()
+                        )
+                    );
+                } else {
+                    whereClause.hu_id = { [likeOp]: `%${huPart}%` };
+                }
+            }
+
+            if (slotNum !== null && !isNaN(slotNum) && slotNum > 0) {
+                whereClause.compartment_number = slotNum;
+            }
+        }
+    }
+
+    // 5. Search filter (serial, model, revision, batch, family, or hu_id)
+    if (search && String(search).trim() !== '') {
+        const trimmed = String(search).trim();
+        whereClause[Op.or] = [
+            { serial_number: { [likeOp]: `%${trimmed}%` } },
+            { model_number: { [likeOp]: `%${trimmed}%` } },
+            { revision: { [likeOp]: `%${trimmed}%` } },
+            { batch_id: { [likeOp]: `%${trimmed}%` } },
+            { family_text: { [likeOp]: `%${trimmed}%` } },
+            { hu_id: { [likeOp]: `%${trimmed}%` } }
+        ];
+    }
+
+    // 6. Date range & Shift filter on event_at
+    const dateFilter = {};
+    if (startDate) {
+        const parsedStart = parseFilterDate(startDate, false);
+        if (parsedStart) dateFilter[Op.gte] = parsedStart;
+    }
+    if (endDate) {
+        const isEndExclusive = Boolean(endExclusive);
+        const parsedEnd = parseFilterDate(endDate, !isEndExclusive);
+        if (parsedEnd) {
+            if (isEndExclusive) {
+                dateFilter[Op.lt] = parsedEnd;
+            } else {
+                dateFilter[Op.lte] = parsedEnd;
+            }
+        }
+    }
+
+    if (Reflect.ownKeys(dateFilter).length > 0) {
+        andClauses.push({ event_at: dateFilter });
+    }
+
+    const normalizedShift = normalizeShift(shift);
+    if (normalizedShift) {
+        const safeTz = sanitizeTimeZone(timeZone);
+        const shiftCond = buildShiftCondition('kanban_transaction', 'event_at', normalizedShift, dialect, safeTz);
+        if (shiftCond) andClauses.push(shiftCond);
+    }
+
+    if (andClauses.length > 0) {
+        whereClause[Op.and] = andClauses;
+    }
+
+    // 7. Sorting mapping
+    const sortMap = {
+        scanned_at: 'event_at',
+        pick_scanned_at: 'event_at',
+        event_at: 'event_at',
+        event_type: 'event_type',
+        serial_number: 'serial_number',
+        model_number: 'model_number',
+        revision: 'revision',
+        batch_id: 'batch_id',
+        family_text: 'family_text',
+        scanned_by: 'operator_id',
+        operator_id: 'operator_id'
+    };
+    const safeSortCol = sortMap[sortField] || 'event_at';
+    const safeSortDir = sortDirection?.toUpperCase() === 'DESC' ? 'DESC' : 'ASC';
+    const orderClause = [[safeSortCol, safeSortDir], ['id', safeSortDir]];
+
+    return { whereClause, orderClause, now };
+}
+
 exports.getAgingExportData = asyncHandler(async (req, res) => {
     try {
-        const {
-            whereClause,
-            huWhere,
-            huRequired,
-            compWhere,
-            compRequired,
-            pickWhere,
-            pickRequired,
-            orderClause,
-            now
-        } = buildAgingQueryOptions(req.body || {});
+        const { whereClause, orderClause } = buildTransactionExportQueryOptions(req.body || {});
 
-        const rows = await db.put.findAll({
-            where: whereClause,
-            include: [
-                {
-                    model: db.handling_unit,
-                    attributes: ['hu_id', 'storage_status', 'bin_type_id'],
-                    ...(huWhere ? { where: huWhere, required: huRequired } : {}),
-                    include: [{ model: db.bin_type, attributes: ['bin_name', 'name'] }]
-                },
-                {
-                    model: db.compartment,
-                    attributes: ['compartment_number', 'status'],
-                    ...(compWhere ? { where: compWhere, required: compRequired } : {})
-                },
-                {
-                    model: db.files,
-                    as: 'put_po_file',
-                    attributes: ['name']
-                },
-                {
-                    model: db.files,
-                    as: 'put_text_file',
-                    attributes: ['name']
-                },
-                {
-                    model: db.pick,
-                    attributes: ['id', 'scanned_at'],
-                    ...(pickWhere ? { where: pickWhere, required: pickRequired } : { required: false })
-                }
+        const rows = await db.kanban_transaction.findAll({
+            attributes: [
+                'id',
+                'event_type',
+                'event_at',
+                'serial_number',
+                'model_number',
+                'revision',
+                'batch_id',
+                'family_text',
+                'hu_id',
+                'compartment_number',
+                'operator_id',
+                'source_flow',
+                'put_id',
+                'pick_id'
             ],
+            where: whereClause,
             order: orderClause,
-            limit: 15000
+            limit: 15000,
+            raw: true
         });
 
-        const excelMetaMap = await loadHoldMetaMapForRows(rows);
-
-        const items = rows.map(r => {
-            const inDate = r.scanned_at || r.createdAt;
-            const isPicked = r.pick_status === 'PICKED' || Boolean(r.pick_id);
-            const pickTimestamp = isPicked ? (r.pick?.scanned_at || r.updatedAt || null) : null;
-            const outDate = isPicked ? (pickTimestamp || now) : now;
-            const inOutAge = calculateAge(inDate, outDate);
-            const birthAge = r.birth_date ? calculateAge(r.birth_date, now) : null;
-            const birthToInAge = (r.birth_date && r.scanned_at) ? calculateAge(r.birth_date, new Date(r.scanned_at)) : null;
-            const bucket = getAgeBucket(inOutAge.days, inOutAge.totalHours);
-            const isKanban = ['KANBAN-IN', 'KANBAN_IN', 'KANBAN-OUT', 'KANBAN_OUT', 'KANBAN-RTN', 'KANBAN_RTN'].some(k =>
-                r.process_status?.toUpperCase()?.includes(k)
-            );
-            const sla = isKanban ? getKanbanSlaStatus(inOutAge.totalHours) : null;
-            const holdFields = resolveHoldMetaFields(r, excelMetaMap);
-
-            return {
-                id: r.id,
-                serial_number: r.serial_number,
-                model_number: r.model_number,
-                revision: r.revision || 'N/A',
-                batch_id: r.batch_id || 'N/A',
-                family_text: r.family_text || 'N/A',
-                hu_id: r.handling_unit?.hu_id || 'N/A',
-                bin_type: r.handling_unit?.bin_type?.bin_name || r.handling_unit?.bin_type?.name || 'N/A',
-                compartment_number: r.compartment?.compartment_number ?? 'N/A',
-                compartment_status: r.compartment?.status || (r.compartment?.compartment_number ? 'OCCUPIED' : 'N/A'),
-                storage_status: r.handling_unit?.storage_status || 'N/A',
-                process_status: r.process_status || 'N/A',
-                pick_status: r.pick_status,
-                hold_reason: holdFields.hold_reason || 'N/A',
-                hold_source: holdFields.hold_source || 'N/A',
-                hold_type: holdFields.hold_type || 'N/A',
-                hold_excel_status: holdFields.hold_excel_status,
-                hold_excel_reason: holdFields.hold_excel_reason,
-                hold_excel_type: holdFields.hold_excel_type,
-                pv_status: r.pv_status || 'PASS',
-                scanned_at: r.scanned_at,
-                birth_date: r.birth_date || 'N/A',
-                birth_to_in_days: birthToInAge ? birthToInAge.days : 'N/A',
-                birth_to_in_formatted: birthToInAge ? `${birthToInAge.days}d ${birthToInAge.hours}h` : 'N/A',
-                kanban_in_out_days: inOutAge.days,
-                kanban_in_out_hours: inOutAge.hours,
-                kanban_in_out_minutes: inOutAge.minutes,
-                kanban_in_out_formatted: `${inOutAge.days}d ${inOutAge.hours}h ${inOutAge.minutes}m`,
-                is_picked: isPicked ? 'YES' : 'NO',
-                kardex_age_days: inOutAge.days,
-                kardex_age_hours: inOutAge.hours,
-                kardex_age_minutes: inOutAge.minutes,
-                kardex_total_hours: inOutAge.totalHours,
-                birth_age_days: birthAge ? birthAge.days : 'N/A',
-                age_bucket: bucket,
-                is_kanban: isKanban ? 'YES' : 'NO',
-                kanban_dwell_hours: isKanban ? inOutAge.totalHours : 'N/A',
-                kanban_dwell_days: isKanban ? inOutAge.days : 'N/A',
-                kanban_sla_status: isKanban ? (sla || 'NORMAL') : 'N/A',
-                scanned_by: r.scanned_by || 'SYSTEM',
-                po_file_name: r.put_po_file?.name || 'N/A',
-                kardex_file_name: r.put_text_file?.name || 'N/A',
-                pick_id: r.pick?.id || 'N/A',
-                pick_date: pickTimestamp,
-                picked_at: pickTimestamp
-            };
-        });
+        const items = rows.map(r => ({
+            id: r.id,
+            event_type: r.event_type || 'N/A',
+            event_at: r.event_at || null,
+            serial_number: r.serial_number || 'N/A',
+            model_number: r.model_number || 'N/A',
+            revision: r.revision || 'N/A',
+            batch_id: r.batch_id || 'N/A',
+            family_text: r.family_text || 'N/A',
+            hu_id: r.hu_id || 'N/A',
+            compartment_number: r.compartment_number !== null && r.compartment_number !== undefined ? r.compartment_number : 'N/A',
+            operator_id: r.operator_id || 'SYSTEM',
+            source_flow: r.source_flow || 'N/A'
+        }));
 
         return res.status(200).json({ data: items, count: items.length });
     } catch (err) {
         console.error('getAgingExportData error:', err);
-        return res.status(500).json({ error: err.message || 'Failed to export aging data.' });
+        return res.status(500).json({ error: err.message || 'Failed to export transaction data.' });
     }
 });
 
@@ -1115,11 +1194,43 @@ function formatExportDateTime(d) {
     return `${pad2(dt.getDate())}-${pad2(dt.getMonth() + 1)}-${dt.getFullYear()} ${pad2(dt.getHours())}:${pad2(dt.getMinutes())}:${pad2(dt.getSeconds())}`;
 }
 
+const TRANSACTION_EXPORT_COLUMNS = [
+    { header: '#', key: 'row_num', width: 8 },
+    { header: 'EVENT TYPE', key: 'event_type', width: 15 },
+    { header: 'EVENT TIME', key: 'event_at', width: 22 },
+    { header: 'SERIAL NUMBER', key: 'serial_number', width: 24 },
+    { header: 'MODEL NUMBER', key: 'model_number', width: 22 },
+    { header: 'REVISION', key: 'revision', width: 12 },
+    { header: 'BATCH ID', key: 'batch_id', width: 15 },
+    { header: 'FAMILY', key: 'family_text', width: 16 },
+    { header: 'HU ID', key: 'hu_id', width: 14 },
+    { header: 'COMPT', key: 'compartment_number', width: 8 },
+    { header: 'OPERATOR', key: 'operator_id', width: 16 },
+    { header: 'SOURCE FLOW', key: 'source_flow', width: 16 }
+];
+
+function formatTransactionExportRowValues(r, rowIndex) {
+    return [
+        rowIndex,
+        r.event_type || 'N/A',
+        formatExportDateTime(r.event_at),
+        r.serial_number || 'N/A',
+        r.model_number || 'N/A',
+        r.revision || 'N/A',
+        r.batch_id || 'N/A',
+        r.family_text || 'N/A',
+        r.hu_id || 'N/A',
+        r.compartment_number !== null && r.compartment_number !== undefined ? r.compartment_number : 'N/A',
+        r.operator_id || 'SYSTEM',
+        r.source_flow || 'N/A'
+    ];
+}
+
 function buildExportFilename(format, now = new Date()) {
     const stamp = `${now.getFullYear()}${pad2(now.getMonth() + 1)}${pad2(now.getDate())}_${pad2(now.getHours())}${pad2(now.getMinutes())}`;
     return format === 'xlsx'
-        ? `JBL_Kardex_Inventory_Full_${stamp}.xlsx`
-        : `Kardex_Full_Inventory_Report_${stamp}.csv`;
+        ? `JBL_Kardex_Transactions_${stamp}.xlsx`
+        : `JBL_Kardex_Transactions_${stamp}.csv`;
 }
 
 function formatExportRowValues(r, rowIndex, now, excelMetaMap = null) {
@@ -1269,8 +1380,73 @@ async function streamAgingRows(queryOptions, isClientConnected, onBatch) {
     }
 }
 
+async function streamTransactionRows(queryOptions, isClientConnected, onBatch) {
+    const { whereClause, orderClause } = queryOptions;
+
+    const queryOpts = {
+        attributes: [
+            'id',
+            'event_type',
+            'event_at',
+            'serial_number',
+            'model_number',
+            'revision',
+            'batch_id',
+            'family_text',
+            'hu_id',
+            'compartment_number',
+            'operator_id',
+            'source_flow'
+        ],
+        where: whereClause,
+        order: orderClause
+    };
+
+    const dialect = db.sequelize.getDialect();
+
+    if (dialect === 'postgres') {
+        const selectSql = db.sequelize.dialect.queryGenerator
+            .selectQuery('kanban_transaction', queryOpts, db.kanban_transaction)
+            .replace(/;\s*$/, '');
+
+        await db.sequelize.transaction(async (transaction) => {
+            await db.sequelize.query('SET LOCAL TRANSACTION READ ONLY', { transaction });
+            await db.sequelize.query(`DECLARE tx_export_cursor NO SCROLL CURSOR FOR ${selectSql}`, { transaction });
+
+            try {
+                while (isClientConnected()) {
+                    const [rows] = await db.sequelize.query(
+                        `FETCH ${EXPORT_FETCH_BATCH} FROM tx_export_cursor`,
+                        { transaction }
+                    );
+                    if (!rows || rows.length === 0) break;
+                    await onBatch(rows);
+                    if (rows.length < EXPORT_FETCH_BATCH) break;
+                }
+            } finally {
+                await db.sequelize.query('CLOSE tx_export_cursor', { transaction }).catch(() => {});
+            }
+        });
+        return;
+    }
+
+    let offset = 0;
+    while (isClientConnected()) {
+        const rows = await db.kanban_transaction.findAll({
+            ...queryOpts,
+            raw: true,
+            limit: EXPORT_FETCH_BATCH,
+            offset
+        });
+        if (!rows || rows.length === 0) break;
+        await onBatch(rows);
+        offset += rows.length;
+        if (rows.length < EXPORT_FETCH_BATCH) break;
+    }
+}
+
 async function executeAgingStreamResponse(req, res, filters = {}, format = 'csv') {
-    const queryOptions = buildAgingQueryOptions(filters);
+    const queryOptions = buildTransactionExportQueryOptions(filters);
     const { now } = queryOptions;
     const normalizedFormat = format === 'xlsx' ? 'xlsx' : 'csv';
     const filename = buildExportFilename(normalizedFormat, now);
@@ -1308,10 +1484,10 @@ async function executeAgingStreamResponse(req, res, filters = {}, format = 'csv'
         });
 
         const createSheet = (sheetNum) => {
-            const ws = workbook.addWorksheet(`Inventory_${sheetNum}`, {
+            const ws = workbook.addWorksheet(sheetNum === 1 ? 'Transactions' : `Transactions_${sheetNum}`, {
                 views: [{ state: 'frozen', ySplit: 1 }]
             });
-            ws.columns = EXPORT_COLUMNS;
+            ws.columns = TRANSACTION_EXPORT_COLUMNS;
             return ws;
         };
 
@@ -1320,8 +1496,7 @@ async function executeAgingStreamResponse(req, res, filters = {}, format = 'csv'
         let rowIndex = 1;
         let activeSheet = createSheet(sheetIndex);
 
-        await streamAgingRows(queryOptions, () => isClientConnected, async (rows) => {
-            const excelMetaMap = await loadHoldMetaMapForRows(rows);
+        await streamTransactionRows(queryOptions, () => isClientConnected, async (rows) => {
             for (const r of rows) {
                 if (!isClientConnected) return;
                 if (sheetRowCount >= XLSX_MAX_ROWS_PER_SHEET) {
@@ -1330,7 +1505,7 @@ async function executeAgingStreamResponse(req, res, filters = {}, format = 'csv'
                     sheetRowCount = 0;
                     activeSheet = createSheet(sheetIndex);
                 }
-                activeSheet.addRow(formatExportRowValues(r, rowIndex++, now, excelMetaMap)).commit();
+                activeSheet.addRow(formatTransactionExportRowValues(r, rowIndex++)).commit();
                 sheetRowCount += 1;
             }
             if (isClientConnected && res.writableNeedDrain) {
@@ -1356,7 +1531,7 @@ async function executeAgingStreamResponse(req, res, filters = {}, format = 'csv'
     res.flushHeaders();
 
     res.write('\uFEFF');
-    res.write(EXPORT_COLUMNS.map((c) => `"${c.header}"`).join(',') + '\r\n');
+    res.write(TRANSACTION_EXPORT_COLUMNS.map((c) => `"${c.header}"`).join(',') + '\r\n');
 
     const csvEscape = (val) => {
         if (val === null || val === undefined) return '""';
@@ -1368,12 +1543,11 @@ async function executeAgingStreamResponse(req, res, filters = {}, format = 'csv'
     };
 
     let rowIndex = 1;
-    await streamAgingRows(queryOptions, () => isClientConnected, async (rows) => {
-        const excelMetaMap = await loadHoldMetaMapForRows(rows);
+    await streamTransactionRows(queryOptions, () => isClientConnected, async (rows) => {
         let buffer = '';
         for (const r of rows) {
             if (!isClientConnected) return;
-            const vals = formatExportRowValues(r, rowIndex++, now, excelMetaMap);
+            const vals = formatTransactionExportRowValues(r, rowIndex++);
             buffer += vals.map(csvEscape).join(',') + '\r\n';
         }
         if (buffer && isClientConnected) {
@@ -1734,8 +1908,10 @@ exports._internals = {
     buildShiftCondition,
     parseFilterDate,
     buildAgingQueryOptions,
+    buildTransactionExportQueryOptions,
     resolveHoldMetaFields,
     formatHoldReasonExport,
     formatExportRowValues,
+    formatTransactionExportRowValues,
     clearAgingStatsCache
 };

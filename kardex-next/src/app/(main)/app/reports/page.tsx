@@ -763,7 +763,6 @@ export default function ReportsPage() {
 
       const now = new Date();
       const pad = (n: number) => String(n).padStart(2, '0');
-      const timestampStr = `${now.getFullYear()}-${pad(now.getMonth() + 1)}-${pad(now.getDate())} ${pad(now.getHours())}:${pad(now.getMinutes())}`;
 
       // Smart, compact column widths to eliminate wasted space in Excel
       const autoFitCols = (rows: Record<string, any>[]) => {
@@ -774,66 +773,19 @@ export default function ReportsPage() {
             const strLen = val !== null && val !== undefined ? String(val).length : 0;
             return Math.max(max, strLen);
           }, key.length);
-          // Tight, elegant fit (+2 padding) with sensible minimums
-          const minW = key === '#' ? 5 : (key === 'COMPT' || key === 'PV' ? 6 : 8);
-          const maxW = key === 'HOLD REASON' ? 40 : 32;
+          const minW = key === '#' ? 5 : key === 'COMPT' ? 6 : 10;
+          const maxW = 32;
           return { wch: Math.min(Math.max(maxValLen + 2, minW), maxW) };
         });
       };
 
-      // Clean, professional inventory data table matching UI columns compactly
+      // Single-sheet transaction export: 1 separate row per IN, OUT, and RTN event
       const tableRows = records.map((r, index) => {
-        const isKanban = r.is_kanban === 'YES' || r.is_kanban === true || String(r.process_status || '').toUpperCase().includes('KANBAN');
-        const scannedDate = r.scanned_at ? new Date(r.scanned_at) : null;
-        const birthDate = r.birth_date && r.birth_date !== 'N/A' ? new Date(r.birth_date) : null;
-        const ageDays = typeof r.kardex_age_days === 'number' ? r.kardex_age_days : (parseInt(r.kardex_age_days, 10) || 0);
-        const ageHours = typeof r.kardex_age_hours === 'number' ? r.kardex_age_hours : (parseInt(r.kardex_age_hours, 10) || 0);
-        const ageMinutes = typeof r.kardex_age_minutes === 'number'
-          ? r.kardex_age_minutes
-          : (r.scanned_at ? Math.floor((Math.max(0, Date.now() - new Date(r.scanned_at).getTime()) % (1000 * 60 * 60)) / (1000 * 60)) : 0);
-        const birthAgeDays =
-          r.birth_age_days !== null &&
-          r.birth_age_days !== undefined &&
-          r.birth_age_days !== 'N/A' &&
-          !isNaN(Number(r.birth_age_days))
-            ? Number(r.birth_age_days)
-            : 'N/A';
-        const birthToInDays =
-          typeof r.birth_to_in_days === 'number'
-            ? r.birth_to_in_days
-            : birthDate && scannedDate
-              ? Math.max(0, Math.floor((scannedDate.getTime() - birthDate.getTime()) / (1000 * 60 * 60 * 24)))
-              : 'N/A';
-        const isPicked = r.is_picked === 'YES' || r.is_picked === true || r.pick_status === 'PICKED';
-        const inOutDays = typeof r.kanban_in_out_days === 'number' ? r.kanban_in_out_days : ageDays;
-        const inOutFormatted = r.kanban_in_out_formatted || (isKanban ? `${ageDays}d ${ageHours}h ${ageMinutes}m` : `${ageDays}d ${ageHours}h ${ageMinutes}m`);
-
-        // Resolve Outbound Pick display cleanly:
-        const pickDateRaw = r.pick_date || r.picked_at;
-        let outboundPickDisplay = 'IN KARDEX';
-        if (isPicked) {
-          if (pickDateRaw && pickDateRaw !== 'N/A' && pickDateRaw !== 'null' && pickDateRaw !== 'undefined') {
-            const formatted = formatIndianDateTime(pickDateRaw);
-            outboundPickDisplay = formatted !== 'N/A' ? formatted : 'PICKED';
-          } else {
-            outboundPickDisplay = 'PICKED';
-          }
-        }
-
-        const directHoldReason =
-          r.hold_reason && r.hold_reason !== 'N/A' ? String(r.hold_reason).trim() : '';
-        const excelHoldReason =
-          r.hold_excel_reason && r.hold_excel_reason !== 'N/A'
-            ? String(r.hold_excel_reason).trim()
-            : '';
-        const holdReasonDisplay =
-          directHoldReason ||
-          (excelHoldReason
-            ? `${excelHoldReason} (Excel: ${r.hold_excel_status || 'Release'})`
-            : 'N/A');
-
+        const eventDate = r.event_at ? new Date(r.event_at) : null;
         return {
           '#': index + 1,
+          'EVENT TYPE': r.event_type || 'N/A',
+          'EVENT TIME': eventDate ? formatIndianDateTime(eventDate) : 'N/A',
           'SERIAL NUMBER': r.serial_number || 'N/A',
           'MODEL NUMBER': r.model_number || 'N/A',
           'REVISION': r.revision || 'N/A',
@@ -841,19 +793,8 @@ export default function ReportsPage() {
           'FAMILY': r.family_text || 'N/A',
           'HU ID': r.hu_id || 'N/A',
           'COMPT': r.compartment_number !== null && r.compartment_number !== undefined ? r.compartment_number : 'N/A',
-          'PROCESS': r.process_status || 'N/A',
-          'PV': r.pv_status || 'PASS',
-          'BIRTH → IN (DAYS)': birthToInDays,
-          'IN → OUT (DAYS)': inOutDays,
-          'IN → OUT DURATION': inOutFormatted,
-          'DWELL STATUS': isPicked ? 'PICKED' : 'IN KARDEX',
-          'SMT AGE (DAYS)': birthAgeDays,
-          'SMT BIRTH': birthDate ? formatIndianDate(birthDate) : 'N/A',
-          'INBOUND TIME': scannedDate ? formatIndianDateTime(scannedDate) : 'N/A',
-          'OUTBOUND PICK': outboundPickDisplay,
-          'STATUS': r.pick_status || 'AVAILABLE',
-          'HOLD REASON': holdReasonDisplay,
-          'SCANNED BY': r.scanned_by || 'SYSTEM',
+          'OPERATOR': r.operator_id || 'SYSTEM',
+          'SOURCE FLOW': r.source_flow || 'N/A',
         };
       });
 
@@ -872,20 +813,32 @@ export default function ReportsPage() {
         masterSheet['!autofilter'] = { ref: masterSheet['!ref'] };
       }
 
-      // Apply elegant styling, colors, zebra striping and badges
+      // Apply clean styling, colors, zebra striping and event badges
       const range = XLSX.utils.decode_range(masterSheet['!ref'] || 'A1');
       const headerKeys = Object.keys(tableRows[0] || {});
 
-      // Header row height (30pt) + data row heights (22pt)
       const rowHeights = [{ hpt: 30 }];
       for (let r = 1; r <= tableRows.length; r++) {
         rowHeights.push({ hpt: 22 });
       }
       masterSheet['!rows'] = rowHeights;
 
+      const centerColumns = [
+        '#',
+        'EVENT TYPE',
+        'EVENT TIME',
+        'REVISION',
+        'BATCH ID',
+        'FAMILY',
+        'HU ID',
+        'COMPT',
+        'OPERATOR',
+        'SOURCE FLOW',
+      ];
+
       for (let R = range.s.r; R <= range.e.r; ++R) {
         const isHeader = R === 0;
-        const rowIndex = R - 1; // 0-based for data
+        const rowIndex = R - 1;
         const isEvenDataRow = rowIndex % 2 === 0;
 
         for (let C = range.s.c; C <= range.e.c; ++C) {
@@ -895,9 +848,8 @@ export default function ReportsPage() {
           const colName = headerKeys[C] || '';
 
           if (isHeader) {
-            // Elegant Navy Blue Header Styling
             masterSheet[cellRef].s = {
-              fill: { fgColor: { rgb: '1E3A8A' } }, // Deep JBL / Executive Navy
+              fill: { fgColor: { rgb: '1E3A8A' } },
               font: {
                 name: 'Calibri',
                 sz: 11,
@@ -917,125 +869,32 @@ export default function ReportsPage() {
               },
             };
           } else {
-            // Data row styling
             const cellValue = String(masterSheet[cellRef].v ?? '');
-
-            let bgColor = isEvenDataRow ? 'FFFFFF' : 'F8FAFC'; // Alternating clean zebra striping
+            let bgColor = isEvenDataRow ? 'FFFFFF' : 'F8FAFC';
             let fontColor = '0F172A';
             let isBold = false;
-            let alignH: 'left' | 'center' | 'right' = 'left';
+            const alignH: 'left' | 'center' | 'right' = centerColumns.includes(colName) ? 'center' : 'left';
 
-            // Center align for numbers, IDs, dates, and status badges
-            const centerColumns = [
-              '#',
-              'REVISION',
-              'BATCH ID',
-              'FAMILY',
-              'HU ID',
-              'COMPT',
-              'PROCESS',
-              'PV',
-              'BIRTH → IN (DAYS)',
-              'IN → OUT (DAYS)',
-              'IN → OUT DURATION',
-              'DWELL STATUS',
-              'SMT AGE (DAYS)',
-              'INBOUND TIME',
-              'OUTBOUND PICK',
-              'SMT BIRTH',
-              'STATUS',
-              'SCANNED BY',
-            ];
-            if (centerColumns.includes(colName)) {
-              alignH = 'center';
-            }
-
-            // Status Badge Highlight Colors
-            if (colName === 'STATUS') {
-              if (cellValue === 'AVAILABLE') {
-                bgColor = 'DCFCE7'; // Soft Emerald Green
-                fontColor = '166534';
-                isBold = true;
-              } else if (cellValue === 'HOLD') {
-                bgColor = 'FEF3C7'; // Soft Amber
-                fontColor = '92400E';
-                isBold = true;
-              } else if (cellValue === 'PICKED') {
-                bgColor = 'F1F5F9'; // Soft Slate
-                fontColor = '475569';
-                isBold = true;
-              }
-            } else if (colName === 'HOLD REASON') {
-              if (cellValue !== 'N/A' && cellValue !== '') {
-                const rowStatus = String(tableRows[rowIndex]?.['STATUS'] ?? '');
-                if (rowStatus === 'HOLD') {
-                  bgColor = 'FEF3C7'; // Soft Amber matching Hold Status
-                  fontColor = '92400E';
-                  isBold = true;
-                } else {
-                  bgColor = 'F8FAFC';
-                  fontColor = '475569';
-                }
-              }
-            } else if (colName === 'DWELL STATUS') {
-              if (cellValue === 'IN KARDEX') {
-                bgColor = 'DCFCE7'; // Soft green live
-                fontColor = '166534';
-                isBold = true;
-              } else {
-                bgColor = 'F1F5F9';
-                fontColor = '475569';
-              }
-            } else if (colName === 'PV') {
-              if (cellValue === 'PASS') {
-                bgColor = 'DCFCE7';
-                fontColor = '166534';
-                isBold = true;
-              } else if (cellValue === 'FAIL') {
-                bgColor = 'FEE2E2';
-                fontColor = '991B1B';
-                isBold = true;
-              }
-            } else if (colName === 'BIRTH → IN (DAYS)') {
-              if (cellValue !== 'N/A' && cellValue !== '') {
-                bgColor = 'F0FDF4'; // Mint green
-                fontColor = '15803D';
-                isBold = true;
-              }
-            } else if (colName === 'IN → OUT (DAYS)' || colName === 'IN → OUT DURATION') {
-              bgColor = 'FAF5FF'; // Soft purple for dwell/Kanban age
-              fontColor = '7E22CE';
-              isBold = true;
-            } else if (colName === 'SMT AGE (DAYS)') {
-              if (cellValue !== 'N/A' && cellValue !== 'No Birth Date' && cellValue !== '' && !isNaN(Number(cellValue))) {
-                bgColor = 'EFF6FF'; // Soft Tech Blue
-                fontColor = '1D4ED8';
-                isBold = true;
-              }
-            } else if (colName === 'PROCESS') {
+            if (colName === 'EVENT TYPE') {
               if (cellValue.includes('RTN')) {
                 bgColor = 'F3E8FF'; // Soft Violet for Return
                 fontColor = '7E22CE';
                 isBold = true;
               } else if (cellValue.includes('OUT')) {
-                bgColor = 'FFEDD5'; // Warm Amber/Orange for Kanban Out
+                bgColor = 'FFEDD5'; // Warm Orange for Kanban Out
                 fontColor = 'C2410C';
                 isBold = true;
-              } else if (cellValue.includes('KANBAN') || cellValue.includes('IN')) {
+              } else if (cellValue.includes('IN')) {
                 bgColor = 'DCFCE7'; // Fresh Mint Green for Kanban In
                 fontColor = '15803D';
                 isBold = true;
-              } else {
-                bgColor = 'EFF6FF'; // Tech Blue for Standard Put
-                fontColor = '1D4ED8';
-                isBold = true;
               }
             } else if (colName === 'HU ID') {
-              bgColor = 'F1F5F9'; // Cool Slate
+              bgColor = 'F1F5F9';
               fontColor = '0F172A';
               isBold = true;
             } else if (colName === 'COMPT') {
-              bgColor = 'ECFDF5'; // Light Emerald
+              bgColor = 'ECFDF5';
               fontColor = '047857';
               isBold = true;
             }
@@ -1064,12 +923,11 @@ export default function ReportsPage() {
         }
       }
 
-      // Single clean sheet
-      XLSX.utils.book_append_sheet(workbook, masterSheet, 'Inventory');
+      // Single clean sheet with separate rows for IN, OUT, and RTN
+      XLSX.utils.book_append_sheet(workbook, masterSheet, 'Transactions');
 
-      // Generate timestamped file name
       const dateTag = `${now.getFullYear()}${pad(now.getMonth() + 1)}${pad(now.getDate())}_${pad(now.getHours())}${pad(now.getMinutes())}`;
-      const fileName = `JBL_Kardex_Inventory_${dateTag}.xlsx`;
+      const fileName = `JBL_Kardex_Transactions_${dateTag}.xlsx`;
       XLSX.writeFile(workbook, fileName);
     } catch (err) {
       console.error('Excel Export Failed:', err);
