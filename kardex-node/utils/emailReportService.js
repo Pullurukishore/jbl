@@ -37,7 +37,7 @@ const DEFAULT_CONFIG = {
         {
             id: 'aging_300_plus',
             name: 'Adapter Kanban Above 300 Days Aging Report',
-            description: 'Daily summary & Excel dump of AVAILABLE serial numbers with birth aging above the configured days threshold.',
+            description: 'Daily summary & Excel dump of AVAILABLE & HOLD serial numbers with birth aging above the configured days threshold.',
             enabled: true,
             sendTime: '08:00',
             thresholdDays: 300,
@@ -53,7 +53,7 @@ const DEFAULT_CONFIG = {
         {
             id: 'wip_dump_all',
             name: 'Adapter SFG Kanban WIP Dump',
-            description: 'Daily summary & Excel dump of all AVAILABLE serial numbers grouped by Family and Model Number.',
+            description: 'Daily summary & Excel dump of all AVAILABLE & HOLD serial numbers grouped by Family and Model Number.',
             enabled: true,
             sendTime: '08:15',
             subject: 'Adapter_SFG_Kanban_WIP_Dump',
@@ -526,7 +526,7 @@ async function fetchAging300Summary(thresholdDays = 300, now = new Date()) {
                 (FLOOR(FLOOR(EXTRACT(EPOCH FROM (:now::timestamptz - "birth_date")) / 86400) / 100) * 100)::int AS bucket_start,
                 COUNT(*)::int AS cnt
             FROM "put"
-            WHERE "pick_status" = 'AVAILABLE'
+            WHERE "pick_status" IN ('AVAILABLE', 'HOLD')
               AND "birth_date" IS NOT NULL
               AND FLOOR(EXTRACT(EPOCH FROM (:now::timestamptz - "birth_date")) / 86400) > :thresholdDays
             GROUP BY 1, 2, 3
@@ -539,7 +539,7 @@ async function fetchAging300Summary(thresholdDays = 300, now = new Date()) {
     } else {
         const cutoff = new Date(now.getTime() - thresholdDays * 86400000);
         const recs = await db.put.findAll({
-            where: { pick_status: 'AVAILABLE', birth_date: { [Op.ne]: null, [Op.lt]: cutoff } },
+            where: { pick_status: { [Op.in]: ['AVAILABLE', 'HOLD'] }, birth_date: { [Op.ne]: null, [Op.lt]: cutoff } },
             attributes: ['model_number', 'family_text', 'birth_date'],
             raw: true
         });
@@ -601,7 +601,7 @@ async function fetchWipDumpSummary() {
                 COALESCE(NULLIF(TRIM("model_number"), ''), 'UNKNOWN') AS model_number,
                 COUNT(*)::int AS serial_count
             FROM "put"
-            WHERE "pick_status" = 'AVAILABLE'
+            WHERE "pick_status" IN ('AVAILABLE', 'HOLD')
             GROUP BY 1, 2
             ORDER BY 1 ASC, 2 ASC
         `;
@@ -616,7 +616,7 @@ async function fetchWipDumpSummary() {
     }
 
     const recs = await db.put.findAll({
-        where: { pick_status: 'AVAILABLE' },
+        where: { pick_status: { [Op.in]: ['AVAILABLE', 'HOLD'] } },
         attributes: ['model_number', 'family_text'],
         raw: true
     });
@@ -774,7 +774,7 @@ async function streamReportWorkbookToFile({ reportId, agg, filePath, thresholdDa
 
     while (true) {
         const whereClause = {
-            pick_status: 'AVAILABLE',
+            pick_status: { [Op.in]: ['AVAILABLE', 'HOLD'] },
             id: { [Op.gt]: lastId }
         };
         if (isAging) {
@@ -885,7 +885,7 @@ function buildAging300Html(agg, extraNoticeHtml = '', attached = true) {
 
     let tableBody = '';
     if (agg.summaryRows.length === 0) {
-        tableBody = `<tr><td colspan="${headerCols.length}" style="border:1px solid #999999;padding:12px;text-align:center;font-size:12px;">No AVAILABLE serial numbers found with birth aging above ${agg.thresholdDays} days.</td></tr>`;
+        tableBody = `<tr><td colspan="${headerCols.length}" style="border:1px solid #999999;padding:12px;text-align:center;font-size:12px;">No AVAILABLE or HOLD serial numbers found with birth aging above ${agg.thresholdDays} days.</td></tr>`;
     } else {
         agg.summaryRows.forEach((row, idx) => {
             const bg = idx % 2 === 1 ? '#f8fafc' : '#ffffff';
@@ -942,7 +942,7 @@ function buildWipDumpHtml(agg, reportDate = new Date(), extraNoticeHtml = '', at
 
     let tableBody = '';
     if (agg.summaryRows.length === 0) {
-        tableBody = `<tr><td colspan="3" style="border:1px solid #999999;padding:12px;text-align:center;font-size:12px;">No AVAILABLE serial numbers currently in stock.</td></tr>`;
+        tableBody = `<tr><td colspan="3" style="border:1px solid #999999;padding:12px;text-align:center;font-size:12px;">No AVAILABLE or HOLD serial numbers currently in stock.</td></tr>`;
     } else {
         let prevFamily = null;
         agg.summaryRows.forEach((row, idx) => {
@@ -970,7 +970,7 @@ function buildWipDumpHtml(agg, reportDate = new Date(), extraNoticeHtml = '', at
   <p>Please refer to today's Adapter SFG Kanban WIP Dump (${escapeHtml(longDate)}) below.</p>
   <p style="margin:8px 0 6px;padding:6px 10px;background-color:#f1f5f9;border-left:3px solid #2563eb;font-size:12px;color:#1e293b;display:inline-block;">
     <strong>Report Date:</strong> ${escapeHtml(longDate)} &nbsp;|&nbsp;
-    <strong>Total Available Serials:</strong> ${fmtNum(agg.grandTotal)} &nbsp;|&nbsp;
+    <strong>Total Available &amp; Hold Serials:</strong> ${fmtNum(agg.grandTotal)} &nbsp;|&nbsp;
     <strong>Groups:</strong> ${fmtNum(agg.summaryRows.length)}
   </p>
   <table cellpadding="0" cellspacing="0" style="border-collapse:collapse;margin-top:6px;min-width:420px;">

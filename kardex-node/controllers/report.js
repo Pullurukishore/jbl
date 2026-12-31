@@ -940,7 +940,10 @@ exports.getKanbanAgingList = asyncHandler(async (req, res) => {
 function buildTransactionExportQueryOptions(body = {}) {
     const {
         search = '',
+        ageBucket = 'ALL',
+        slaStatus = 'ALL',
         processStatus = 'ALL',
+        pickStatus = 'ALL',
         modelNumber = '',
         scannedBy = '',
         binId = '',
@@ -959,6 +962,88 @@ function buildTransactionExportQueryOptions(body = {}) {
     const likeOp = dialect === 'postgres' ? Op.iLike : Op.like;
     const whereClause = {};
     const andClauses = [];
+    const putWhere = {};
+    let putRequired = false;
+
+    // 0. Pick Status filter on joined put record (ACTIVE = AVAILABLE + HOLD, AVAILABLE, HOLD, PICKED)
+    if (pickStatus === 'ACTIVE') {
+        putWhere.pick_status = { [Op.in]: ['AVAILABLE', 'HOLD'] };
+        putRequired = true;
+    } else if (pickStatus && pickStatus !== 'ALL') {
+        putWhere.pick_status = pickStatus;
+        putRequired = true;
+    }
+
+    // 0b. Age Bucket filter on joined put.scanned_at
+    if (ageBucket && ageBucket !== 'ALL') {
+        const DAY_MS = 24 * 60 * 60 * 1000;
+        const h24 = new Date(now.getTime() - DAY_MS);
+        const d1 = h24;
+        const d4 = new Date(now.getTime() - 4 * DAY_MS);
+        const d8 = new Date(now.getTime() - 8 * DAY_MS);
+        const d16 = new Date(now.getTime() - 16 * DAY_MS);
+        const d30 = new Date(now.getTime() - 30 * DAY_MS);
+        const d31 = new Date(now.getTime() - 31 * DAY_MS);
+        const d60 = new Date(now.getTime() - 60 * DAY_MS);
+        const d61 = new Date(now.getTime() - 61 * DAY_MS);
+        const d120 = new Date(now.getTime() - 120 * DAY_MS);
+        const d121 = new Date(now.getTime() - 121 * DAY_MS);
+
+        let bucketRange = null;
+        if (ageBucket === '<24h' || ageBucket === '0-1') {
+            bucketRange = { [Op.gt]: h24 };
+        } else if (ageBucket === '1-3') {
+            bucketRange = { [Op.lte]: d1, [Op.gt]: d4 };
+        } else if (ageBucket === '4-7') {
+            bucketRange = { [Op.lte]: d4, [Op.gt]: d8 };
+        } else if (ageBucket === '0-7') {
+            bucketRange = { [Op.gt]: d8 };
+        } else if (ageBucket === '8-15') {
+            bucketRange = { [Op.lte]: d8, [Op.gt]: d16 };
+        } else if (ageBucket === '16-30') {
+            bucketRange = { [Op.lte]: d16, [Op.gt]: d31 };
+        } else if (ageBucket === '31-60') {
+            bucketRange = { [Op.lte]: d31, [Op.gt]: d61 };
+        } else if (ageBucket === '61-120') {
+            bucketRange = { [Op.lte]: d61, [Op.gt]: d121 };
+        } else if (ageBucket === '120+') {
+            bucketRange = { [Op.lte]: d120 };
+        } else if (ageBucket === '60+') {
+            bucketRange = { [Op.lte]: d60 };
+        } else if (ageBucket === '30+' || ageBucket === 'CRITICAL_30_PLUS') {
+            bucketRange = { [Op.lte]: d30 };
+        }
+
+        if (bucketRange) {
+            putWhere.scanned_at = bucketRange;
+            putRequired = true;
+        }
+    }
+
+    // 0c. SLA Status filter on joined put.scanned_at
+    if (slaStatus && slaStatus !== 'ALL') {
+        const h24 = new Date(now.getTime() - 24 * 60 * 60 * 1000);
+        const h48 = new Date(now.getTime() - 48 * 60 * 60 * 1000);
+        const h72 = new Date(now.getTime() - 72 * 60 * 60 * 1000);
+
+        let slaRange = null;
+        if (slaStatus === 'NORMAL') {
+            slaRange = { [Op.gte]: h24 };
+        } else if (slaStatus === 'ATTENTION') {
+            slaRange = { [Op.lt]: h24, [Op.gte]: h48 };
+        } else if (slaStatus === 'WARNING') {
+            slaRange = { [Op.lt]: h48, [Op.gte]: h72 };
+        } else if (slaStatus === 'OVERDUE') {
+            slaRange = { [Op.lt]: h72 };
+        }
+
+        if (slaRange) {
+            putWhere.scanned_at = putWhere.scanned_at
+                ? { [Op.and]: [putWhere.scanned_at, slaRange] }
+                : slaRange;
+            putRequired = true;
+        }
+    }
 
     // 1. Event Type filter (KANBAN-IN / KANBAN-RTN / KANBAN-OUT)
     if (processStatus === 'KANBAN-IN') {
@@ -1081,10 +1166,11 @@ function buildTransactionExportQueryOptions(body = {}) {
     const safeSortDir = sortDirection?.toUpperCase() === 'DESC' ? 'DESC' : 'ASC';
     const orderClause = [[safeSortCol, safeSortDir], ['id', safeSortDir]];
 
-    return { whereClause, orderClause, now };
+    return { whereClause, putWhere, putRequired, orderClause, now };
 }
 
-function buildTransactionExportInclude() {
+function buildTransactionExportInclude(putWhere = null, putRequired = false) {
+    const hasPutWhere = putWhere && Reflect.ownKeys(putWhere).length > 0;
     return [
         {
             model: db.put,
@@ -1101,7 +1187,7 @@ function buildTransactionExportInclude() {
                 'scanned_by',
                 'pick_id'
             ],
-            required: false,
+            ...(hasPutWhere ? { where: putWhere, required: true } : { required: Boolean(putRequired) }),
             include: [
                 {
                     model: db.pick,
@@ -1179,7 +1265,7 @@ function buildTransactionExportItem(r, now = new Date(), excelMetaMap = null) {
 
 exports.getAgingExportData = asyncHandler(async (req, res) => {
     try {
-        const { whereClause, orderClause, now } = buildTransactionExportQueryOptions(req.body || {});
+        const { whereClause, putWhere, putRequired, orderClause, now } = buildTransactionExportQueryOptions(req.body || {});
 
         const rows = await db.kanban_transaction.findAll({
             attributes: [
@@ -1199,7 +1285,7 @@ exports.getAgingExportData = asyncHandler(async (req, res) => {
                 'pick_id'
             ],
             where: whereClause,
-            include: buildTransactionExportInclude(),
+            include: buildTransactionExportInclude(putWhere, putRequired),
             order: orderClause,
             limit: 15000
         });
@@ -1498,7 +1584,7 @@ async function streamAgingRows(queryOptions, isClientConnected, onBatch) {
 }
 
 async function streamTransactionRows(queryOptions, isClientConnected, onBatch) {
-    const { whereClause, orderClause } = queryOptions;
+    const { whereClause, putWhere, putRequired, orderClause } = queryOptions;
 
     const queryOpts = {
         attributes: [
@@ -1518,7 +1604,7 @@ async function streamTransactionRows(queryOptions, isClientConnected, onBatch) {
             'pick_id'
         ],
         where: whereClause,
-        include: buildTransactionExportInclude(),
+        include: buildTransactionExportInclude(putWhere, putRequired),
         order: orderClause
     };
 
