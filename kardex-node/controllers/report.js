@@ -1046,11 +1046,13 @@ function buildTransactionExportQueryOptions(body = {}) {
     }
 
     // 1. Event Type filter (KANBAN-IN / KANBAN-RTN / KANBAN-OUT)
+    //    When Pick Status is PICKED and no specific inbound process is chosen, export only KANBAN-OUT rows
+    //    so picked serials don't appear twice (IN/RTN + OUT) and counts match the UI table 1:1.
     if (processStatus === 'KANBAN-IN') {
         whereClause.event_type = 'KANBAN-IN';
     } else if (processStatus === 'KANBAN-RTN') {
         whereClause.event_type = 'KANBAN-RTN';
-    } else if (processStatus === 'KANBAN-OUT') {
+    } else if (processStatus === 'KANBAN-OUT' || pickStatus === 'PICKED') {
         whereClause.event_type = 'KANBAN-OUT';
     } else {
         whereClause.event_type = { [Op.in]: ['KANBAN-IN', 'KANBAN-RTN', 'KANBAN-OUT'] };
